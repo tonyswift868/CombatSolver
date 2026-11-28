@@ -4,5 +4,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="$(MSBuildThisFileDirectory)SurvivalRescueChecks.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)RustDeathFallbackCheck.cs" />
   </ItemGroup>
 </Project>

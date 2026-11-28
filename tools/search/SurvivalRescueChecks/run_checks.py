@@ -14,14 +14,16 @@ BOSS = CORPUS + "dev-09-necrobinder-boss.json"
 BOSS_FORCE = ["SHACKLING_POTION", "CURE_ALL"]
 FORCE = {"potionSlotCount": 2, "potions": {"ids": ["POWER_POTION", "COLORLESS_POTION"]}}
 BREW = {"potionSlotCount": 3, "potions": {"ids": [*FORCE["potions"]["ids"], "GAMBLERS_BREW"]}}
+LOSSLESS_DEFEAT = {"characterId": "IRONCLAD", "encounterId": "FUZZY_WURM_CRAWLER_WEAK",
+    "enemyCurrentHp": 30, "initialPlayerHp": 1, "initialPlayerEnergy": 0,
+    "clearPlayerHand": True, "clearPlayerPiles": True}
 REGRESSIONS = [
     ("02-dev-09-necrobinder-boss", CORPUS + "dev-09-necrobinder-boss.json", {}, "victory"),
     ("14-dev-09-necrobinder-boss-hp56", CORPUS + "dev-09-necrobinder-boss.json", {"playerCurrentHp": 56}, "victory"),
     ("15-holdout-04-necrobinder-hp25", CORPUS + "holdout-04-necrobinder.json", FORCE | {"playerCurrentHp": 25}, "forced-victory"),
     ("15-holdout-04-necrobinder-hp28", CORPUS + "holdout-04-necrobinder.json", FORCE | {"playerCurrentHp": 28}, "rescue"),
-    ("lossless-defeat", None, {"characterId": "IRONCLAD", "encounterId": "FUZZY_WURM_CRAWLER_WEAK",
-        "enemyCurrentHp": 30, "initialPlayerHp": 1, "initialPlayerEnergy": 0,
-        "clearPlayerHand": True, "clearPlayerPiles": True}, "defeat"),
+    ("lossless-defeat", None, LOSSLESS_DEFEAT, "defeat"),
+    ("rust-death-fallback", None, LOSSLESS_DEFEAT, "rust-death"),
 ]
 BOSS_FORCE_CASES = [
     (f"{case[0]}-force-{mode}", BOSS, case[2], "rescue")
@@ -204,7 +206,7 @@ def run_case(args, case, side, dll):
                str(request_path), str(settings_path), str(dest), expectation]
     code, samples = measure_child(command, env, dest)
     result_path = dest / "result.json"
-    if expectation == "cache":
+    if expectation in ("cache", "rust-death"):
         print(case_id, f"exit={code}", (dest / "run.log").read_text(encoding="utf-8", errors="replace")
               .splitlines()[-1], flush=True)
         return {"case": case_id, "side": side, "exit": code}
