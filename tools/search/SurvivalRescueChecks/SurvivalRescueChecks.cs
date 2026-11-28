@@ -95,6 +95,8 @@ internal static class SurvivalRescueChecks
             Observe(result);
             timer.Stop();
             Console.WriteLine($"RESCUE_END {DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}");
+            if (expectation == "rust-death")
+                return RustDeathFallbackCheck.Run(combat, root, names, damage, policy, result);
             process.Refresh();
             double cpuMs = (process.TotalProcessorTime - cpuStart).TotalMilliseconds;
             long peakWorkingSet = process.PeakWorkingSet64;
