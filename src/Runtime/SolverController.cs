@@ -4257,6 +4257,20 @@ internal static partial class SolverController
             return false;
         }
 
+        // Rust ABI v1 does not certify lossless exhaustion. Give HotSearch the remaining budget to look for a win.
+        if (materialized.OnlyDeathRoutesFound
+            || (materialized.CombatEndedTurn is null && !materialized.WasLosslesslyExhausted))
+        {
+            const string code = "rust_kernel_survival_unproven";
+            const string detail = "Rust combat kernel did not find a winning route or prove lossless exhaustion.";
+            InCombatSolverBackendState.RecordFallback(generation, code, detail);
+            Entry.Logger.Info(
+                $"[CombatSolver/InCombatRustKernel] RUST_KERNEL_INCOMBAT_FALLBACK generation={generation} " +
+                $"code={code} detail={detail}");
+            SolverDispatcher.Post(static () => SolverOverlay.RefreshControls());
+            return false;
+        }
+
         InCombatSolverBackendState.RecordRustKernelSuccess(generation, response.EffectiveDegreeOfParallelism);
         SolverDispatcher.Post(static () => SolverOverlay.RefreshControls());
         Entry.Logger.Info(
