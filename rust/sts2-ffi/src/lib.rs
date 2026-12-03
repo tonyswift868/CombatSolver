@@ -35,6 +35,7 @@ pub struct CapabilitiesJson {
 #[serde(tag = "kind")]
 pub enum OracleActionJson {
     StartCombat,
+    SetupPlayerTurn,
     #[serde(rename_all = "camelCase")]
     PlayCard {
         card_handle: i32,
@@ -137,6 +138,10 @@ pub fn step_oracle_json(req_json: &[u8]) -> OracleStepResponse {
     for action in req.actions {
         let step_res = match action {
             OracleActionJson::StartCombat => CombatEngine::start_combat(&mut state, &content),
+            OracleActionJson::SetupPlayerTurn => {
+                let extra_turn = state.is_player_extra_turn;
+                CombatEngine::setup_player_turn(&mut state, &content, extra_turn)
+            }
             OracleActionJson::PlayCard {
                 card_handle,
                 target_handle,

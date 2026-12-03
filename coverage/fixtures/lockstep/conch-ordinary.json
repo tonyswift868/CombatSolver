@@ -1,0 +1,26 @@
+{
+  "Scenario": {
+    "Tag": "booming-conch-ordinary-first-turn",
+    "Setup": {
+      "CharacterId": "IRONCLAD",
+      "EncounterId": "FUZZY_WURM_CRAWLER_WEAK",
+      "ActIndex": 0,
+      "Seed": "559CONCH",
+      "ClearStarterRelics": true,
+      "Relics": [
+        "BOOMING_CONCH"
+      ]
+    }
+  },
+  "Steps": [
+    {
+      "StepIndex": 0,
+      "Turn": 1,
+      "Kind": "TurnSetup",
+      "SlotOrHandIdx": 0,
+      "TargetEnemySlot": -1,
+      "EntityId": "BOOMING_CONCH",
+      "Choices": []
+    }
+  ]
+}

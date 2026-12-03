@@ -85,6 +85,7 @@ internal sealed class RustLockstepOracle : IDisposable
             HotActionKind.PlayCard => new("PlayCard", _state.Player.HandHandles[action.SlotOrHandIdx], target, null),
             HotActionKind.UsePotion => new("UsePotion", null, target, action.SlotOrHandIdx),
             HotActionKind.EndTurn => new("EndTurn", null, null, null),
+            HotActionKind.TurnSetup => new("SetupPlayerTurn", null, null, null),
             _ => throw new InvalidOperationException($"No Rust oracle action for {action.Kind}."),
         };
     }
@@ -139,6 +140,13 @@ internal sealed class RustLockstepOracle : IDisposable
         }
         Console.WriteLine($"[ORACLE] {label} Rust matches native; outcome={liveOutcome}; prompts={choices.Count}");
         Equal(label, "C# outcome", liveOutcome, hot.TerminalOutcome);
+        if (liveOutcome == HotCombatOutcome.Ongoing)
+        {
+            var livePlayer = LocalContext.GetMe(combat)?.PlayerCombatState
+                ?? throw new InvalidDataException("No ongoing player.");
+            Equal(label, "C# energy", livePlayer.Energy, hot.Energy);
+            Equal(label, "C# hand count", livePlayer.Hand.Cards.Count, hot.HandCount);
+        }
         foreach (Creature creature in _combatants)
         {
             if (creature.IsPlayer)
@@ -154,7 +162,7 @@ internal sealed class RustLockstepOracle : IDisposable
                 break;
             }
         }
-        Console.WriteLine($"[ORACLE] {label} C# HP and outcome match native; playerHP={hot.Player.CurrentHp}");
+        Console.WriteLine($"[ORACLE] {label} C# matches native; playerHP={hot.Player.CurrentHp}; energy={hot.Energy}; hand={hot.HandCount}");
     }
 
     private static RustKernelRngStreamDto RngWords(SerializableRng rng) =>
@@ -167,6 +175,8 @@ internal sealed class RustLockstepOracle : IDisposable
     {
         Equal(label, "round", native.RoundNumber, rust.RoundNumber);
         Equal(label, "current side", native.CurrentSide, rust.CurrentSide);
+        Equal(label, "player turn", native.Player.TurnNumber, rust.Player.TurnNumber);
+        Equal(label, "player phase", native.Player.Phase, rust.Player.Phase);
         Equal(label, "player HP", native.Player.CurrentHp, rust.Player.CurrentHp);
         Equal(label, "player block", native.Player.Block, rust.Player.Block);
         Equal(label, "player energy", native.Player.Energy, rust.Player.Energy);

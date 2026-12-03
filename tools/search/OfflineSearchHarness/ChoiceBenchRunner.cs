@@ -60,6 +60,7 @@ internal static class ChoiceBenchRunner
     private static bool _invokingOriginalSetup;
 
     private static TurnSetupHookContext? _activeTurnSetupHook;
+    private static Action<CombatState>? _observeOpeningSetup;
 
     internal sealed record CardSpec(string CardId, int UpgradeLevel = 0);
 
@@ -899,8 +900,7 @@ internal static class ChoiceBenchRunner
     {
         TurnSetupHookContext? hook = _activeTurnSetupHook;
         if (_invokingOriginalSetup
-            || hook == null
-            || hook.Intercepted
+            || (_observeOpeningSetup is null && (hook == null || hook.Intercepted))
             || __1.PlayerCombatState is not { TurnNumber: 1, Phase: PlayerTurnPhase.Start })
         {
             return true;
@@ -910,9 +910,30 @@ internal static class ChoiceBenchRunner
         if (combat == null || !ReferenceEquals(LocalContext.GetMe(combat), __1))
             return true;
 
+        _observeOpeningSetup?.Invoke(combat);
+        if (hook == null || hook.Intercepted)
+            return true;
+
         hook.Intercepted = true;
         __result = RunInterceptedTurnSetupAsync(__instance, __0, __1, __2, combat, hook);
         return false;
+    }
+
+    internal static CombatState StartCombatWithOpeningObserver(
+        MainLoopContext loop, CombatSetupSpec setup, Action<CombatState> observe)
+    {
+        Harmony harmony = new(TurnSetupHarmonyId);
+        _observeOpeningSetup = observe;
+        try
+        {
+            harmony.Patch(SetupPlayerTurnMethod, prefix: new HarmonyMethod(SetupPlayerTurnPrefixMethod));
+            return RealCombatDriver.StartCombat(loop, setup);
+        }
+        finally
+        {
+            _observeOpeningSetup = null;
+            harmony.UnpatchAll(TurnSetupHarmonyId);
+        }
     }
 
     private static async Task RunInterceptedTurnSetupAsync(

@@ -257,7 +257,7 @@ impl CombatEngine {
         Self::execute_enemy_turn(state, content)
     }
 
-    fn setup_player_turn(
+    pub fn setup_player_turn(
         state: &mut BattleState,
         content: &dyn ContentDispatcher,
         is_extra_turn: bool,

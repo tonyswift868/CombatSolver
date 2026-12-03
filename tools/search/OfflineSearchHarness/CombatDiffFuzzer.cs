@@ -521,6 +521,18 @@ internal static class CombatDiffFuzzer
         using RustLockstepOracle? rustOracle = rustOraclePath is null ? null : new(rustOraclePath);
         try
         {
+            if (artifact.Steps is [{ Kind: HotActionKind.TurnSetup }])
+            {
+                try
+                {
+                    return RunOpeningTurnReplay(loop, artifact.Scenario, scratch, rustOracle);
+                }
+                catch (InvalidDataException error)
+                {
+                    Console.WriteLine(error.Message);
+                    return 1;
+                }
+            }
             bool passed = RunSingleFight(
                 loop, artifact.Scenario, artifact.Steps, coverage, buckets, dumpDir: null,
                 scratch, legalBuf, choiceOptBuf, verboseReplay: true, out int stepsExecuted, rustOracle);
@@ -543,6 +555,40 @@ internal static class CombatDiffFuzzer
         {
             RealCombatDriver.CleanupActiveRun();
         }
+    }
+
+    private static int RunOpeningTurnReplay(
+        MainLoopContext loop, FuzzScenarioSpec scenario, HotExecScratch scratch, RustLockstepOracle? oracle)
+    {
+        if (scenario.OpeningPiles is not null)
+            throw new InvalidDataException("First turn setup uses the native encounter's draw pile.");
+
+        HotRootBundle? root = null;
+        CombatState combat = ChoiceBenchRunner.StartCombatWithOpeningObserver(loop, scenario.Setup, live =>
+        {
+            if (root is not null)
+                throw new InvalidDataException("More than one first-turn setup was observed.");
+            root = HotRootBuilder.BuildFromLive(live);
+            oracle?.Start(live);
+            oracle?.Bind(live, HotAction.TurnSetup(), default);
+        });
+        if (root is null)
+            throw new InvalidDataException("The native first-turn setup was never entered.");
+
+        HotAction turnSetup = HotAction.TurnSetup();
+        CombatHotState hot = root.RootState;
+        HotColdSidecar? cold = root.RootCold;
+        HotStepResult step = HotCombatEngine.Step(ref hot, ref cold, root.Rules, scratch, turnSetup);
+        if (!step.Executed || step.NeedsChoice)
+            throw new InvalidDataException("The first-turn fixture did not reach the C# Play boundary.");
+        oracle?.CompareAfter(combat, RealCombatDriver.GetLiveOutcome(combat), in hot, [], 0);
+        string hotStamp = HotContinuationStamp.CaptureFromHot(in hot, cold, root.Rules);
+        string liveStamp = HotContinuationStamp.StripModStampSections(ContinuationStamp.CaptureLive(combat).StateText);
+        if (!string.Equals(hotStamp, liveStamp, StringComparison.Ordinal))
+            throw new InvalidDataException("C# first-turn setup: " +
+                new ContinuationStamp(liveStamp).DescribeFirstDifference(new ContinuationStamp(hotStamp)));
+        Console.WriteLine("[PASS] First-turn setup matches native.");
+        return 0;
     }
 
     private static bool RunSingleFight(
