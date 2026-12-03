@@ -1,5 +1,6 @@
 use crate::commands::creature::{
-    damage_block_internal, lose_hp_internal, resolve_potential_death,
+    damage_block_internal, lose_block_internal, lose_hp_internal, preview_hp_loss,
+    resolve_potential_death,
 };
 use crate::content_dispatch::{AttackContextInfo, CardPlayContext, ContentDispatcher, HookArgs};
 use crate::error::KernelError;
@@ -561,7 +562,10 @@ fn damage_single(
         } else {
             state
                 .creature(target)
-                .and_then(|c| c.pet_owner_player_index.map(|_| state.player.creature_handle))
+                .and_then(|c| {
+                    c.pet_owner_player_index
+                        .map(|_| state.player.creature_handle)
+                })
                 .unwrap_or(target)
         };
         let blocked_damage = damage_block_internal(state, block_owner, modified_amount, props)?;
@@ -612,25 +616,6 @@ fn damage_single(
         return Ok(());
     }
 
-    let clean0 = state.hook_cache.masks_are_valid();
-    if !clean0
-        || state
-            .hook_cache
-            .masks
-            .run_combat_combined
-            .contains(HookSlot::BeforeDamageReceived)
-    {
-        hooks::before_damage_received(
-            state,
-            content,
-            target,
-            modified_amount,
-            props,
-            dealer,
-            card_source,
-        )?;
-    }
-
     let block_owner = if state.pet_handles.is_empty() {
         #[cfg(debug_assertions)]
         if let Some(c) = state.creature(target) {
@@ -640,7 +625,10 @@ fn damage_single(
     } else {
         state
             .creature(target)
-            .and_then(|c| c.pet_owner_player_index.map(|_| state.player.creature_handle))
+            .and_then(|c| {
+                c.pet_owner_player_index
+                    .map(|_| state.player.creature_handle)
+            })
             .unwrap_or(target)
     };
 
@@ -657,7 +645,7 @@ fn damage_single(
             state,
             content,
             target,
-            amount,
+            modified_amount,
             props,
             dealer,
         )?
@@ -677,14 +665,19 @@ fn damage_single(
             card_source,
             HpLossPhase::BeforeOsty,
         )?;
-        let mut absorbed = lose_hp_internal(state, pbt, hp_loss, props)?;
+        let mut absorbed = preview_hp_loss(state, pbt, hp_loss, props)?;
         absorbed.intended_hp_loss = damage_remaining.to_i32_trunc()?;
         absorbed.original_target = target;
         damage_remaining = Dec::from_i32(absorbed.overkill_damage);
         results.push((absorbed, false));
     }
 
-    let blocked_damage = damage_block_internal(state, block_owner, damage_remaining, props)?;
+    let block_before = state.creature(block_owner).map_or(0, |c| c.block);
+    let blocked_damage = if props.contains(ValueProp::UNBLOCKABLE) {
+        Dec::ZERO
+    } else {
+        Dec::from_i32(block_before).min(damage_remaining)
+    };
     damage_remaining = if blocked_damage.is_zero() {
         damage_remaining.max(Dec::ZERO)
     } else {
@@ -693,11 +686,11 @@ fn damage_single(
 
     let clean_before = state.hook_cache.masks_are_valid();
     let run_comb_before = state.hook_cache.masks.run_combat_combined;
-    let unblocked_before_osty = if !clean_before
+    let (unblocked_before_osty, before_modifiers) = if !clean_before
         || run_comb_before.contains(HookSlot::ModifyHpLostBeforeOsty)
         || run_comb_before.contains(HookSlot::ModifyHpLostBeforeOstyLate)
     {
-        hooks::modify_hp_lost_and_notify(
+        hooks::modify_hp_lost(
             state,
             content,
             target,
@@ -708,7 +701,7 @@ fn damage_single(
             HpLossPhase::BeforeOsty,
         )?
     } else {
-        damage_remaining
+        (damage_remaining, SmallVec::new())
     };
 
     let clean_after = state.hook_cache.masks_are_valid();
@@ -732,11 +725,11 @@ fn damage_single(
     };
     let clean_osty = state.hook_cache.masks_are_valid();
     let run_comb_osty = state.hook_cache.masks.run_combat_combined;
-    let unblocked_after_osty = if !clean_osty
+    let (unblocked_after_osty, receiver_modifiers) = if !clean_osty
         || run_comb_osty.contains(HookSlot::ModifyHpLostAfterOsty)
         || run_comb_osty.contains(HookSlot::ModifyHpLostAfterOstyLate)
     {
-        hooks::modify_hp_lost_and_notify(
+        hooks::modify_hp_lost(
             state,
             content,
             receiver,
@@ -747,20 +740,25 @@ fn damage_single(
             HpLossPhase::AfterOsty,
         )?
     } else {
-        unblocked_before_osty
+        (unblocked_before_osty, SmallVec::new())
     };
 
-    let mut received = lose_hp_internal(state, receiver, unblocked_after_osty, props)?;
+    let mut received = preview_hp_loss(state, receiver, unblocked_after_osty, props)?;
     received.intended_hp_loss = damage_remaining.to_i32_trunc()?;
     received.original_target = target;
     let overflow_remaining = Dec::from_i32(received.overkill_damage);
 
-    let target_block_after = state.creature(target).map_or(0, |c| c.block);
+    let target_block_after = if target == block_owner {
+        block_before - blocked_damage.to_i32_trunc()?
+    } else {
+        state.creature(target).map_or(0, |c| c.block)
+    };
     let block_broken = target_block_after <= 0 && blocked_damage > Dec::ZERO;
     let fully_blocked = !props.contains(ValueProp::UNBLOCKABLE)
         && (blocked_damage > Dec::ZERO || target_block_after > 0)
         && unblocked_after_osty.to_i32_trunc()? == 0;
 
+    let mut overflow_modifiers = SmallVec::new();
     if receiver == target {
         received.blocked_damage = blocked_damage.to_i32_trunc()?;
         received.was_block_broken = block_broken;
@@ -768,7 +766,7 @@ fn damage_single(
         results.push((received, false));
     } else {
         results.push((received, false));
-        let overflow = hooks::modify_hp_lost_and_notify(
+        let (overflow, modifiers) = hooks::modify_hp_lost(
             state,
             content,
             target,
@@ -778,22 +776,8 @@ fn damage_single(
             card_source,
             HpLossPhase::AfterOsty,
         )?;
-        let mut original = if overflow > Dec::ZERO {
-            lose_hp_internal(state, target, overflow, props)?
-        } else {
-            DamageResult {
-                receiver: target,
-                original_target: target,
-                props,
-                intended_hp_loss: 0,
-                blocked_damage: 0,
-                unblocked_damage: 0,
-                overkill_damage: 0,
-                was_target_killed: false,
-                was_block_broken: false,
-                was_fully_blocked: false,
-            }
-        };
+        overflow_modifiers = modifiers;
+        let mut original = preview_hp_loss(state, target, overflow, props)?;
         original.intended_hp_loss = overflow_remaining.to_i32_trunc()?;
         original.blocked_damage = blocked_damage.to_i32_trunc()?;
         original.was_block_broken = block_broken;
@@ -801,7 +785,39 @@ fn damage_single(
         results.push((original, false));
     }
 
+    // BeforeDamageReceived can deal damage recursively. Commit the preview
+    // against the current state without recomputing which block covered the hit.
+    if !state.hook_cache.masks_are_valid()
+        || state
+            .hook_cache
+            .masks
+            .run_combat_combined
+            .contains(HookSlot::BeforeDamageReceived)
+    {
+        hooks::before_damage_received(
+            state,
+            content,
+            target,
+            modified_amount,
+            props,
+            dealer,
+            card_source,
+        )?;
+    }
+    if !blocked_damage.is_zero() {
+        lose_block_internal(state, block_owner, blocked_damage)?;
+        if block_owner != target {
+            lose_block_internal(state, target, blocked_damage)?;
+        }
+    }
+    hooks::after_modifying_hp_lost(state, content, &before_modifiers, HpLossPhase::BeforeOsty)?;
+    hooks::after_modifying_hp_lost(state, content, &receiver_modifiers, HpLossPhase::AfterOsty)?;
+    hooks::after_modifying_hp_lost(state, content, &overflow_modifiers, HpLossPhase::AfterOsty)?;
+
     for (r, _) in &results[start_len..] {
+        if r.unblocked_damage > 0 {
+            lose_hp_internal(state, r.receiver, Dec::from_i32(r.unblocked_damage), props)?;
+        }
         state.damage_history.push(DamageHistoryEntry {
             receiver_creature_handle: r.receiver,
             dealer_creature_handle: dealer,

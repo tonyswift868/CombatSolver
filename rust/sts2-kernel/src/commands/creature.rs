@@ -54,34 +54,68 @@ pub fn lose_hp_internal(
     let c = state
         .creature_mut(creature)
         .ok_or_else(|| KernelError::InvalidState("missing creature".to_owned()))?;
-    let hp_before = c.current_hp;
-    let (will_kill, loss) = if amount.as_decimal().scale() == 0 && hp_before >= 0 {
-        if let Ok(raw_i32) = amount.to_i32_trunc() {
-            (hp_before > 0 && raw_i32 >= hp_before, raw_i32.clamp(0, 999_999_999))
-        } else {
-            (
-                hp_before > 0 && amount >= Dec::from_i32(hp_before),
-                amount.clamp(Dec::ZERO, Dec::CLAMP_MAX_999M).to_i32_trunc()?,
-            )
-        }
-    } else {
-        (
-            hp_before > 0 && amount >= Dec::from_i32(hp_before),
-            amount.clamp(Dec::ZERO, Dec::CLAMP_MAX_999M).to_i32_trunc()?,
-        )
-    };
-    c.current_hp = (hp_before - loss).max(0);
-    let unblocked = hp_before - c.current_hp;
+    let result = hp_loss_result(creature, c.current_hp, amount, props)?;
+    c.current_hp -= result.unblocked_damage;
     c.cumulative_hp_lost = c
         .cumulative_hp_lost
-        .checked_add(unblocked)
+        .checked_add(result.unblocked_damage)
         .ok_or_else(|| KernelError::InvalidState("cumulative_hp_lost overflow".to_owned()))?;
-    let overkill = if will_kill { (loss - hp_before).max(0) } else { 0 };
     let (new_hp, new_cum) = (c.current_hp, c.cumulative_hp_lost);
     if creature == state.player.creature_handle {
         state.player.current_hp = new_hp;
         state.player.cumulative_hp_lost = new_cum;
     }
+    Ok(result)
+}
+
+pub(crate) fn preview_hp_loss(
+    state: &BattleState,
+    creature: CreatureHandle,
+    amount: Dec,
+    props: ValueProp,
+) -> Result<DamageResult, KernelError> {
+    let hp_before = state
+        .creature(creature)
+        .ok_or_else(|| KernelError::InvalidState("missing creature".to_owned()))?
+        .current_hp;
+    hp_loss_result(creature, hp_before, amount, props)
+}
+
+#[inline]
+fn hp_loss_result(
+    creature: CreatureHandle,
+    hp_before: i32,
+    amount: Dec,
+    props: ValueProp,
+) -> Result<DamageResult, KernelError> {
+    let (will_kill, loss) = if amount.as_decimal().scale() == 0 && hp_before >= 0 {
+        if let Ok(raw_i32) = amount.to_i32_trunc() {
+            (
+                hp_before > 0 && raw_i32 >= hp_before,
+                raw_i32.clamp(0, 999_999_999),
+            )
+        } else {
+            (
+                hp_before > 0 && amount >= Dec::from_i32(hp_before),
+                amount
+                    .clamp(Dec::ZERO, Dec::CLAMP_MAX_999M)
+                    .to_i32_trunc()?,
+            )
+        }
+    } else {
+        (
+            hp_before > 0 && amount >= Dec::from_i32(hp_before),
+            amount
+                .clamp(Dec::ZERO, Dec::CLAMP_MAX_999M)
+                .to_i32_trunc()?,
+        )
+    };
+    let unblocked = loss.min(hp_before.max(0));
+    let overkill = if will_kill {
+        (loss - hp_before).max(0)
+    } else {
+        0
+    };
     Ok(DamageResult {
         receiver: creature,
         original_target: creature,

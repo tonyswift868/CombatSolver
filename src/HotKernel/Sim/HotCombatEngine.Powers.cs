@@ -654,7 +654,7 @@ internal static partial class HotCombatEngine
                 break;
 
             case HotHookMask.ModifyDamageCap:
-                HandleModifyDamageCap(ref s, rules, powerIdx, powerId, ownerSlot, amount, ref args);
+                HandleModifyDamageCap(in s, rules, powerIdx, powerId, ownerSlot, amount, ref args);
                 break;
 
             case HotHookMask.ModifyBlockAdditive:
@@ -1060,7 +1060,7 @@ internal static partial class HotCombatEngine
     }
 
     private static void HandleModifyDamageCap(
-        ref CombatHotState s,
+        in CombatHotState s,
         HotRules rules,
         int powerIdx,
         HotPowerId powerId,
@@ -1112,7 +1112,7 @@ internal static partial class HotCombatEngine
                     if (brightestFlameId == 0 || args.CardDefId != brightestFlameId)
                     {
                         args.DecimalValue = 0m;
-                        DecrementPowerAt(ref s, rules, powerIdx);
+                        args.PowerDefId = s.Powers[powerIdx].PowerDefId;
                     }
                 }
                 break;
