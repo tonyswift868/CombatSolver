@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using CombatSolver;
 using CombatSolver.HotKernel;
+using CombatSolver.HotSearch;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Creatures;
@@ -21,7 +22,8 @@ internal sealed class RustLockstepOracle : IDisposable
 
     private sealed record OracleResponse(
         int AbiVersion, string Outcome, bool? Won, RustKernelLiveStateDto? State,
-        OracleChoice? PendingChoice, string? ErrorCode, string? Error);
+        OracleChoice? PendingChoice, string? ErrorCode, string? Error,
+        int? EnemyProgressHp, int? EnemyProgressBlock);
 
     private sealed record OracleChoice(int MinCount, int MaxCount, IReadOnlyList<int> Candidates);
     private sealed record OracleAction(string Kind, int? CardHandle, int? TargetHandle, int? PotionSlot)
@@ -129,7 +131,11 @@ internal sealed class RustLockstepOracle : IDisposable
             Equal(label, $"rust creature {creature.CombatId} dead", creature.IsDead, rust.CurrentHp <= 0);
         }
         if (liveOutcome == HotCombatOutcome.Ongoing)
-            CompareLive(label, Capture(combat), _state);
+        {
+            RustKernelLiveStateDto live = Capture(combat);
+            CompareLive(label, live, _state);
+            CompareSteamProgress(label, live, response, in hot);
+        }
         else
         {
             var player = LocalContext.GetMe(combat) ?? throw new InvalidDataException("No terminal player.");
@@ -167,6 +173,25 @@ internal sealed class RustLockstepOracle : IDisposable
 
     private static RustKernelRngStreamDto RngWords(SerializableRng rng) =>
         new(rng.counter, rng.state0, rng.state1, rng.state2, rng.state3);
+
+    private static void CompareSteamProgress(
+        string label, RustKernelLiveStateDto live, OracleResponse rust, in CombatHotState hot)
+    {
+        if (live.EnemyHandles.Count != 1)
+            return;
+        RustKernelCreatureDto enemy = live.Creatures.Single(c => c.Handle == live.EnemyHandles[0]);
+        if (enemy.MonsterId != "MONSTER.WATERFALL_GIANT")
+            return;
+        string? move = enemy.Monster?.NextMoveId;
+        int phase = move switch { "ABOUT_TO_BLOW_MOVE" => 1, "EXPLODE_MOVE" => 2, _ => 0 };
+        if (phase == 0)
+            return;
+        Equal(label, "C# Steam phase", phase, (int)hot.Enemies[0].SteamPhase);
+        Equal(label, "Rust Steam intent", move, rust.State!.Creatures.Single(c => c.CombatId == enemy.CombatId).Monster?.NextMoveId);
+        HotFastSummary summary = HotEvaluator.ExtractStage1(in hot, default);
+        Equal(label, "Steam progress HP (C#, Rust)", "0/0", $"{summary.EnemyHpSum}/{rust.EnemyProgressHp}");
+        Equal(label, "Steam progress block (C#, Rust)", "0/0", $"{summary.EnemyBlockSum}/{rust.EnemyProgressBlock}");
+    }
 
     private static RustKernelLiveStateDto Capture(CombatState combat) =>
         InCombatLiveStateCapturer.Capture(combat, new BattleDamageSnapshot(0, 0, 0, [])).LiveState;

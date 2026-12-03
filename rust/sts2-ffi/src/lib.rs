@@ -80,6 +80,8 @@ pub struct OracleStepResponse {
     pub pending_choice: Option<ChoiceRequest>,
     pub error_code: Option<String>,
     pub error: Option<String>,
+    pub enemy_progress_hp: Option<i32>,
+    pub enemy_progress_block: Option<i32>,
 }
 
 fn error_response(code: &str, msg: String) -> OracleStepResponse {
@@ -96,6 +98,8 @@ fn error_response(code: &str, msg: String) -> OracleStepResponse {
         pending_choice: None,
         error_code: Some(code.to_owned()),
         error: Some(msg),
+        enemy_progress_hp: None,
+        enemy_progress_block: None,
     }
 }
 
@@ -208,6 +212,9 @@ pub fn step_oracle_json(req_json: &[u8]) -> OracleStepResponse {
         }
     }
     let rng_streams = export_rng_streams(&state);
+    let eval = sts2_search::eval::evaluate_fast(
+        &state, &content, &sts2_search::eval::RootEvalBaseline::from_state(&state, &content), None,
+    );
 
     match last_outcome {
         StepOutcome::Completed => OracleStepResponse {
@@ -219,6 +226,8 @@ pub fn step_oracle_json(req_json: &[u8]) -> OracleStepResponse {
             pending_choice: None,
             error_code: None,
             error: None,
+            enemy_progress_hp: Some(eval.enemy_hp),
+            enemy_progress_block: Some(eval.enemy_block),
         },
         StepOutcome::NeedsChoice(req) => OracleStepResponse {
             abi_version: ABI_VERSION,
@@ -229,6 +238,8 @@ pub fn step_oracle_json(req_json: &[u8]) -> OracleStepResponse {
             pending_choice: Some(*req),
             error_code: None,
             error: None,
+            enemy_progress_hp: Some(eval.enemy_hp),
+            enemy_progress_block: Some(eval.enemy_block),
         },
         StepOutcome::CombatEnded { won } => OracleStepResponse {
             abi_version: ABI_VERSION,
@@ -239,6 +250,8 @@ pub fn step_oracle_json(req_json: &[u8]) -> OracleStepResponse {
             pending_choice: None,
             error_code: None,
             error: None,
+            enemy_progress_hp: Some(eval.enemy_hp),
+            enemy_progress_block: Some(eval.enemy_block),
         },
     }
 }

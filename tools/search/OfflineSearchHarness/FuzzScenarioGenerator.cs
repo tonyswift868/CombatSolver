@@ -21,6 +21,7 @@ internal sealed record FuzzScenarioSpec
     public int MaxTurns { get; init; } = 8;
     public required CombatSetupSpec Setup { get; init; }
     public ReplayOpeningPiles? OpeningPiles { get; init; }
+    public int? FirstEnemyHp { get; init; }
 }
 
 internal sealed record ReplayOpeningPiles

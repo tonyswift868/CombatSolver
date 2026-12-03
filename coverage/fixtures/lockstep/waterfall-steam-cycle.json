@@ -1,0 +1,56 @@
+{
+  "Scenario": {
+    "Tag": "waterfall-steam-cycle-and-search-progress",
+    "FirstEnemyHp": 1,
+    "Setup": {
+      "CharacterId": "IRONCLAD",
+      "EncounterId": "WATERFALL_GIANT_BOSS",
+      "Seed": "559STEAM",
+      "ClearStarterDeck": true,
+      "ClearStarterRelics": true,
+      "Cards": [
+        {
+          "CardId": "STRIKE_IRONCLAD"
+        }
+      ]
+    }
+  },
+  "Steps": [
+    {
+      "StepIndex": 0,
+      "Turn": 1,
+      "Kind": "EndTurn",
+      "SlotOrHandIdx": 0,
+      "TargetEnemySlot": -1,
+      "EntityId": "END_TURN",
+      "Choices": []
+    },
+    {
+      "StepIndex": 1,
+      "Turn": 2,
+      "Kind": "PlayCard",
+      "SlotOrHandIdx": 0,
+      "TargetEnemySlot": 0,
+      "EntityId": "STRIKE_IRONCLAD",
+      "Choices": []
+    },
+    {
+      "StepIndex": 2,
+      "Turn": 2,
+      "Kind": "EndTurn",
+      "SlotOrHandIdx": 0,
+      "TargetEnemySlot": -1,
+      "EntityId": "END_TURN",
+      "Choices": []
+    },
+    {
+      "StepIndex": 3,
+      "Turn": 3,
+      "Kind": "EndTurn",
+      "SlotOrHandIdx": 0,
+      "TargetEnemySlot": -1,
+      "EntityId": "END_TURN",
+      "Choices": []
+    }
+  ]
+}

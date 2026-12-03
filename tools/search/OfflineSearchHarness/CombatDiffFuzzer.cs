@@ -624,6 +624,13 @@ internal static class CombatDiffFuzzer
                     combat, local, piles.Hand, piles.Draw, piles.Discard, piles.Exhaust);
                 loop.RunUntilCompleted(setup, TimeSpan.FromSeconds(20), "Replace replay opening piles");
             }
+            if (spec.FirstEnemyHp is { } enemyHp)
+            {
+                Creature enemy = combat.Enemies[0];
+                if (enemyHp <= 0 || enemyHp > enemy.MaxHp)
+                    throw new InvalidDataException($"Invalid fixture HP {enemyHp} for {enemy.ModelId}.");
+                enemy.SetCurrentHpInternal(enemyHp);
+            }
 
             HotRootBundle bundle = HotRootBuilder.BuildFromLive(combat);
             CombatHotState hot = bundle.RootState;
