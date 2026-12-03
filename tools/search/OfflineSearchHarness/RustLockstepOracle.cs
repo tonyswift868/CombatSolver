@@ -1,0 +1,245 @@
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using CombatSolver;
+using CombatSolver.HotKernel;
+using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Context;
+using MegaCrit.Sts2.Core.Entities.Creatures;
+using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Saves;
+
+namespace OfflineSearchHarness;
+
+internal sealed class RustLockstepOracle : IDisposable
+{
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int StepOracle(nint request, nuint requestLength, out nint response, out nuint responseLength);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void FreeBuffer(nint buffer, nuint length);
+
+    private sealed record OracleResponse(
+        int AbiVersion, string Outcome, bool? Won, RustKernelLiveStateDto? State,
+        OracleChoice? PendingChoice, string? ErrorCode, string? Error);
+
+    private sealed record OracleChoice(int MinCount, int MaxCount, IReadOnlyList<int> Candidates);
+    private sealed record OracleAction(string Kind, int? CardHandle, int? TargetHandle, int? PotionSlot)
+    {
+        public IReadOnlyList<IReadOnlyList<int>> Choices { get; init; } = [];
+    }
+
+    private readonly nint _library;
+    private readonly StepOracle _stepOracle;
+    private readonly FreeBuffer _freeBuffer;
+    private readonly List<OracleAction> _actions = [];
+    private JsonObject _root = null!;
+    private RustKernelLiveStateDto _state = null!;
+    private Creature[] _combatants = [];
+    private OracleAction _action = null!;
+
+    public RustLockstepOracle(string libraryPath)
+    {
+        _library = NativeLibrary.Load(Path.GetFullPath(libraryPath));
+        try
+        {
+            _stepOracle = Marshal.GetDelegateForFunctionPointer<StepOracle>(
+                NativeLibrary.GetExport(_library, "sts2_rs_step_oracle"));
+            _freeBuffer = Marshal.GetDelegateForFunctionPointer<FreeBuffer>(
+                NativeLibrary.GetExport(_library, "sts2_rs_free_buffer"));
+        }
+        catch
+        {
+            NativeLibrary.Free(_library);
+            throw;
+        }
+    }
+
+    public void Dispose() => NativeLibrary.Free(_library);
+
+    public void Start(CombatState combat)
+    {
+        RustKernelLiveStateDto live = Capture(combat);
+        InCombatRustHostMetadata meta = InCombatLiveStateCapturer.CaptureHostMetadata(combat);
+        _root = JsonSerializer.SerializeToNode(live, RustKernelAbi.JsonOptions)!.AsObject();
+        _root["characterId"] = meta.CharacterId;
+        _root["ascension"] = (int)meta.Ascension;
+        _root["gameMode"] = meta.GameMode;
+        _root["dominionId"] = meta.DominionId;
+        _root["hasMurderousModifier"] = meta.HasMurderousModifier;
+        _root["runModelIds"] = JsonSerializer.SerializeToNode(meta.RunModelIds);
+        _root["encounterIsWeak"] = meta.EncounterIsWeak;
+        _root["initialEncounterMonsterCount"] = meta.InitialEncounterMonsterCount;
+        _root["totalFloor"] = meta.TotalFloor;
+        _state = RequireState(Invoke(_actions), "root");
+        CompareLive("root", live, _state);
+    }
+
+    public void Bind(CombatState combat, HotAction action, RealCombatAction native)
+    {
+        _combatants = combat.Allies.Concat(combat.Enemies).ToArray();
+        int? target = native.Target is null ? null
+            : _state.Creatures.Single(c => c.CombatId == native.Target.CombatId).Handle;
+        _action = action.Kind switch
+        {
+            HotActionKind.PlayCard => new("PlayCard", _state.Player.HandHandles[action.SlotOrHandIdx], target, null),
+            HotActionKind.UsePotion => new("UsePotion", null, target, action.SlotOrHandIdx),
+            HotActionKind.EndTurn => new("EndTurn", null, null, null),
+            _ => throw new InvalidOperationException($"No Rust oracle action for {action.Kind}."),
+        };
+    }
+
+    public void CompareAfter(
+        CombatState combat, HotCombatOutcome liveOutcome, in CombatHotState hot,
+        IReadOnlyList<LockstepChoicePrompt> nativePrompts, int step)
+    {
+        string label = $"step {step} {_action.Kind}";
+        List<IReadOnlyList<int>> choices = [];
+        foreach (LockstepChoicePrompt native in nativePrompts)
+        {
+            OracleResponse pending = Invoke(_actions.Append(_action with { Choices = choices }));
+            if (pending.Outcome != "NeedsChoice" || pending.PendingChoice is not { } rust)
+                throw Mismatch(label, "choice", "NeedsChoice", pending.Outcome);
+            RustKernelLiveStateDto rustState = RequireState(pending, label);
+            Equal(label, "choice min", native.Min, rust.MinCount);
+            Equal(label, "choice max", native.Max, rust.MaxCount);
+            string[] nativeCards = native.Options.Select(CardKey).ToArray();
+            string[] rustCards = CardKeys(rustState, rust.Candidates);
+            Equal(label, "choice candidates", nativeCards, rustCards);
+            choices.Add(native.Selection);
+        }
+
+        _actions.Add(_action with { Choices = choices });
+        OracleResponse response = Invoke(_actions);
+        _state = RequireState(response, label);
+        string expected = liveOutcome == HotCombatOutcome.Ongoing ? "Ok" : "CombatEnded";
+        Equal(label, "rust outcome", expected, response.Outcome);
+        if (liveOutcome != HotCombatOutcome.Ongoing)
+            Equal(label, "rust won", liveOutcome == HotCombatOutcome.Victory, response.Won);
+
+        // The game drains its end-of-combat cleanup after the action. Hold the battle
+        // creatures by reference so terminal damage and removals remain observable.
+        foreach (Creature creature in _combatants)
+        {
+            var rust = _state.Creatures.SingleOrDefault(c => c.CombatId == creature.CombatId);
+            if (rust is null)
+                throw Mismatch(label, $"creature {creature.CombatId}", creature.ModelId.Entry, "<missing>");
+            Equal(label, $"rust creature {creature.CombatId} HP", creature.CurrentHp, rust.CurrentHp);
+            Equal(label, $"rust creature {creature.CombatId} dead", creature.IsDead, rust.CurrentHp <= 0);
+        }
+        if (liveOutcome == HotCombatOutcome.Ongoing)
+            CompareLive(label, Capture(combat), _state);
+        else
+        {
+            var player = LocalContext.GetMe(combat) ?? throw new InvalidDataException("No terminal player.");
+            CompareRng(label, "run", combat.RunState.Rng.ToSerializable().Rngs.ToDictionary(
+                kv => kv.Key.ToString(), kv => RngWords(kv.Value)), _state.RunRngs);
+            CompareRng(label, "player", player.PlayerRng.ToSerializable().Rngs.ToDictionary(
+                kv => kv.Key.ToString(), kv => RngWords(kv.Value)), _state.PlayerRngs);
+        }
+        Console.WriteLine($"[ORACLE] {label} Rust matches native; outcome={liveOutcome}; prompts={choices.Count}");
+        Equal(label, "C# outcome", liveOutcome, hot.TerminalOutcome);
+        foreach (Creature creature in _combatants)
+        {
+            if (creature.IsPlayer)
+            {
+                Equal(label, "C# player HP", creature.CurrentHp, hot.Player.CurrentHp);
+                continue;
+            }
+            for (int i = 0; i < hot.EnemyCount; i++)
+            {
+                if (hot.Enemies[i].Vital.CombatId != creature.CombatId)
+                    continue;
+                Equal(label, $"C# creature {creature.CombatId} HP", creature.CurrentHp, hot.Enemies[i].Vital.CurrentHp);
+                break;
+            }
+        }
+        Console.WriteLine($"[ORACLE] {label} C# HP and outcome match native; playerHP={hot.Player.CurrentHp}");
+    }
+
+    private static RustKernelRngStreamDto RngWords(SerializableRng rng) =>
+        new(rng.counter, rng.state0, rng.state1, rng.state2, rng.state3);
+
+    private static RustKernelLiveStateDto Capture(CombatState combat) =>
+        InCombatLiveStateCapturer.Capture(combat, new BattleDamageSnapshot(0, 0, 0, [])).LiveState;
+
+    private static void CompareLive(string label, RustKernelLiveStateDto native, RustKernelLiveStateDto rust)
+    {
+        Equal(label, "round", native.RoundNumber, rust.RoundNumber);
+        Equal(label, "current side", native.CurrentSide, rust.CurrentSide);
+        Equal(label, "player HP", native.Player.CurrentHp, rust.Player.CurrentHp);
+        Equal(label, "player block", native.Player.Block, rust.Player.Block);
+        Equal(label, "player energy", native.Player.Energy, rust.Player.Energy);
+        Equal(label, "player potions", native.Player.PotionSlots, rust.Player.PotionSlots);
+        Equal(label, "hand", CardKeys(native, native.Player.HandHandles), CardKeys(rust, rust.Player.HandHandles));
+        Equal(label, "draw", CardKeys(native, native.Player.DrawHandles), CardKeys(rust, rust.Player.DrawHandles));
+        Equal(label, "discard", CardKeys(native, native.Player.DiscardHandles), CardKeys(rust, rust.Player.DiscardHandles));
+        Equal(label, "exhaust", CardKeys(native, native.Player.ExhaustHandles), CardKeys(rust, rust.Player.ExhaustHandles));
+        CompareRng(label, "run", native.RunRngs, rust.RunRngs);
+        CompareRng(label, "player", native.PlayerRngs, rust.PlayerRngs);
+        foreach (RustKernelCreatureDto creature in native.Creatures.Where(c => c.Monster is not null))
+        {
+            RustKernelCreatureDto? rustCreature = rust.Creatures.SingleOrDefault(c => c.CombatId == creature.CombatId);
+            Equal(label, $"{creature.CombatId} monster RNG", creature.Monster!.Rng, rustCreature?.Monster?.Rng);
+        }
+        Equal(label, "damage deaths", DamageDeaths(native), DamageDeaths(rust));
+    }
+
+    private static void CompareRng(
+        string label, string owner, IReadOnlyDictionary<string, RustKernelRngStreamDto> native,
+        IReadOnlyDictionary<string, RustKernelRngStreamDto> rust)
+    {
+        Equal(label, $"{owner} RNG names", native.Keys.Order().ToArray(), rust.Keys.Order().ToArray());
+        foreach ((string stream, RustKernelRngStreamDto state) in native.OrderBy(x => x.Key))
+            Equal(label, $"{owner} RNG {stream}", state, rust[stream]);
+    }
+
+    private static uint?[] DamageDeaths(RustKernelLiveStateDto state) =>
+        state.DamageHistory.Where(e => e.WasTargetKilled)
+            .Select(e => state.Creatures.Single(c => c.Handle == e.ReceiverCreatureHandle).CombatId).ToArray();
+
+    private static string CardKey(CardModel card) => $"{card.Id.Entry}+{card.CurrentUpgradeLevel}";
+
+    private static string[] CardKeys(RustKernelLiveStateDto state, IReadOnlyList<int> pile) =>
+        pile.Select(handle => state.Cards.Single(c => c.Handle == handle))
+            .Select(c => $"{c.CardId.Split('.').Last()}+{c.UpgradeLevel}").ToArray();
+
+    private static RustKernelLiveStateDto RequireState(OracleResponse response, string label) =>
+        response.State ?? throw Mismatch(label, "rust oracle", "state", $"{response.ErrorCode}: {response.Error}");
+
+    private unsafe OracleResponse Invoke(IEnumerable<OracleAction> actions)
+    {
+        byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { state = _root, actions }, RustKernelAbi.JsonOptions);
+        fixed (byte* requestPtr = request)
+        {
+            int code = _stepOracle((nint)requestPtr, (nuint)request.Length, out nint buffer, out nuint length);
+            try
+            {
+                if (code != 0 || buffer == 0)
+                    throw new InvalidOperationException($"Rust oracle ABI returned {code}.");
+                var bytes = new ReadOnlySpan<byte>((void*)buffer, checked((int)length));
+                OracleResponse response = JsonSerializer.Deserialize<OracleResponse>(bytes, RustKernelAbi.JsonOptions)
+                    ?? throw new InvalidDataException("Rust oracle returned an empty response.");
+                Equal("ABI", "version", RustKernelAbi.Version, response.AbiVersion);
+                return response;
+            }
+            finally
+            {
+                if (buffer != 0)
+                    _freeBuffer(buffer, length);
+            }
+        }
+    }
+
+    private static void Equal<T>(string step, string field, T native, T actual)
+    {
+        // Canonical JSON also compares ordered piles and the full 64-bit RNG words.
+        string expectedJson = JsonSerializer.Serialize(native);
+        string actualJson = JsonSerializer.Serialize(actual);
+        if (expectedJson != actualJson)
+            throw Mismatch(step, field, expectedJson, actualJson);
+    }
+
+    private static InvalidDataException Mismatch(string step, string field, string native, string actual) =>
+        new($"[ORACLE DIFF] {step} {field}: native={native}; actual={actual}");
+}

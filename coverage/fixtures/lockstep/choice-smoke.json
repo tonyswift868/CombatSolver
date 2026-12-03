@@ -1,0 +1,58 @@
+{
+  "Scenario": {
+    "Tag": "fixed-root-explicit-choice",
+    "Setup": {
+      "CharacterId": "IRONCLAD",
+      "EncounterId": "FUZZY_WURM_CRAWLER_WEAK",
+      "Seed": "LOCKSTEP55",
+      "ClearStarterDeck": true,
+      "ClearStarterRelics": true,
+      "Cards": [
+        {
+          "CardId": "TRUE_GRIT",
+          "UpgradeLevel": 1
+        },
+        {
+          "CardId": "TRUE_GRIT",
+          "UpgradeLevel": 1
+        },
+        {
+          "CardId": "TRUE_GRIT",
+          "UpgradeLevel": 1
+        },
+        {
+          "CardId": "TRUE_GRIT",
+          "UpgradeLevel": 1
+        },
+        {
+          "CardId": "TRUE_GRIT",
+          "UpgradeLevel": 1
+        },
+        {
+          "CardId": "TRUE_GRIT",
+          "UpgradeLevel": 1
+        }
+      ]
+    }
+  },
+  "Steps": [
+    {
+      "StepIndex": 0,
+      "Turn": 1,
+      "Kind": "PlayCard",
+      "SlotOrHandIdx": 0,
+      "TargetEnemySlot": -1,
+      "EntityId": "TRUE_GRIT",
+      "Choices": [
+        {
+          "Kind": "HandCard",
+          "CardEntry": "TRUE_GRIT",
+          "UpgradeLevel": 1,
+          "StateKey": "",
+          "GeneratedOptionIndex": -1,
+          "OptionOccurrence": 0
+        }
+      ]
+    }
+  ]
+}

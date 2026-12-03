@@ -39,6 +39,8 @@ internal static class Program
             return CombatDiffFuzzer.RunFuzz(rawArgs.Skip(1).ToArray());
         if (rawArgs.Length == 2 && rawArgs[0] == "--replay-fuzz")
             return CombatDiffFuzzer.RunReplay(rawArgs[1]);
+        if (rawArgs.Length == 4 && rawArgs[0] == "--replay-fuzz" && rawArgs[2] == "--rust-oracle")
+            return CombatDiffFuzzer.RunReplay(rawArgs[1], rawArgs[3]);
         if (rawArgs.Length >= 1 && rawArgs[0] == "--soak-deploy")
             return DeploymentSoakRunner.Run(rawArgs.Skip(1).ToArray());
         if (rawArgs.Length >= 1 && rawArgs[0] == "--bench-corpora")
@@ -388,7 +390,7 @@ internal sealed record HarnessOptions
           --audit-hot-coverage   Layer 1：枚举 0.114.0 全部单人实体与 HotKernel 覆盖及反射字段审计
           --dump-high-risk-pool  高风险池审计：打印三档分级（Tier 0 Excluded / Tier 1 Moderate / Tier 2 UltraHighRisk）统计、按角色分布、Tier 0 全清单及高风险遗物/遭遇统计
           --fuzz-combat [...]    Layer 2：覆盖引导单人差分模糊（--fights N --seed S --phase all|sweep|synergy|high-risk[0%T0/80%T2/20%T1] --max-turns T --dump-dir PATH）
-          --replay-fuzz <json>   Layer 2：确定性回放单条差分/崩溃最小复现包
+          --replay-fuzz <json> [--rust-oracle <dll>]   固定动作锁步回放，可加入 Rust 步骤对照
           --soak-deploy [...]    Layer 3：整场求解→部署反重算压测（--fights N --seed S --pool all|high-risk[0%T0/80%T2/20%T1] --profile Medium|High --dop 8 --out PATH --dump-outcomes PATH）
           --bench-corpora [...]  既有真实根批量评测（--tier all|dev|holdout --profile Medium --dop 8 --potion-policy Smart|Disabled --dump-outcomes PATH）
           --bench-choices [...]  Stage 8D 高分支选牌与回合准备基准（--profile Medium --dop 8 --dump-outcomes PATH）

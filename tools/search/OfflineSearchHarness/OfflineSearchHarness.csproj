@@ -12,6 +12,7 @@
     <TargetFramework>net9.0</TargetFramework>
     <LangVersion>13.0</LangVersion>
     <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>OfflineSearchHarness</AssemblyName>
     <RootNamespace>OfflineSearchHarness</RootNamespace>

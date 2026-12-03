@@ -18,13 +18,17 @@ namespace OfflineSearchHarness;
 
 internal sealed class LockstepChoiceMismatchException(string message) : InvalidOperationException(message);
 
+internal sealed record LockstepChoicePrompt(
+    IReadOnlyList<CardModel> Options, int Min, int Max, IReadOnlyList<int> Selection);
+
 /// <summary>
 /// 锁步选牌器：按 HotCombatEngine.Step 选出的 RecordedFuzzChoice 序列，
 /// 为实机 sts2.dll 的 CardSelectCmd 精确喂回相同卡牌实例。
 /// </summary>
 internal sealed class LockstepCardSelector(
     IReadOnlyList<RecordedFuzzChoice> plannedChoices,
-    IReadOnlyList<bool>? autoSkippable = null) : ICardSelector
+    IReadOnlyList<bool>? autoSkippable = null,
+    Action<LockstepChoicePrompt>? observeChoice = null) : ICardSelector
 {
     private readonly IReadOnlyList<RecordedFuzzChoice> _queue = plannedChoices;
     private readonly IReadOnlyList<bool>? _autoSkippable = autoSkippable;
@@ -46,6 +50,12 @@ internal sealed class LockstepCardSelector(
     public Task<IEnumerable<CardModel>> GetSelectedCards(IEnumerable<CardModel> options, int minSelect, int maxSelect)
     {
         List<CardModel> optList = options.ToList();
+        Task<IEnumerable<CardModel>> Finish(List<CardModel> picked)
+        {
+            observeChoice?.Invoke(new LockstepChoicePrompt(
+                optList, minSelect, maxSelect, picked.Select(card => optList.IndexOf(card)).ToArray()));
+            return Task.FromResult<IEnumerable<CardModel>>(picked);
+        }
 
         // 原版 CardSelectCmd（FromHand / FromCombatPile / FromSimpleGrid / FromHandForUpgrade）在
         // !prefs.RequireManualConfirmation && eligibleCount <= prefs.MinSelect 时会直接自动返回全部候选而不调用 ICardSelector。
@@ -61,14 +71,14 @@ internal sealed class LockstepCardSelector(
                 && TryConsumeWindow(skipEnd, optList, minSelect, maxSelect, out List<CardModel> skippedPicked, out int skippedNext, out _))
             {
                 _cursor = skippedNext;
-                return Task.FromResult<IEnumerable<CardModel>>(skippedPicked);
+                return Finish(skippedPicked);
             }
         }
 
         if (TryConsumeWindow(_cursor, optList, minSelect, maxSelect, out List<CardModel> picked, out int nextCursor, out string? error))
         {
             _cursor = nextCursor;
-            return Task.FromResult<IEnumerable<CardModel>>(picked);
+            return Finish(picked);
         }
 
         // 兜底对齐（镜像 DeploymentSoakRunner.PlanDrivenCardSelector）：
@@ -84,7 +94,7 @@ internal sealed class LockstepCardSelector(
                     && TryConsumeWindow(candidateCursor, optList, minSelect, maxSelect, out List<CardModel> alignedPicked, out int alignedNext, out _))
                 {
                     _cursor = alignedNext;
-                    return Task.FromResult<IEnumerable<CardModel>>(alignedPicked);
+                    return Finish(alignedPicked);
                 }
             }
         }
@@ -94,7 +104,7 @@ internal sealed class LockstepCardSelector(
             && TryConsumeWindow(_cursor + 1, optList, minSelect, maxSelect, out List<CardModel> fallbackPicked, out int fallbackNext, out _))
         {
             _cursor = fallbackNext;
-            return Task.FromResult<IEnumerable<CardModel>>(fallbackPicked);
+            return Finish(fallbackPicked);
         }
 
         throw Fail(error ?? "LockstepCardSelector 选牌失败。");
@@ -475,7 +485,7 @@ internal static class CombatDiffFuzzer
         return (diffBuckets == 0 && crashBuckets == 0) ? 0 : 1;
     }
 
-    public static int RunReplay(string jsonPath)
+    public static int RunReplay(string jsonPath, string? rustOraclePath = null)
     {
         string fullPath = Path.GetFullPath(jsonPath);
         if (!File.Exists(fullPath))
@@ -508,11 +518,12 @@ internal static class CombatDiffFuzzer
         HotAction[] legalBuf = new HotAction[128];
         HotChoiceSelection[] choiceOptBuf = new HotChoiceSelection[64];
 
+        using RustLockstepOracle? rustOracle = rustOraclePath is null ? null : new(rustOraclePath);
         try
         {
             bool passed = RunSingleFight(
                 loop, artifact.Scenario, artifact.Steps, coverage, buckets, dumpDir: null,
-                scratch, legalBuf, choiceOptBuf, verboseReplay: true, out int stepsExecuted);
+                scratch, legalBuf, choiceOptBuf, verboseReplay: true, out int stepsExecuted, rustOracle);
 
             if (passed)
             {
@@ -545,7 +556,8 @@ internal static class CombatDiffFuzzer
         HotAction[] legalBuf,
         HotChoiceSelection[] choiceOptBuf,
         bool verboseReplay,
-        out int stepsExecuted)
+        out int stepsExecuted,
+        RustLockstepOracle? rustOracle = null)
     {
         stepsExecuted = 0;
         List<RecordedFuzzAction> recorded = [];
@@ -574,6 +586,7 @@ internal static class CombatDiffFuzzer
                 return false;
             }
 
+            rustOracle?.Start(combat);
             Random rng = new(spec.ActionRngSeed);
             int maxSteps = replaySteps != null ? replaySteps.Length : Math.Max(20, spec.MaxTurns * 20);
             int actionsThisTurn = 0;
@@ -644,7 +657,10 @@ internal static class CombatDiffFuzzer
 
                 // 同步在实机 sts2.dll 上执行同一个动作与相同选牌
                 HotCombatOutcome liveOutcome;
-                LockstepCardSelector lockstepSelector = new(chosenSpecs, autoSkippableChoices);
+                List<LockstepChoicePrompt>? nativePrompts = rustOracle is null ? null : [];
+                rustOracle?.Bind(combat, chosen, liveAction);
+                LockstepCardSelector lockstepSelector = new(
+                    chosenSpecs, autoSkippableChoices, nativePrompts is null ? null : nativePrompts.Add);
                 using (RunManager.Instance.CardSelectorStack.PushSelector(player, lockstepSelector))
                 {
                     liveOutcome = RealCombatDriver.RunRealCombatAction(
@@ -661,6 +677,8 @@ internal static class CombatDiffFuzzer
                 else if (chosen.Kind == HotActionKind.UsePotion)
                     coverage.ExecutedPotions.Add(entityId);
                 coverage.ObserveCombat(combat);
+
+                rustOracle?.CompareAfter(combat, liveOutcome, in hot, nativePrompts!, step);
 
                 // 动作后逐项比对 TerminalOutcome 与 ContinuationStamp
                 if (hot.TerminalOutcome != liveOutcome)
