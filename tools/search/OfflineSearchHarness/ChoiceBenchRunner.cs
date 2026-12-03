@@ -61,7 +61,7 @@ internal static class ChoiceBenchRunner
 
     private static TurnSetupHookContext? _activeTurnSetupHook;
 
-    private sealed record CardSpec(string CardId, int UpgradeLevel = 0);
+    internal sealed record CardSpec(string CardId, int UpgradeLevel = 0);
 
     private sealed record ChoiceCaseSpec
     {
@@ -1008,24 +1008,10 @@ internal static class ChoiceBenchRunner
         player.Creature.SetCurrentHpInternal(Math.Min(caseSpec.PlayerHp, caseSpec.PlayerMaxHp));
         SetPrimaryEnemyHp(combat, caseSpec.EnemyHp);
 
+        await ReplaceCombatPilesAsync(combat, player, caseSpec.Hand,
+            caseSpec.DrawPile, caseSpec.DiscardPile, caseSpec.ExhaustPile);
         PlayerCombatState pcs = player.PlayerCombatState
             ?? throw new InvalidOperationException("Play 阶段注入时缺少 PlayerCombatState。");
-
-        CardModel[] existing =
-        [
-            .. pcs.Hand.Cards,
-            .. pcs.DrawPile.Cards,
-            .. pcs.DiscardPile.Cards,
-            .. pcs.ExhaustPile.Cards,
-        ];
-        if (existing.Length > 0)
-            await CardPileCmd.RemoveFromCombat(existing, skipVisuals: true);
-        await RunManager.Instance.ActionExecutor.FinishedExecutingActions();
-
-        InjectPileCards(combat, player, PileType.Hand, caseSpec.Hand);
-        InjectPileCards(combat, player, PileType.Draw, caseSpec.DrawPile);
-        InjectPileCards(combat, player, PileType.Discard, caseSpec.DiscardPile);
-        InjectPileCards(combat, player, PileType.Exhaust, caseSpec.ExhaustPile);
 
         if (pcs.Energy > caseSpec.Energy)
             pcs.LoseEnergy(pcs.Energy - caseSpec.Energy);
@@ -1051,6 +1037,22 @@ internal static class ChoiceBenchRunner
             ?? throw new InvalidOperationException("场景缺少存活敌人。");
         enemy.SetMaxHpInternal(targetHp);
         enemy.SetCurrentHpInternal(targetHp);
+    }
+
+    internal static async Task ReplaceCombatPilesAsync(
+        CombatState combat, Player player, CardSpec[] hand, CardSpec[] draw, CardSpec[] discard, CardSpec[] exhaust)
+    {
+        PlayerCombatState pcs = player.PlayerCombatState
+            ?? throw new InvalidOperationException("Play 阶段注入时缺少 PlayerCombatState。");
+        CardModel[] existing = [.. pcs.Hand.Cards, .. pcs.DrawPile.Cards, .. pcs.DiscardPile.Cards, .. pcs.ExhaustPile.Cards];
+        if (existing.Length > 0)
+            await CardPileCmd.RemoveFromCombat(existing, skipVisuals: true);
+        await RunManager.Instance.ActionExecutor.FinishedExecutingActions();
+
+        InjectPileCards(combat, player, PileType.Hand, hand);
+        InjectPileCards(combat, player, PileType.Draw, draw);
+        InjectPileCards(combat, player, PileType.Discard, discard);
+        InjectPileCards(combat, player, PileType.Exhaust, exhaust);
     }
 
     private static void InjectPileCards(

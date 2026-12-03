@@ -571,6 +571,14 @@ internal static class CombatDiffFuzzer
             if (RealCombatDriver.GetLiveOutcome(combat) != HotCombatOutcome.Ongoing)
                 return true;
 
+            if (spec.OpeningPiles is { } piles)
+            {
+                Player local = LocalContext.GetMe(combat) ?? throw new InvalidDataException("No replay player.");
+                Task setup = ChoiceBenchRunner.ReplaceCombatPilesAsync(
+                    combat, local, piles.Hand, piles.Draw, piles.Discard, piles.Exhaust);
+                loop.RunUntilCompleted(setup, TimeSpan.FromSeconds(20), "Replace replay opening piles");
+            }
+
             HotRootBundle bundle = HotRootBuilder.BuildFromLive(combat);
             CombatHotState hot = bundle.RootState;
             HotColdSidecar? hotCold = bundle.RootCold;

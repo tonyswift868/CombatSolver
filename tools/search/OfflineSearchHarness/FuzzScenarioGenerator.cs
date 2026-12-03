@@ -20,6 +20,15 @@ internal sealed record FuzzScenarioSpec
     public int ActionRngSeed { get; init; }
     public int MaxTurns { get; init; } = 8;
     public required CombatSetupSpec Setup { get; init; }
+    public ReplayOpeningPiles? OpeningPiles { get; init; }
+}
+
+internal sealed record ReplayOpeningPiles
+{
+    public ChoiceBenchRunner.CardSpec[] Hand { get; init; } = [];
+    public ChoiceBenchRunner.CardSpec[] Draw { get; init; } = [];
+    public ChoiceBenchRunner.CardSpec[] Discard { get; init; } = [];
+    public ChoiceBenchRunner.CardSpec[] Exhaust { get; init; } = [];
 }
 
 internal sealed record RecordedFuzzChoice(

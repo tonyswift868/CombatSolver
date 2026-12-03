@@ -1,0 +1,63 @@
+{
+  "Scenario": {
+    "Tag": "scrape-discards-draws-after-stratagem",
+    "Setup": {
+      "CharacterId": "DEFECT",
+      "EncounterId": "FUZZY_WURM_CRAWLER_WEAK",
+      "Seed": "559SCRAPE",
+      "ClearStarterRelics": true,
+      "InitialPowers": [
+        {
+          "PowerId": "STRATAGEM_POWER",
+          "Amount": 1
+        }
+      ]
+    },
+    "OpeningPiles": {
+      "Hand": [
+        {
+          "CardId": "SCRAPE"
+        }
+      ],
+      "Draw": [
+        {
+          "CardId": "DEFEND_DEFECT"
+        }
+      ],
+      "Discard": [
+        {
+          "CardId": "STRIKE_DEFECT"
+        },
+        {
+          "CardId": "STRIKE_DEFECT"
+        },
+        {
+          "CardId": "STRIKE_DEFECT"
+        },
+        {
+          "CardId": "STRIKE_DEFECT"
+        }
+      ]
+    }
+  },
+  "Steps": [
+    {
+      "StepIndex": 0,
+      "Turn": 1,
+      "Kind": "PlayCard",
+      "SlotOrHandIdx": 0,
+      "TargetEnemySlot": 0,
+      "EntityId": "SCRAPE",
+      "Choices": [
+        {
+          "Kind": "DrawPile",
+          "CardEntry": "STRIKE_DEFECT",
+          "UpgradeLevel": 0,
+          "StateKey": "",
+          "GeneratedOptionIndex": -1,
+          "OptionOccurrence": 0
+        }
+      ]
+    }
+  ]
+}

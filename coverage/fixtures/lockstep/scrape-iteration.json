@@ -1,0 +1,52 @@
+{
+  "Scenario": {
+    "Tag": "scrape-keeps-iteration-draw",
+    "Setup": {
+      "CharacterId": "DEFECT",
+      "EncounterId": "FUZZY_WURM_CRAWLER_WEAK",
+      "Seed": "559SCRAPE",
+      "ClearStarterRelics": true,
+      "InitialPowers": [
+        {
+          "PowerId": "ITERATION_POWER",
+          "Amount": 1
+        }
+      ]
+    },
+    "OpeningPiles": {
+      "Hand": [
+        {
+          "CardId": "SCRAPE"
+        }
+      ],
+      "Draw": [
+        {
+          "CardId": "DAZED"
+        },
+        {
+          "CardId": "STRIKE_DEFECT"
+        },
+        {
+          "CardId": "DEFEND_DEFECT"
+        },
+        {
+          "CardId": "DUALCAST"
+        },
+        {
+          "CardId": "GLACIER"
+        }
+      ]
+    }
+  },
+  "Steps": [
+    {
+      "StepIndex": 0,
+      "Turn": 1,
+      "Kind": "PlayCard",
+      "SlotOrHandIdx": 0,
+      "TargetEnemySlot": 0,
+      "EntityId": "SCRAPE",
+      "Choices": []
+    }
+  ]
+}
