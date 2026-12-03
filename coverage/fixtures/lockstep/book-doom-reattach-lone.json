@@ -1,0 +1,42 @@
+{
+  "Scenario": {
+    "Tag": "book-repair-knife-nonfinal-reattach",
+    "Setup": {
+      "CharacterId": "NECROBINDER",
+      "EncounterId": "DECIMILLIPEDE_ELITE",
+      "ActIndex": 1,
+      "Seed": "559BOOK",
+      "PlayerHp": 50,
+      "PlayerMaxHp": 66,
+      "ClearStarterDeck": true,
+      "ClearStarterRelics": true,
+      "Cards": [
+        {
+          "CardId": "DEFEND_NECROBINDER"
+        }
+      ],
+      "Relics": [
+        "BOOK_REPAIR_KNIFE"
+      ],
+      "InitialPowers": [
+        {
+          "PowerId": "DOOM_POWER",
+          "Amount": 999,
+          "OnPlayer": false,
+          "EnemyIndex": 0
+        }
+      ]
+    }
+  },
+  "Steps": [
+    {
+      "StepIndex": 0,
+      "Turn": 1,
+      "Kind": "EndTurn",
+      "SlotOrHandIdx": 0,
+      "TargetEnemySlot": -1,
+      "EntityId": "END_TURN",
+      "Choices": []
+    }
+  ]
+}
