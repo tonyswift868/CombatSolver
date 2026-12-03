@@ -1437,23 +1437,7 @@ pub fn on_play(
             let draw_count = if upg { 5 } else { 4 };
             AttackBuilder::from_card(owner, ctx.card, *ctx, dmg, AttackTargetSpec::Single(target))
                 .execute(state, content)?;
-            let drawn = card_pile::draw(state, content, draw_count, false)?;
-            let mut to_discard: SmallVec<[CardHandle; 8]> = SmallVec::new();
-            for ch in drawn {
-                let Some(ci) = state.card(ch) else {
-                    continue;
-                };
-                let is_x = content
-                    .card_meta(ci.id)?
-                    .flags
-                    .contains(CardStaticFlags::IS_X_ENERGY_COST);
-                if is_x || ordering::resolve_energy_cost(state, content, ch)? != 0 {
-                    to_discard.push(ch);
-                }
-            }
-            if !to_discard.is_empty() {
-                card_cmd::discard_batch(state, content, &to_discard)?;
-            }
+            card_pile::draw_and_discard_nonzero_cost(state, content, draw_count)?;
             Ok(CardPlayOutcome::default())
         }
 

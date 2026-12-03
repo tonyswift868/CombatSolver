@@ -1745,6 +1745,7 @@ impl CombatEngine {
                 from_hand_draw,
                 resume_turn_start,
                 side_turn_start_done,
+                mut nonzero_draw_discard,
             } => {
                 let res = content.resume_hook_choice(
                     state,
@@ -1761,6 +1762,7 @@ impl CombatEngine {
                         from_hand_draw,
                         resume_turn_start,
                         side_turn_start_done,
+                        nonzero_draw_discard,
                     });
                     state.pending = Some(pending);
                     return Ok(StepOutcome::NeedsChoice(next_req));
@@ -1776,21 +1778,32 @@ impl CombatEngine {
                         from_hand_draw,
                         resume_turn_start,
                         side_turn_start_done,
+                        nonzero_draw_discard,
                     });
                     state.pending = Some(pending);
                     return Ok(StepOutcome::NeedsChoice(next_req));
                 }
                 if remaining_draws > 0 {
-                    let _ = card_pile::draw(state, content, remaining_draws, from_hand_draw)?;
+                    let drawn = card_pile::draw(state, content, remaining_draws, from_hand_draw)?;
+                    if let Some(cards) = &mut nonzero_draw_discard {
+                        cards.extend(drawn);
+                    }
                     if let Some(mut inner) = state.pending.take() {
                         if let Some(ContinuationFrame::AfterShuffleResume {
                             resume_turn_start: rts,
                             side_turn_start_done: s_done,
+                            nonzero_draw_discard: discard,
                             ..
                         }) = inner.frames.last_mut()
                         {
                             *rts = resume_turn_start;
                             *s_done = side_turn_start_done;
+                            *discard = nonzero_draw_discard;
+                        } else if nonzero_draw_discard.is_some() {
+                            return Err(KernelError::unsupported(
+                                "DrawContinuation",
+                                "nonzero cost discard".to_owned(),
+                            ));
                         }
                         for (i, outer) in pending.frames.into_iter().enumerate() {
                             inner.frames.insert(i, outer);
@@ -1798,6 +1811,13 @@ impl CombatEngine {
                         let req = Box::new(inner.request.clone());
                         state.pending = Some(inner);
                         return Ok(StepOutcome::NeedsChoice(req));
+                    }
+                }
+                if let Some(cards) = nonzero_draw_discard {
+                    card_pile::discard_nonzero_cost_draws(state, content, &cards)?;
+                    if let Some(inner) = state.pending.as_mut() {
+                        Self::prepend_outer_frames(inner, pending.frames);
+                        return Ok(StepOutcome::NeedsChoice(Box::new(inner.request.clone())));
                     }
                 }
                 if let Some(is_extra_turn) = resume_turn_start {

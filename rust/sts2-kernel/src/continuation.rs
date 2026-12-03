@@ -78,6 +78,7 @@ pub enum ContinuationFrame {
         from_hand_draw: bool,
         resume_turn_start: Option<bool>,
         side_turn_start_done: bool,
+        nonzero_draw_discard: Option<Vec<CardHandle>>,
     },
     AfterPlayerTurnStartResume {
         paused_listener: HookListener,

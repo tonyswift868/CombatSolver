@@ -572,10 +572,54 @@ pub fn shuffle(
                 from_hand_draw: false,
                 resume_turn_start: None,
                 side_turn_start_done: false,
+                nonzero_draw_discard: None,
             }],
         });
     }
     Ok(())
+}
+
+pub fn draw_and_discard_nonzero_cost(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+    count: i32,
+) -> Result<(), KernelError> {
+    let drawn = draw(state, content, count, false)?;
+    if let Some(pending) = state.pending.as_mut() {
+        let Some(ContinuationFrame::AfterShuffleResume {
+            nonzero_draw_discard, ..
+        }) = pending.frames.last_mut()
+        else {
+            return Err(KernelError::unsupported(
+                "DrawContinuation",
+                "nonzero cost discard".to_owned(),
+            ));
+        };
+        *nonzero_draw_discard = Some(drawn.into_vec());
+        return Ok(());
+    }
+    discard_nonzero_cost_draws(state, content, &drawn)
+}
+
+pub(crate) fn discard_nonzero_cost_draws(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+    drawn: &[CardHandle],
+) -> Result<(), KernelError> {
+    let mut to_discard: SmallVec<[CardHandle; 8]> = SmallVec::new();
+    for &handle in drawn {
+        let Some(card) = state.card(handle) else {
+            continue;
+        };
+        let is_x = content
+            .card_meta(card.id)?
+            .flags
+            .contains(CardStaticFlags::IS_X_ENERGY_COST);
+        if is_x || ordering::resolve_energy_cost(state, content, handle)? != 0 {
+            to_discard.push(handle);
+        }
+    }
+    card::discard_batch(state, content, &to_discard)
 }
 
 pub fn draw(

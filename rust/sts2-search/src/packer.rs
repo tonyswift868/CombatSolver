@@ -1859,6 +1859,7 @@ fn write_pending(w: &mut ByteWriter<'_>, pending: &Option<PendingContinuation>) 
                 from_hand_draw,
                 resume_turn_start,
                 side_turn_start_done,
+                nonzero_draw_discard,
             } => {
                 w.u8(3);
                 write_hook_listener(w, *paused_listener);
@@ -1874,6 +1875,10 @@ fn write_pending(w: &mut ByteWriter<'_>, pending: &Option<PendingContinuation>) 
                     Some(true) => 2,
                 });
                 w.bool(*side_turn_start_done);
+                w.bool(nonzero_draw_discard.is_some());
+                if let Some(cards) = nonzero_draw_discard {
+                    write_card_handles(w, cards);
+                }
             }
             ContinuationFrame::AfterPlayerTurnStartResume {
                 paused_listener,
@@ -2044,6 +2049,13 @@ fn read_pending(r: &mut ByteReader<'_>) -> Result<Option<PendingContinuation>, (
                     _ => return Err(()),
                 };
                 let side_turn_start_done = r.bool()?;
+                let nonzero_draw_discard = if r.bool()? {
+                    let mut cards = Vec::new();
+                    read_card_handles_vec(r, &mut cards)?;
+                    Some(cards)
+                } else {
+                    None
+                };
                 ContinuationFrame::AfterShuffleResume {
                     paused_listener,
                     remaining_listeners,
@@ -2051,6 +2063,7 @@ fn read_pending(r: &mut ByteReader<'_>) -> Result<Option<PendingContinuation>, (
                     from_hand_draw,
                     resume_turn_start,
                     side_turn_start_done,
+                    nonzero_draw_discard,
                 }
             }
             4 => {
@@ -8100,6 +8113,7 @@ mod tests {
                     from_hand_draw: true,
                     resume_turn_start: Some(false),
                     side_turn_start_done: side_done,
+                    nonzero_draw_discard: side_done.then(|| vec![CardHandle(7), CardHandle(11)]),
                 },
                 ContinuationFrame::AfterPlayerTurnStartResume {
                     paused_listener: HookListener::Power {
