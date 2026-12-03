@@ -14,6 +14,7 @@ use sts2_kernel::{
 use sts2_search::eval::{
     BossHpStrategy, PostCombatRelicHealProfile, PotionSlotDirective, PotionValuationRegistry,
     RelicCounterId, RelicCounterRule, SolverPotionDirective, SolverPotionPolicy, SolverTheftPolicy,
+    enemy_hp_for_progress,
 };
 use sts2_search::novelty::{NoveltyPortfolioBudget, NoveltySearchOptions};
 use sts2_search::portfolio::PortfolioSchedulingMode;
@@ -1408,7 +1409,13 @@ fn replay_solution_trace(
     };
     let has_risk = !all_enemies_dead && !is_event_defeat && search_boundary != "None";
     let shuffles_crossed = (sim.run_rngs.get(RunRngType::Shuffle).counter - root_shuffle_counter).max(0);
-    let mut enemy_hp = sum_alive_enemy_hp(&sim);
+    let mut enemy_hp: i32 = sim
+        .enemy_handles
+        .iter()
+        .filter_map(|&h| sim.creature(h))
+        .filter(|c| c.is_alive())
+        .map(enemy_hp_for_progress)
+        .sum();
     if is_event_defeat {
         let escaped_hp: i32 = sim
             .escaped_handles

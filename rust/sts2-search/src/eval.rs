@@ -2499,6 +2499,18 @@ pub(crate) fn is_creature_reviving(
     false
 }
 
+fn is_waterfall_steam(creature: &CreatureInst) -> bool {
+    creature.max_hp == 999_999_999 && creature.monster_id == Some(MonsterId::WaterfallGiant)
+}
+
+pub fn enemy_hp_for_progress(creature: &CreatureInst) -> i32 {
+    if is_waterfall_steam(creature) {
+        0
+    } else {
+        creature.current_hp.max(0)
+    }
+}
+
 /// Fast single-pass scan over `BattleState` with zero heap allocations.
 pub fn evaluate_fast(
     state: &BattleState,
@@ -2530,8 +2542,10 @@ pub fn evaluate_fast(
             let hp = ec.current_hp.max(0);
             raw_enemy_hp += hp;
             if ec.is_alive() {
-                enemy_hp += hp;
-                enemy_block += ec.block.max(0);
+                enemy_hp += enemy_hp_for_progress(ec);
+                if !is_waterfall_steam(ec) {
+                    enemy_block += ec.block.max(0);
+                }
                 alive_enemy_count += 1;
                 if idx < 64 {
                     alive_enemy_mask |= 1u64 << idx;
@@ -2911,6 +2925,8 @@ pub struct FullEvalDetails {
     pub end_turn_block: i32,
     pub effective_defense: i32,
     pub unblocked_incoming: i32,
+    pub steam_preparing: i32,
+    pub steam_next_turn_unblocked: i32,
     pub reviving_hp_penalty: i32,
     pub all_reattach_encounter: bool,
     pub highest_alive_enemy_hp: i32,
@@ -3389,6 +3405,7 @@ pub(crate) fn evaluate_full_details_cached(
     let mut player_focus = 0i32;
     let mut player_vuln = 0i32;
     let mut player_intangible = 0i32;
+    let mut player_buffer = 0i32;
     let mut player_accelerant = 0i32;
     let mut player_end_turn_block = 0i32;
     let mut preserves_excess_block = false;
@@ -3436,6 +3453,7 @@ pub(crate) fn evaluate_full_details_cached(
                 PowerId::FurnacePower => furnace_power += p.amount,
                 PowerId::VulnerablePower => player_vuln += amt,
                 PowerId::IntangiblePower => player_intangible += amt,
+                PowerId::BufferPower => player_buffer += amt,
                 PowerId::AccelerantPower => player_accelerant += amt,
                 PowerId::BarricadePower | PowerId::BlurPower => preserves_excess_block = true,
                 PowerId::PlatingPower => player_end_turn_block += amt,
@@ -3648,6 +3666,8 @@ pub(crate) fn evaluate_full_details_cached(
     let mut doom_lethal_count = 0i32;
     let mut effective_doom_value = 0i32;
     let mut incoming_damage = 0i32;
+    let mut steam_preparing = 0i32;
+    let mut steam_next_turn_damage = 0i32;
 
     for &eh in &state.enemy_handles {
         if let Some(ec) = state.creature(eh) {
@@ -3666,11 +3686,12 @@ pub(crate) fn evaluate_full_details_cached(
                 continue;
             }
             if alive {
-                let cur_hp = ec.current_hp.max(0);
+                let cur_hp = enemy_hp_for_progress(ec);
                 if cur_hp > highest_alive_enemy_hp {
                     highest_alive_enemy_hp = cur_hp;
                 }
                 let mut enemy_str = 0i32;
+                let mut enemy_vigor = 0i32;
                 let mut enemy_weak = 0i32;
                 let mut enemy_poison = 0i32;
                 let mut enemy_doom = 0i32;
@@ -3732,6 +3753,7 @@ pub(crate) fn evaluate_full_details_cached(
                                 enemy_threat_power_penalty += p.amount.min(20) * 3;
                             }
                         }
+                        PowerId::VigorPower => enemy_vigor += p.amount,
                         PowerId::RitualPower if p.amount > 0 => {
                             enemy_threat_power_penalty += p.amount.min(10) * 5;
                         }
@@ -3757,7 +3779,7 @@ pub(crate) fn evaluate_full_details_cached(
                     reattach_alive_count += 1;
                 }
                 total_poison_and_doom += enemy_poison + enemy_doom;
-                if enemy_doom > 0 {
+                if cur_hp > 0 && enemy_doom > 0 {
                     if enemy_doom >= cur_hp && !has_reattach {
                         doom_lethal_count += 1;
                         effective_doom_value += cur_hp;
@@ -3778,9 +3800,9 @@ pub(crate) fn evaluate_full_details_cached(
                 }
                 let poison_lethal = cur_hp > 0 && poison_dmg >= cur_hp && !has_reattach && !has_damage_cap;
                 if !poison_lethal {
-                    let mut accum_hit = |base_dmg: i32, count: i32| {
+                    let scale_hit = |base_dmg: i32, weak: bool, vulnerable: bool, intangible: bool| {
                         let mut per_hit = (base_dmg + enemy_str).max(0);
-                        if enemy_weak > 0 {
+                        if weak {
                             per_hit = if root.has_paper_krane {
                                 (per_hit * 60) / 100
                             } else {
@@ -3790,7 +3812,7 @@ pub(crate) fn evaluate_full_details_cached(
                                 res
                             };
                         }
-                        if player_vuln > 0 {
+                        if vulnerable {
                             per_hit = if root.has_odd_mushroom {
                                 let res = (per_hit * 5) >> 2;
                                 #[cfg(debug_assertions)]
@@ -3803,10 +3825,30 @@ pub(crate) fn evaluate_full_details_cached(
                                 res
                             };
                         }
-                        if player_intangible > 0 && per_hit > 1 {
+                        if intangible && per_hit > 1 {
                             per_hit = 1;
                         }
-                        incoming_damage += per_hit.max(0) * count.max(0);
+                        per_hit
+                    };
+                    let steam_phase = is_waterfall_steam(ec);
+                    if steam_phase
+                        && ec.monster.as_ref().and_then(|m| m.next_move_id.as_deref()) == Some("ABOUT_TO_BLOW_MOVE")
+                    {
+                        steam_preparing += 1;
+                        let eruption = ec.powers
+                            .iter()
+                            .find(|p| p.id == PowerId::SteamEruptionPower)
+                            .map_or(0, |p| p.amount.max(0));
+                        steam_next_turn_damage += scale_hit(
+                            eruption + enemy_vigor, enemy_weak > 1, player_vuln > 1, player_intangible > 1,
+                        );
+                        continue;
+                    }
+                    let mut accum_hit = |base_dmg: i32, count: i32| {
+                        let bonus = if steam_phase { enemy_vigor } else { 0 };
+                        incoming_damage += scale_hit(
+                            base_dmg + bonus, enemy_weak > 0, player_vuln > 0, player_intangible > 0,
+                        ) * count.max(0);
                     };
                     if let Some(cache) = intent_cache.as_deref_mut() {
                         for &(base_dmg, count) in cache.lookup_i32(state, content, eh, ec) {
@@ -3867,6 +3909,16 @@ pub(crate) fn evaluate_full_details_cached(
     let end_turn_block = fast.player_block + player_end_turn_block + frost_passive_block;
     let effective_defense = end_turn_block + osty_hp + wuppy_hp;
     let unblocked_incoming = (incoming_damage - effective_defense).max(0);
+    let carried_block = if preserves_excess_block {
+        (end_turn_block - incoming_damage).max(0)
+    } else {
+        0
+    };
+    let steam_next_turn_unblocked = if player_buffer >= steam_preparing {
+        0
+    } else {
+        (steam_next_turn_damage - next_turn_block - carried_block - osty_hp - wuppy_hp).max(0)
+    };
     let all_reattach_encounter = reattach_alive_count > 0
         && (reattach_alive_count + fast.reviving_enemy_count) >= fast.alive_enemy_count;
 
@@ -3924,6 +3976,8 @@ pub(crate) fn evaluate_full_details_cached(
         end_turn_block,
         effective_defense,
         unblocked_incoming,
+        steam_preparing,
+        steam_next_turn_unblocked,
         reviving_hp_penalty,
         all_reattach_encounter,
         highest_alive_enemy_hp,
@@ -4169,6 +4223,13 @@ pub fn compute_beam_rank_score_with_centi(
     } else if full.preserves_excess_block && full.end_turn_block > full.incoming_damage {
         let carried = (full.end_turn_block - full.incoming_damage).min(60);
         threat_score_delta += carried as f64 * 14_000.0;
+    }
+    if full.steam_preparing > 0 {
+        if full.steam_next_turn_unblocked == 0 {
+            threat_score_delta += 160_000.0 * f64::from(full.steam_preparing);
+        } else {
+            threat_score_delta -= 12_000.0 * f64::from(full.steam_next_turn_unblocked.min(60)) * defense_scale;
+        }
     }
 
     let carryover_scale = if eval_mode == EvalMode::SetupAndSurvival {
