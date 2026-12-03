@@ -1,0 +1,65 @@
+{
+  "Scenario": {
+    "Setup": {
+      "ActIndex": 1,
+      "EncounterId": "MYSTERIOUS_KNIGHT_EVENT_ENCOUNTER",
+      "Ascension": 0,
+      "ClearStarterRelics": true,
+      "InitialPowers": [
+        {
+          "Amount": 1,
+          "EnemyIndex": 0,
+          "PowerId": "THORNS_POWER",
+          "OnPlayer": false
+        },
+        {
+          "Amount": 4,
+          "PowerId": "INFERNO_POWER",
+          "OnPlayer": true
+        }
+      ],
+      "ClearStarterDeck": true,
+      "PlayerHp": 20,
+      "CharacterId": "IRONCLAD",
+      "Cards": [
+        {
+          "CardId": "SWEEPING_BEAM"
+        },
+        {
+          "CardId": "SWEEPING_BEAM"
+        },
+        {
+          "CardId": "SWEEPING_BEAM"
+        },
+        {
+          "CardId": "SWEEPING_BEAM"
+        },
+        {
+          "CardId": "SWEEPING_BEAM"
+        },
+        {
+          "CardId": "SWEEPING_BEAM"
+        },
+        {
+          "CardId": "SWEEPING_BEAM"
+        },
+        {
+          "CardId": "SWEEPING_BEAM"
+        }
+      ],
+      "Seed": "559AOE"
+    },
+    "Tag": "559-aoe-inferno-nested-damage"
+  },
+  "Steps": [
+    {
+      "Kind": "PlayCard",
+      "TargetEnemySlot": -1,
+      "Turn": 1,
+      "EntityId": "SWEEPING_BEAM",
+      "SlotOrHandIdx": 0,
+      "Choices": [],
+      "StepIndex": 0
+    }
+  ]
+}

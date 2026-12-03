@@ -1,0 +1,60 @@
+{
+  "Scenario": {
+    "Setup": {
+      "ActIndex": 1,
+      "EncounterId": "DECIMILLIPEDE_ELITE",
+      "Ascension": 0,
+      "ClearStarterRelics": true,
+      "InitialPowers": [
+        {
+          "Amount": 9,
+          "PowerId": "THORNS_POWER",
+          "EnemyIndex": 0,
+          "OnPlayer": false
+        }
+      ],
+      "ClearStarterDeck": true,
+      "PlayerHp": 1,
+      "CharacterId": "SILENT",
+      "Cards": [
+        {
+          "CardId": "DAGGER_SPRAY"
+        },
+        {
+          "CardId": "DAGGER_SPRAY"
+        },
+        {
+          "CardId": "DAGGER_SPRAY"
+        },
+        {
+          "CardId": "DAGGER_SPRAY"
+        },
+        {
+          "CardId": "DAGGER_SPRAY"
+        },
+        {
+          "CardId": "DAGGER_SPRAY"
+        },
+        {
+          "CardId": "DAGGER_SPRAY"
+        },
+        {
+          "CardId": "DAGGER_SPRAY"
+        }
+      ],
+      "Seed": "559AOE"
+    },
+    "Tag": "559-dagger-spray-lethal-thorns"
+  },
+  "Steps": [
+    {
+      "Kind": "PlayCard",
+      "TargetEnemySlot": -1,
+      "Turn": 1,
+      "EntityId": "DAGGER_SPRAY",
+      "SlotOrHandIdx": 0,
+      "Choices": [],
+      "StepIndex": 0
+    }
+  ]
+}
