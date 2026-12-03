@@ -4514,6 +4514,30 @@ pub fn after_preventing_death(
     Ok(())
 }
 
+thread_local! {
+    static DEATH_TRACE: std::cell::RefCell<Option<Vec<(Option<u32>, bool)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub struct DeathTrace;
+
+impl DeathTrace {
+    pub fn start() -> Self {
+        DEATH_TRACE.with(|trace| *trace.borrow_mut() = Some(Vec::new()));
+        Self
+    }
+
+    pub fn finish(self) -> Vec<(Option<u32>, bool)> {
+        DEATH_TRACE.with(|trace| trace.borrow_mut().take().unwrap_or_default())
+    }
+}
+
+impl Drop for DeathTrace {
+    fn drop(&mut self) {
+        DEATH_TRACE.with(|trace| *trace.borrow_mut() = None);
+    }
+}
+
 pub fn after_death(
     state: &mut BattleState,
     content: &dyn ContentDispatcher,
@@ -4521,6 +4545,12 @@ pub fn after_death(
     card_source: Option<CardHandle>,
     was_removal_prevented: bool,
 ) -> Result<(), KernelError> {
+    DEATH_TRACE.with(|trace| {
+        if let Some(events) = trace.borrow_mut().as_mut() {
+            let id = state.creature(target).and_then(|creature| creature.combat_id);
+            events.push((id, was_removal_prevented));
+        }
+    });
     dispatch_void_run_combat_slot(
         state,
         content,

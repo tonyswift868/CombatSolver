@@ -647,7 +647,7 @@ internal static class CombatDiffFuzzer
                 return false;
             }
 
-            rustOracle?.Start(combat);
+            rustOracle?.Start(combat, spec.BattleAccounting);
             Random rng = new(spec.ActionRngSeed);
             int maxSteps = replaySteps != null ? replaySteps.Length : Math.Max(20, spec.MaxTurns * 20);
             int actionsThisTurn = 0;

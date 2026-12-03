@@ -1,0 +1,36 @@
+{
+  "Scenario": {
+    "Tag": "doom-direct-kill-fairy",
+    "BattleAccounting": true,
+    "Setup": {
+      "CharacterId": "IRONCLAD",
+      "EncounterId": "FUZZY_WURM_CRAWLER_WEAK",
+      "Seed": "559DOOMSAVE",
+      "PlayerHp": 10,
+      "PlayerMaxHp": 80,
+      "ClearStarterRelics": true,
+      "Relics": [],
+      "Potions": [
+        "FAIRY_IN_A_BOTTLE"
+      ],
+      "InitialPowers": [
+        {
+          "PowerId": "DOOM_POWER",
+          "Amount": 10,
+          "OnPlayer": true
+        }
+      ]
+    }
+  },
+  "Steps": [
+    {
+      "StepIndex": 0,
+      "Turn": 1,
+      "Kind": "EndTurn",
+      "SlotOrHandIdx": 0,
+      "TargetEnemySlot": -1,
+      "EntityId": "END_TURN",
+      "Choices": []
+    }
+  ]
+}

@@ -67,6 +67,8 @@ pub enum OracleActionJson {
 pub struct OracleStepRequest {
     pub state: LiveStateJson,
     pub actions: Vec<OracleActionJson>,
+    #[serde(default)]
+    pub trace_deaths: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -82,6 +84,16 @@ pub struct OracleStepResponse {
     pub error: Option<String>,
     pub enemy_progress_hp: Option<i32>,
     pub enemy_progress_block: Option<i32>,
+    pub accounting: Option<OracleAccounting>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OracleAccounting {
+    pub hp_lost: i32,
+    pub death_save_count: i32,
+    pub death_save_hp: i32,
+    pub deaths: Vec<(Option<u32>, bool)>,
 }
 
 fn error_response(code: &str, msg: String) -> OracleStepResponse {
@@ -100,6 +112,7 @@ fn error_response(code: &str, msg: String) -> OracleStepResponse {
         error: Some(msg),
         enemy_progress_hp: None,
         enemy_progress_block: None,
+        accounting: None,
     }
 }
 
@@ -139,6 +152,7 @@ pub fn step_oracle_json(req_json: &[u8]) -> OracleStepResponse {
     };
 
     let mut last_outcome = StepOutcome::Completed;
+    let death_trace = req.trace_deaths.then(hooks::DeathTrace::start);
     for action in req.actions {
         let step_res = match action {
             OracleActionJson::StartCombat => CombatEngine::start_combat(&mut state, &content),
@@ -215,6 +229,12 @@ pub fn step_oracle_json(req_json: &[u8]) -> OracleStepResponse {
     let eval = sts2_search::eval::evaluate_fast(
         &state, &content, &sts2_search::eval::RootEvalBaseline::from_state(&state, &content), None,
     );
+    let accounting = death_trace.map(|trace| OracleAccounting {
+        hp_lost: eval.cumulative_hp_lost,
+        death_save_count: eval.death_save_use_count,
+        death_save_hp: eval.death_save_hp_restored,
+        deaths: trace.finish(),
+    });
 
     match last_outcome {
         StepOutcome::Completed => OracleStepResponse {
@@ -228,6 +248,7 @@ pub fn step_oracle_json(req_json: &[u8]) -> OracleStepResponse {
             error: None,
             enemy_progress_hp: Some(eval.enemy_hp),
             enemy_progress_block: Some(eval.enemy_block),
+            accounting,
         },
         StepOutcome::NeedsChoice(req) => OracleStepResponse {
             abi_version: ABI_VERSION,
@@ -240,6 +261,7 @@ pub fn step_oracle_json(req_json: &[u8]) -> OracleStepResponse {
             error: None,
             enemy_progress_hp: Some(eval.enemy_hp),
             enemy_progress_block: Some(eval.enemy_block),
+            accounting,
         },
         StepOutcome::CombatEnded { won } => OracleStepResponse {
             abi_version: ABI_VERSION,
@@ -252,6 +274,7 @@ pub fn step_oracle_json(req_json: &[u8]) -> OracleStepResponse {
             error: None,
             enemy_progress_hp: Some(eval.enemy_hp),
             enemy_progress_block: Some(eval.enemy_block),
+            accounting,
         },
     }
 }

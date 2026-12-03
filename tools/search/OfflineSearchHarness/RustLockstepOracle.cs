@@ -4,10 +4,13 @@ using System.Text.Json.Nodes;
 using CombatSolver;
 using CombatSolver.HotKernel;
 using CombatSolver.HotSearch;
+using HarmonyLib;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Creatures;
+using MegaCrit.Sts2.Core.Hooks;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
 
 namespace OfflineSearchHarness;
@@ -23,8 +26,9 @@ internal sealed class RustLockstepOracle : IDisposable
     private sealed record OracleResponse(
         int AbiVersion, string Outcome, bool? Won, RustKernelLiveStateDto? State,
         OracleChoice? PendingChoice, string? ErrorCode, string? Error,
-        int? EnemyProgressHp, int? EnemyProgressBlock);
+        int? EnemyProgressHp, int? EnemyProgressBlock, OracleAccounting? Accounting);
 
+    private sealed record OracleAccounting(int HpLost, int DeathSaveCount, int DeathSaveHp, JsonElement Deaths);
     private sealed record OracleChoice(int MinCount, int MaxCount, IReadOnlyList<int> Candidates);
     private sealed record OracleAction(string Kind, int? CardHandle, int? TargetHandle, int? PotionSlot)
     {
@@ -39,6 +43,7 @@ internal sealed class RustLockstepOracle : IDisposable
     private RustKernelLiveStateDto _state = null!;
     private Creature[] _combatants = [];
     private OracleAction _action = null!;
+    private NativeAccounting? _accounting;
 
     public RustLockstepOracle(string libraryPath)
     {
@@ -57,9 +62,13 @@ internal sealed class RustLockstepOracle : IDisposable
         }
     }
 
-    public void Dispose() => NativeLibrary.Free(_library);
+    public void Dispose()
+    {
+        _accounting?.Dispose();
+        NativeLibrary.Free(_library);
+    }
 
-    public void Start(CombatState combat)
+    public void Start(CombatState combat, bool trackAccounting = false)
     {
         RustKernelLiveStateDto live = Capture(combat);
         InCombatRustHostMetadata meta = InCombatLiveStateCapturer.CaptureHostMetadata(combat);
@@ -73,6 +82,8 @@ internal sealed class RustLockstepOracle : IDisposable
         _root["encounterIsWeak"] = meta.EncounterIsWeak;
         _root["initialEncounterMonsterCount"] = meta.InitialEncounterMonsterCount;
         _root["totalFloor"] = meta.TotalFloor;
+        if (trackAccounting)
+            _accounting = new NativeAccounting(combat, live.Player.CumulativeHpLost);
         _state = RequireState(Invoke(_actions), "root");
         CompareLive("root", live, _state);
     }
@@ -119,6 +130,8 @@ internal sealed class RustLockstepOracle : IDisposable
         Equal(label, "rust outcome", expected, response.Outcome);
         if (liveOutcome != HotCombatOutcome.Ongoing)
             Equal(label, "rust won", liveOutcome == HotCombatOutcome.Victory, response.Won);
+
+        _accounting?.Compare(label, response.Accounting, in hot);
 
         // The game drains its end-of-combat cleanup after the action. Hold the battle
         // creatures by reference so terminal damage and removals remain observable.
@@ -244,7 +257,8 @@ internal sealed class RustLockstepOracle : IDisposable
 
     private unsafe OracleResponse Invoke(IEnumerable<OracleAction> actions)
     {
-        byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { state = _root, actions }, RustKernelAbi.JsonOptions);
+        byte[] request = JsonSerializer.SerializeToUtf8Bytes(
+            new { state = _root, actions, traceDeaths = _accounting is not null }, RustKernelAbi.JsonOptions);
         fixed (byte* requestPtr = request)
         {
             int code = _stepOracle((nint)requestPtr, (nuint)request.Length, out nint buffer, out nuint length);
@@ -277,4 +291,66 @@ internal sealed class RustLockstepOracle : IDisposable
 
     private static InvalidDataException Mismatch(string step, string field, string native, string actual) =>
         new($"[ORACLE DIFF] {step} {field}: native={native}; actual={actual}");
+
+    private sealed class NativeAccounting : IDisposable
+    {
+        private const string PatchId = "OfflineSearchHarness.Lockstep.NativeAccounting";
+        private static NativeAccounting? _active;
+        private readonly Harmony _harmony = new(PatchId);
+        private readonly CombatState _combat;
+        private readonly Creature _player;
+        private readonly List<object?[]> _deaths = [];
+        private int _hpLost;
+        private int _deathSaveCount;
+        private int _deathSaveHp;
+
+        public NativeAccounting(CombatState combat, int hpLost)
+        {
+            _combat = combat;
+            _player = LocalContext.GetMe(combat)?.Creature ?? throw new InvalidDataException("No accounting player.");
+            _hpLost = hpLost;
+            var afterDeath = AccessTools.Method(typeof(Hook), nameof(Hook.AfterDeath),
+                [typeof(IRunState), typeof(ICombatState), typeof(Creature), typeof(CardModel), typeof(bool), typeof(float)]);
+            _harmony.Patch(afterDeath, prefix: new HarmonyMethod(typeof(NativeAccounting), nameof(ObserveDeath)));
+            _active = this;
+            _player.CurrentHpChanged += OnHpChanged;
+        }
+
+        private static void ObserveDeath(ICombatState __1, Creature __2, bool __4)
+        {
+            if (_active is not { } current || !ReferenceEquals(current._combat, __1))
+                return;
+            current._deaths.Add([__2.CombatId, __4]);
+            if (__4 && ReferenceEquals(current._player, __2))
+                current._deathSaveCount++;
+        }
+
+        private void OnHpChanged(int before, int after)
+        {
+            _hpLost += Math.Max(0, before - after);
+            if (before == 0 && after > 0)
+                _deathSaveHp += after;
+        }
+
+        public void Compare(string label, OracleAccounting? rust, in CombatHotState hot)
+        {
+            if (rust is null)
+                throw new InvalidDataException("Missing Rust battle accounting.");
+            Equal(label, "ordered deaths", JsonSerializer.Serialize(_deaths), rust.Deaths.GetRawText());
+            int[] expected = [_hpLost, _deathSaveCount, _deathSaveHp];
+            int[] managed = [hot.Counters[(int)HotCounterSlot.PlayerCumulativeHpLost], hot.DeathSaveUseCount,
+                hot.DeathSavePotionHpRestored + hot.DeathSaveRelicHpRestored];
+            int[] nativeRust = [rust.HpLost, rust.DeathSaveCount, rust.DeathSaveHp];
+            Console.WriteLine($"[ACCOUNTING] {label} native={string.Join('/', expected)} C#={string.Join('/', managed)} Rust={string.Join('/', nativeRust)} deaths={rust.Deaths.GetRawText()}");
+            Equal(label, "HP lost/death saves/HP restored (C#)", expected, managed);
+            Equal(label, "HP lost/death saves/HP restored (Rust)", expected, nativeRust);
+        }
+
+        public void Dispose()
+        {
+            _active = null;
+            _player.CurrentHpChanged -= OnHpChanged;
+            _harmony.UnpatchAll(PatchId);
+        }
+    }
 }
