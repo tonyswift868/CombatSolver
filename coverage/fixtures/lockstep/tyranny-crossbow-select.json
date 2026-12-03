@@ -1,0 +1,54 @@
+{
+  "Scenario": {
+    "Tag": "tyranny-explicit-choice-includes-deferred-crossbow-card",
+    "Setup": {
+      "CharacterId": "REGENT",
+      "EncounterId": "FUZZY_WURM_CRAWLER_WEAK",
+      "ActIndex": 1,
+      "Seed": "559TYRCROSSBOW",
+      "PlayerHp": 50,
+      "ClearStarterDeck": true,
+      "ClearStarterRelics": true,
+      "Cards": [
+        {
+          "CardId": "DEFEND_REGENT"
+        }
+      ],
+      "Relics": [
+        "CROSSBOW"
+      ],
+      "InitialPowers": [
+        {
+          "PowerId": "TYRANNY_POWER",
+          "Amount": 1,
+          "OnPlayer": true
+        },
+        {
+          "PowerId": "DEMON_FORM_POWER",
+          "Amount": 2,
+          "OnPlayer": true
+        }
+      ]
+    }
+  },
+  "Steps": [
+    {
+      "StepIndex": 0,
+      "Turn": 1,
+      "Kind": "EndTurn",
+      "SlotOrHandIdx": 0,
+      "TargetEnemySlot": -1,
+      "EntityId": "END_TURN",
+      "Choices": [
+        {
+          "Kind": "HandCard",
+          "CardEntry": "DEFEND_REGENT",
+          "UpgradeLevel": 0,
+          "StateKey": "",
+          "GeneratedOptionIndex": -1,
+          "OptionOccurrence": 0
+        }
+      ]
+    }
+  ]
+}
