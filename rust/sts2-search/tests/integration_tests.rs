@@ -330,6 +330,53 @@ fn replay_actions_to_end(root: &BattleState, actions: &[PlannedAction]) -> Battl
 }
 
 #[test]
+fn boss_progress_counts_damage_to_revived_branch() {
+    let mut root = build_combat(
+        CharacterId::Ironclad,
+        &[CardId::DefendIronclad],
+        &[RelicId::MercuryHourglass],
+        &[],
+        &[(MonsterId::TestSubject, 210)],
+        RoomType::Boss,
+        "BOSS_BRANCH_PROGRESS",
+    );
+    let player = root.player.creature_handle;
+    sts2_kernel::commands::power::apply(
+        &mut root,
+        &Sts2Content,
+        sts2_types::PowerId::PlatingPower,
+        player,
+        sts2_types::Dec::from_i32(2000),
+        Some(player),
+        None,
+    )
+    .unwrap();
+    let enemy = root.creature_mut(root.enemy_handles[0]).unwrap();
+    enemy.current_hp = 1;
+    let policy = SearchPolicy {
+        beam_width: 8,
+        max_nodes: 1000,
+        max_turns: 40,
+        time_budget_ms: 0,
+        max_degree_of_parallelism: 1,
+        ..Default::default()
+    };
+    let result = SearchEngine.solve_state(&root, &policy, &Sts2Content).unwrap();
+    let end = replay_actions_to_end(&root, &result.actions);
+    let turns = end.player.turn_number - root.player.turn_number;
+    let enemy_hp = end.creature(root.enemy_handles[0]).map(|enemy| enemy.current_hp);
+    eprintln!("turns={turns}, termination={}, enemy HP={enemy_hp:?}", result.stats.termination);
+    assert_eq!(
+        turns, 40,
+        "termination={}, won={}, player HP={}, enemy HP={enemy_hp:?}",
+        result.stats.termination,
+        result.stats.won,
+        end.creature(player).unwrap().current_hp,
+    );
+    assert_eq!(result.stats.termination, "TurnLimit");
+}
+
+#[test]
 fn packer_round_trip_and_2305_card_spillover() {
     let mut deck = vec![
         CardId::StrikeIronclad,
