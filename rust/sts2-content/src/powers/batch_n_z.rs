@@ -2748,9 +2748,7 @@ pub fn resolve_tyranny_after_turn_start(
     )? {
         card_select::SelectResult::NeedsChoice(req) => Ok(Some(req)),
         card_select::SelectResult::Selected(selected) => {
-            for card in selected {
-                card_pile::exhaust(state, content, card, false)?;
-            }
+            card_pile::exhaust_batch(state, content, &selected)?;
             Ok(None)
         }
     }
@@ -2853,9 +2851,7 @@ pub fn resume_hook_choice(
             Ok(HookResult::default())
         }
         (PowerId::TyrannyPower, HookSlot::AfterPlayerTurnStart) => {
-            for &card in selected {
-                card_pile::exhaust(state, content, card, false)?;
-            }
+            card_pile::exhaust_batch(state, content, selected)?;
             Ok(HookResult::default())
         }
         _ => Err(KernelError::unsupported(

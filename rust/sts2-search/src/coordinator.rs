@@ -258,7 +258,7 @@ struct WorkerScratch {
     choice_probe_ws: ChoiceProbeWorkspace,
     eval_intent_cache: IntentHitsCache,
     choice_resolved: Vec<ResolvedChoiceCandidate>,
-    choice_enum_bufs: [Vec<SmallVec<[usize; 8]>>; 4],
+    choice_enum_bufs: SmallVec<[Vec<SmallVec<[usize; 8]>>; 4]>,
     choice_enum_scratch: ChoiceEnumScratch,
     choice_slab: LocalStateSlab,
     choice_staging_choices: ChoiceArena,
@@ -295,7 +295,7 @@ impl WorkerScratch {
             choice_probe_ws: ChoiceProbeWorkspace::new(static_ctx.clone()),
             eval_intent_cache: IntentHitsCache::new(),
             choice_resolved: Vec::with_capacity(CHOICE_RESOLVED_CAPACITY),
-            choice_enum_bufs: [
+            choice_enum_bufs: smallvec::smallvec![
                 Vec::with_capacity(64),
                 Vec::with_capacity(32),
                 Vec::with_capacity(16),
@@ -2916,9 +2916,18 @@ fn resolve_choices_recursive(
     allow_paid_optional_potions: bool,
     eval_mode: EvalMode,
 ) {
-    if depth >= 4 || scratch.choice_resolved.len() >= CHOICE_RESOLVED_CAPACITY {
+    if scratch.choice_resolved.len() >= CHOICE_RESOLVED_CAPACITY {
         return;
     }
+    let Some(req) = scratch.choice_paused_states[depth].pending.as_ref()
+        .filter(|p| !p.frames.is_empty())
+        .map(|p| p.request.clone())
+    else {
+        scratch.record_fatal_error(KernelError::InvalidState(
+            "cannot expand a choice without a suspended continuation".to_owned(),
+        ));
+        return;
+    };
     let need_screen = depth == 0
         && scratch.choice_paused_states[0]
             .pending
@@ -2930,12 +2939,6 @@ fn resolve_choices_recursive(
                     || (req.min_count > 1 && req.max_count >= req.min_count && n > 10)
             });
     let screened = if need_screen {
-        let req = scratch.choice_paused_states[0]
-            .pending
-            .as_ref()
-            .expect("pending checked above")
-            .request
-            .clone();
         screen_high_branching_multi_pick(
             scratch,
             choices_so_far,
@@ -2967,13 +2970,6 @@ fn resolve_choices_recursive(
     }
 
     if !screened {
-        let Some(req) = scratch.choice_paused_states[depth]
-            .pending
-            .as_ref()
-            .map(|p| p.request.clone())
-        else {
-            return;
-        };
         let mut buf = std::mem::take(&mut scratch.choice_enum_bufs[depth]);
         let mut enum_scratch = std::mem::take(&mut scratch.choice_enum_scratch);
         enumerate_canonical_choices_with_scratch(
@@ -3074,21 +3070,25 @@ fn resolve_choices_recursive(
                 );
             }
             StepOutcome::NeedsChoice(_) => {
-                if depth + 1 < 4
-                    && allows_brightest_flame(
-                        policy.brightest_flame_max_hp_loss_limit,
-                        root_baseline.initial_brightest_flame_max_hp_spent,
-                        root_baseline.brightest_flame_spent(&scratch.state),
-                    )
-                {
+                if allows_brightest_flame(
+                    policy.brightest_flame_max_hp_loss_limit,
+                    root_baseline.initial_brightest_flame_max_hp_spent,
+                    root_baseline.brightest_flame_spent(&scratch.state),
+                ) {
+                    // resume_choice took this level's pending request before running its frames.
+                    let next_depth = depth + 1;
+                    if next_depth == scratch.choice_paused_states.len() {
+                        scratch.choice_paused_states.push(empty_scratch_state(static_ctx.clone()));
+                        scratch.choice_enum_bufs.push(Vec::new());
+                    }
                     clone_battle_state_into(
                         &scratch.state,
-                        &mut scratch.choice_paused_states[depth + 1],
+                        &mut scratch.choice_paused_states[next_depth],
                     );
                     resolve_choices_recursive(
                         scratch,
                         choices_so_far,
-                        depth + 1,
+                        next_depth,
                         task,
                         action,
                         por_key,

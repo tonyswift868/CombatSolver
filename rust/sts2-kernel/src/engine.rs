@@ -2081,8 +2081,8 @@ impl CombatEngine {
                         return Ok(outcome);
                     }
                 }
-                ContinuationFrame::EndTurnResume { .. } => {
-                    let outcome = Self::continue_end_player_turn(state, content)?;
+                ContinuationFrame::EndTurnResume { stage } => {
+                    let outcome = Self::continue_end_player_turn(state, content, stage)?;
                     if matches!(outcome, StepOutcome::NeedsChoice(_)) {
                         if !outer.is_empty() {
                             if let Some(p) = state.pending.as_mut() {
@@ -2125,6 +2125,11 @@ impl CombatEngine {
                 }
                 ContinuationFrame::HookResume { hook, remaining_listeners } => {
                     hooks::continue_resumable_hook(state, content, hook, &remaining_listeners)?;
+                }
+                ContinuationFrame::ExhaustResume { remaining_cards, notify_hand_departure } => {
+                    card_pile::resume_exhaust_batch(
+                        state, content, &remaining_cards, notify_hand_departure,
+                    )?;
                 }
                 ContinuationFrame::CardPlayFinish { card, check_empty_hand } => {
                     let outcome = Self::finish_card_result(state, content, card, check_empty_hand)?;
@@ -2208,12 +2213,13 @@ impl CombatEngine {
             };
             return Ok(StepOutcome::NeedsChoice(Box::new(req)));
         }
-        Self::continue_end_player_turn(state, content)
+        Self::continue_end_player_turn(state, content, 0)
     }
 
     fn continue_end_player_turn(
         state: &mut BattleState,
         content: &dyn ContentDispatcher,
+        stage: u8,
     ) -> Result<StepOutcome, KernelError> {
         state.end_player_turn_requested = false;
         state.player.phase = PlayerTurnPhase::End;
@@ -2223,8 +2229,14 @@ impl CombatEngine {
         }
 
         let allies: SmallVec<[CreatureHandle; 8]> = state.ally_handles.iter().copied().collect();
-        hooks::before_side_turn_end_very_early(state, content, CombatSide::Player, &allies)?;
-        hooks::before_side_turn_end_early(state, content, CombatSide::Player, &allies)?;
+        if stage == 0 {
+            hooks::before_side_turn_end_very_early(state, content, CombatSide::Player, &allies)?;
+            hooks::before_side_turn_end_early(state, content, CombatSide::Player, &allies)?;
+            if let Some(pending) = &mut state.pending {
+                pending.frames.insert(0, ContinuationFrame::EndTurnResume { stage: 1 });
+                return Ok(StepOutcome::NeedsChoice(Box::new(pending.request.clone())));
+            }
+        }
         hooks::before_side_turn_end(state, content, CombatSide::Player, &allies)?;
         if Self::check_win_condition(state, content)? {
             return Ok(StepOutcome::CombatEnded { won: state.won });

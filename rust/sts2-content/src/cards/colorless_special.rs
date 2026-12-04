@@ -1887,9 +1887,7 @@ pub fn on_play(
                 choice_queue,
             )? {
                 SelectResult::Selected(sel) => {
-                    for h in sel {
-                        card_pile::exhaust(state, content, h, false)?;
-                    }
+                    card_pile::exhaust_batch(state, content, &sel)?;
                     Ok(CardPlayOutcome::default())
                 }
                 SelectResult::NeedsChoice(req) => {
@@ -2982,9 +2980,7 @@ pub fn on_play_resume(
             Ok(CardPlayOutcome::default())
         }
         (CardId::Purity, STEP_PURITY_SELECT) => {
-            for &h in selected {
-                card_pile::exhaust(state, content, h, false)?;
-            }
+            card_pile::exhaust_batch(state, content, selected)?;
             Ok(CardPlayOutcome::default())
         }
         (

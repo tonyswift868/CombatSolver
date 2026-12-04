@@ -255,8 +255,46 @@ pub fn exhaust(
     add_and_notify(state, content, &[card], PileType::Exhaust, CardPilePosition::Bottom)?;
     state.record_exhaust();
     hooks::after_card_exhausted(state, content, card, caused_by_ethereal)?;
-    if !caused_by_ethereal {
-        notify_hand_departure(state, content, departed_hand)?;
+    if departed_hand && !caused_by_ethereal {
+        if let Some(pending) = &mut state.pending {
+            pending.frames.insert(0, ContinuationFrame::ExhaustResume {
+                remaining_cards: Vec::new(),
+                notify_hand_departure: true,
+            });
+        } else {
+            check_for_empty_hand(state, content)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn exhaust_batch(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+    cards: &[CardHandle],
+) -> Result<(), KernelError> {
+    resume_exhaust_batch(state, content, cards, false)
+}
+
+pub(crate) fn resume_exhaust_batch(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+    cards: &[CardHandle],
+    notify_departure: bool,
+) -> Result<(), KernelError> {
+    notify_hand_departure(state, content, notify_departure)?;
+    let mut remaining = cards.iter();
+    while state.pending.is_none() {
+        let Some(&card) = remaining.next() else { break };
+        exhaust(state, content, card, false)?;
+    }
+    if !remaining.as_slice().is_empty() {
+        if let Some(pending) = &mut state.pending {
+            pending.frames.insert(0, ContinuationFrame::ExhaustResume {
+                remaining_cards: remaining.as_slice().to_vec(),
+                notify_hand_departure: false,
+            });
+        }
     }
     Ok(())
 }

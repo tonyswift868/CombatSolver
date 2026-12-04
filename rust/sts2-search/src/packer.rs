@@ -2086,6 +2086,14 @@ fn write_pending(w: &mut ByteWriter<'_>, pending: &Option<PendingContinuation>) 
                         w.u32(card.0);
                         w.bool(*caused_by_ethereal);
                     }
+                    ResumableHook::BeforeSideTurnEndEarly { side, participants } => {
+                        w.u8(4);
+                        w.u8(*side as u8);
+                        w.var_u32(participants.len() as u32);
+                        for participant in participants {
+                            w.u32(participant.0);
+                        }
+                    }
                 }
                 w.var_u32(remaining_listeners.len() as u32);
                 for &listener in remaining_listeners {
@@ -2096,6 +2104,11 @@ fn write_pending(w: &mut ByteWriter<'_>, pending: &Option<PendingContinuation>) 
                 w.u8(19);
                 w.u32(card.0);
                 w.bool(*check_empty_hand);
+            }
+            ContinuationFrame::ExhaustResume { remaining_cards, notify_hand_departure } => {
+                w.u8(20);
+                write_card_handles(w, remaining_cards);
+                w.bool(*notify_hand_departure);
             }
         }
     }
@@ -2348,6 +2361,14 @@ fn read_pending(r: &mut ByteReader<'_>) -> Result<Option<PendingContinuation>, (
                         card: CardHandle(r.u32()?),
                         caused_by_ethereal: r.bool()?,
                     },
+                    4 => {
+                        let side = decode_combat_side(r.u8()?)?;
+                        let len = r.var_u32()? as usize;
+                        let participants = (0..len)
+                            .map(|_| r.u32().map(CreatureHandle))
+                            .collect::<Result<SmallVec<_>, _>>()?;
+                        ResumableHook::BeforeSideTurnEndEarly { side, participants }
+                    }
                     _ => return Err(()),
                 };
                 let len = r.var_u32()? as usize;
@@ -2361,6 +2382,14 @@ fn read_pending(r: &mut ByteReader<'_>) -> Result<Option<PendingContinuation>, (
                 card: CardHandle(r.u32()?),
                 check_empty_hand: r.bool()?,
             },
+            20 => {
+                let mut remaining_cards = Vec::new();
+                read_card_handles_vec(r, &mut remaining_cards)?;
+                ContinuationFrame::ExhaustResume {
+                    remaining_cards,
+                    notify_hand_departure: r.bool()?,
+                }
+            }
             _ => return Err(()),
         };
         frames.push(frame);
@@ -8285,6 +8314,21 @@ mod tests {
                     remaining_listeners: vec![],
                 },
                 ContinuationFrame::CardPlayFinish { card: CardHandle(4), check_empty_hand: true },
+                ContinuationFrame::ExhaustResume {
+                    remaining_cards: vec![CardHandle(24), CardHandle(25)],
+                    notify_hand_departure: false,
+                },
+                ContinuationFrame::ExhaustResume {
+                    remaining_cards: vec![],
+                    notify_hand_departure: true,
+                },
+                ContinuationFrame::HookResume {
+                    hook: ResumableHook::BeforeSideTurnEndEarly {
+                        side: CombatSide::Player,
+                        participants: smallvec::smallvec![CreatureHandle(2), CreatureHandle(3)],
+                    },
+                    remaining_listeners: vec![HookListener::Relic(4)],
+                },
                 ContinuationFrame::HookResume {
                     hook: ResumableHook::AfterCardExhausted {
                         card: CardHandle(4),

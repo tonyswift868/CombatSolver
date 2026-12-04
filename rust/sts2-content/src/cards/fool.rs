@@ -934,9 +934,7 @@ pub fn on_play(
                 .filter(|&h| state.card(h).is_some_and(|c| c.id == CardId::Sadness))
                 .collect();
             let count = sadness_cards.len();
-            for ch in sadness_cards {
-                card_pile::exhaust(state, content, ch, false)?;
-            }
+            card_pile::exhaust_batch(state, content, &sadness_cards)?;
             if count > 0 {
                 let _ = card_pile::draw(state, content, count as i32, false)?;
             }

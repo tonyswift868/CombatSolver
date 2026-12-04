@@ -2615,13 +2615,14 @@ pub fn before_side_turn_end_early(
     side: CombatSide,
     participants: &[CreatureHandle],
 ) -> Result<(), KernelError> {
-    dispatch_void_combat_slot(
-        state,
-        content,
-        HookSlot::BeforeSideTurnEndEarly,
-        &HookArgs::SideTurn { side, participants },
-        true,
-    )
+    const MASK: HookMask = HookMask::EMPTY.with(HookSlot::BeforeSideTurnEndEarly);
+    if skip_combat_hook_mask_checked(state, content, MASK)? {
+        return Ok(());
+    }
+    dispatch_resumable_hook(state, content, ResumableHook::BeforeSideTurnEndEarly {
+        side,
+        participants: SmallVec::from_slice(participants),
+    })
 }
 
 pub fn before_side_turn_end(
@@ -5262,20 +5263,24 @@ pub fn after_card_played(
 }
 
 impl ResumableHook {
-    fn slot_and_args(&self) -> (HookSlot, HookArgs<'static>) {
-        match *self {
+    fn slot_and_args(&self) -> (HookSlot, HookArgs<'_>) {
+        match self {
             Self::AfterCardPlayed { ctx, .. } => {
-                (HookSlot::AfterCardPlayed, HookArgs::CardPlay(ctx))
+                (HookSlot::AfterCardPlayed, HookArgs::CardPlay(*ctx))
             }
             Self::AfterCardPlayedLate(ctx) => {
-                (HookSlot::AfterCardPlayedLate, HookArgs::CardPlay(ctx))
+                (HookSlot::AfterCardPlayedLate, HookArgs::CardPlay(*ctx))
             }
             Self::AfterCardDiscarded(card) => {
-                (HookSlot::AfterCardDiscarded, HookArgs::CardOnly(card))
+                (HookSlot::AfterCardDiscarded, HookArgs::CardOnly(*card))
             }
             Self::AfterCardExhausted { card, caused_by_ethereal } => (
                 HookSlot::AfterCardExhausted,
-                HookArgs::CardExhausted { card, caused_by_ethereal },
+                HookArgs::CardExhausted { card: *card, caused_by_ethereal: *caused_by_ethereal },
+            ),
+            Self::BeforeSideTurnEndEarly { side, participants } => (
+                HookSlot::BeforeSideTurnEndEarly,
+                HookArgs::SideTurn { side: *side, participants },
             ),
         }
     }

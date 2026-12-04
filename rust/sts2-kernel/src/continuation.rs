@@ -3,7 +3,7 @@ use crate::state::{CardHandle, CreatureHandle};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use std::borrow::Cow;
-use sts2_types::{CardPilePosition, PileType, PotionId, PowerId};
+use sts2_types::{CardPilePosition, CombatSide, PileType, PotionId, PowerId};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum ChoiceTiming {
@@ -52,7 +52,7 @@ pub enum DrawStage {
     AfterShuffle,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ResumableHook {
     AfterCardPlayed {
         ctx: crate::content_dispatch::CardPlayContext,
@@ -63,6 +63,10 @@ pub enum ResumableHook {
     AfterCardExhausted {
         card: CardHandle,
         caused_by_ethereal: bool,
+    },
+    BeforeSideTurnEndEarly {
+        side: CombatSide,
+        participants: SmallVec<[CreatureHandle; 8]>,
     },
 }
 
@@ -174,6 +178,63 @@ pub enum ContinuationFrame {
         card: CardHandle,
         check_empty_hand: bool,
     },
+    ExhaustResume {
+        remaining_cards: Vec<CardHandle>,
+        notify_hand_departure: bool,
+    },
+}
+
+impl ContinuationFrame {
+    pub fn references_card(&self, card: CardHandle) -> bool {
+        let listener_matches = |listener: &HookListener| {
+            matches!(listener, HookListener::Card(h) | HookListener::Enchantment(h) | HookListener::Affliction(h) if *h == card)
+        };
+        match self {
+            Self::CardPlayResume { card: source, resume_cards, .. } => {
+                *source == card || resume_cards.contains(&card)
+            }
+            Self::BeforeHandDrawResume { paused_listener, remaining_listeners, .. }
+            | Self::AfterPlayerTurnStartResume { paused_listener, remaining_listeners, .. } => {
+                listener_matches(paused_listener) || remaining_listeners.iter().any(listener_matches)
+            }
+            Self::AfterShuffleResume { paused_listener, remaining_listeners } => {
+                paused_listener.as_ref().is_some_and(listener_matches)
+                    || remaining_listeners.iter().any(listener_matches)
+            }
+            Self::AfterCardDrawnResume { card: drawn, remaining_listeners, .. } => {
+                *drawn == card || remaining_listeners.iter().any(listener_matches)
+            }
+            Self::DrawResume { nonzero_draw_discard, .. } => {
+                nonzero_draw_discard.as_ref().is_some_and(|cards| cards.contains(&card))
+            }
+            Self::CardSelectResume { source_card, .. } => *source_card == card,
+            Self::AutoPlayResume { remaining_cards, .. } => remaining_cards.contains(&card),
+            Self::DiscardResume { remaining_cards, sly_cards, .. } => {
+                remaining_cards.contains(&card) || sly_cards.contains(&card)
+            }
+            Self::AutoPlayFromTopResume { preloaded, .. } => preloaded.contains(&card),
+            Self::AfterAutoPrePlayResume { remaining_listeners, .. }
+            | Self::AfterAutoPostPlayResume { remaining_listeners } => {
+                remaining_listeners.iter().any(listener_matches)
+            }
+            Self::HookResume { hook, remaining_listeners } => {
+                let hook_cards_match = match hook {
+                    ResumableHook::AfterCardPlayed { ctx, .. } | ResumableHook::AfterCardPlayedLate(ctx) => ctx.card == card,
+                    ResumableHook::AfterCardDiscarded(h) | ResumableHook::AfterCardExhausted { card: h, .. } => *h == card,
+                    ResumableHook::BeforeSideTurnEndEarly { .. } => false,
+                };
+                hook_cards_match || remaining_listeners.iter().any(listener_matches)
+            }
+            Self::CardPlayFinish { card: played, .. } => *played == card,
+            Self::ExhaustResume { remaining_cards, .. } => remaining_cards.contains(&card),
+            Self::PotionUseResume { .. }
+            | Self::FinishHandDrawResume { .. }
+            | Self::EndTurnResume { .. }
+            | Self::DeathRevivalResume { .. }
+            | Self::EnemyTurnResume { .. }
+            | Self::AfterAutoPostPlayPowerResume { .. } => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

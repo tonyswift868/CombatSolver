@@ -520,10 +520,7 @@ pub fn ashwater_resume(
     state: &mut BattleState,
     selected: &[CardHandle],
 ) -> Result<(), KernelError> {
-    for &h in selected {
-        card_pile::exhaust(state, content, h, false)?;
-    }
-    Ok(())
+    card_pile::exhaust_batch(state, content, selected)
 }
 
 pub fn gamblers_brew_candidates(
@@ -1385,9 +1382,7 @@ pub fn potion_on_use(
         PotionId::GlowwaterPotion => {
             let _ = require_player_target(state, target, potion_id)?;
             let hand: SmallVec<[CardHandle; 16]> = SmallVec::from_slice(&state.player.hand);
-            for h in hand {
-                card_pile::exhaust(state, content, h, false)?;
-            }
+            card_pile::exhaust_batch(state, content, &hand)?;
             let _ = card_pile::draw(state, content, 10, false)?;
             Ok(CardPlayOutcome::default())
         }

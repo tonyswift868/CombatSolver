@@ -810,7 +810,6 @@ pub fn on_play(
         }
 
         CardId::FlakCannon => {
-            let dmg = Dec::from_i32(if upg { 11 } else { 8 });
             let mut statuses: SmallVec<[CardHandle; 8]> = SmallVec::new();
             for h in state
                 .player
@@ -827,22 +826,12 @@ pub fn on_play(
                     }
                 }
             }
-            let hits = statuses.len() as i32;
-            for h in statuses {
-                card_pile::exhaust(state, content, h, false)?;
+            card_pile::exhaust_batch(state, content, &statuses)?;
+            let step = if upg { 3 } else { 2 };
+            if state.pending.is_some() {
+                return Ok(CardPlayOutcome::resume_after_child_with_cards(step, statuses.into_vec()));
             }
-            AttackBuilder::from_card(
-                owner,
-                ctx.card,
-                *ctx,
-                dmg,
-                AttackTargetSpec::RandomOpponents {
-                    allow_duplicates: true,
-                },
-            )
-            .with_hit_count(hits)
-            .execute(state, content)?;
-            Ok(CardPlayOutcome::default())
+            on_play_resume(content, state, ctx, &statuses, step)
         }
 
         CardId::FocusedStrike => {
@@ -1769,7 +1758,7 @@ pub fn on_play_resume(
     state: &mut BattleState,
     ctx: &CardPlayContext,
     selected: &[CardHandle],
-    _resume_step: u8,
+    resume_step: u8,
 ) -> Result<CardPlayOutcome, KernelError> {
     let card = *state
         .card(ctx.card)
@@ -1777,6 +1766,22 @@ pub fn on_play_resume(
     let upg = card.upgrade_level > 0;
     let owner = state.player.creature_handle;
     match card.id {
+        CardId::FlakCannon => {
+            let dmg = Dec::from_i32(if resume_step == 3 { 11 } else { 8 });
+            let hits = selected.len() as i32;
+            AttackBuilder::from_card(
+                owner,
+                ctx.card,
+                *ctx,
+                dmg,
+                AttackTargetSpec::RandomOpponents {
+                    allow_duplicates: true,
+                },
+            )
+            .with_hit_count(hits)
+            .execute(state, content)?;
+            Ok(CardPlayOutcome::default())
+        }
         CardId::Hologram => {
             if let Some(&chosen) = selected.first() {
                 card_pile::add_sync(state, chosen, PileType::Hand, CardPilePosition::Bottom);
