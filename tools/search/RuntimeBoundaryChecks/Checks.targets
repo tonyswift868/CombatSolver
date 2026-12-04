@@ -1,0 +1,8 @@
+<Project>
+  <PropertyGroup>
+    <StartupObject>OfflineSearchHarness.RuntimeBoundaryChecks</StartupObject>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)RuntimeBoundaryChecks.cs" />
+  </ItemGroup>
+</Project>
