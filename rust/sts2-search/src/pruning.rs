@@ -1275,6 +1275,7 @@ impl BeamRetentionPolicy {
             beam_width,
             prefer_potion_buckets,
             options.relaxed_potion_turn,
+            root.all_forced_potion_mask != 0,
         );
         let active_buckets = (0..4)
             .filter(|&b| !buckets[b].nodes.is_empty() && bucket_quotas[b] > 0)
@@ -1477,6 +1478,7 @@ fn allocate_potion_bucket_quotas(
     total_quota: usize,
     prefer_potion_buckets: bool,
     relaxed_potion_turn: Option<i32>,
+    has_forced_potions: bool,
 ) -> [usize; 4] {
     let mut quotas = [0usize; 4];
     let active_buckets = counts.iter().filter(|&&c| c > 0).count();
@@ -1494,10 +1496,16 @@ fn allocate_potion_bucket_quotas(
 
     let mut remaining = total_quota;
     if counts[0] > 0 {
-        let zero_target = if prefer_potion_buckets && relaxed_potion_turn.is_some() {
-            (total_quota * 25)
-                .div_ceil(100)
-                .clamp(1, total_quota.saturating_sub(1).max(1))
+        let zero_target = if let (true, Some(turn)) = (prefer_potion_buckets, relaxed_potion_turn) {
+            if has_forced_potions {
+                // Match C# survival's forced-potion reserve, including rounding down.
+                let zero_pct = if turn <= 1 { 40 } else { 25 };
+                ((total_quota * zero_pct) / 100).max(1)
+            } else {
+                (total_quota * 25)
+                    .div_ceil(100)
+                    .clamp(1, total_quota.saturating_sub(1).max(1))
+            }
         } else {
             let zero_pct = if prefer_potion_buckets { 35 } else { 60 };
             ((total_quota * zero_pct) / 100).max(1)
