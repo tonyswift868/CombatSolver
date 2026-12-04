@@ -702,25 +702,6 @@ pub fn dispatch_hook(
             }
             return Ok(HookResult::default());
         }
-        RelicId::PaperPhrog => {
-            if slot == HookSlot::ModifyVulnerableMultiplier {
-                if let HookArgs::ModifyDamage {
-                    target,
-                    amount,
-                    props,
-                    ..
-                } = args
-                {
-                    if *target != Some(pc) && props.is_powered_attack() {
-                        return Ok(HookResult {
-                            dec_val: Some(amount.checked_add(Dec::from_parts(25, 2)?)?),
-                            ..Default::default()
-                        });
-                    }
-                }
-            }
-            return Ok(HookResult::default());
-        }
         RelicId::SneckoSkull => {
             if slot == HookSlot::ModifyPowerAmountGivenAdditive {
                 if let HookArgs::PowerChanged {

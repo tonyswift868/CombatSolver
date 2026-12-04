@@ -2263,13 +2263,12 @@ impl RootEvalBaseline {
         };
         let mut renewable_potion_shaped_rock = false;
         let mut has_gold_plated_cables = false;
-        let mut has_paper_krane = false;
+        let has_paper_krane = state.player.has_owned_relic(RelicId::PaperKrane);
         let has_odd_mushroom = false;
         let mut has_sozu = false;
         let mut has_white_beast_statue = false;
         let mut has_on_potion_used_relic = false;
         for r in &state.player.relics {
-            has_paper_krane |= r.id == RelicId::PaperKrane;
             if r.is_melted {
                 continue;
             }

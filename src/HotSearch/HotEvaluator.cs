@@ -307,7 +307,6 @@ internal readonly struct HotEvalLookup
     public readonly byte PocketwatchStateSlot;
     public readonly bool HasPaperKrane;
     public readonly bool HasOddMushroom;
-    public readonly bool HasPaperPhrog;
     public readonly bool HasGoldPlatedCables;
     public readonly bool HasRunicPyramid;
     public readonly HotCardRoleFlags[] CardRoles;
@@ -394,9 +393,8 @@ internal readonly struct HotEvalLookup
         PaelsLegionStateSlot = rules.HasRelic(HotRelicId.PaelsLegion) ? rules.GetRelicStateSlot(HotRelicId.PaelsLegion) : (byte)0xFF;
         ArtOfWarStateSlot = rules.HasRelic(HotRelicId.ArtOfWar) ? rules.GetRelicStateSlot(HotRelicId.ArtOfWar) : (byte)0xFF;
         PocketwatchStateSlot = rules.HasRelic(HotRelicId.Pocketwatch) ? rules.GetRelicStateSlot(HotRelicId.Pocketwatch) : (byte)0xFF;
-        HasPaperKrane = rules.HasPaperKrane;
+        HasPaperKrane = rules.HasOwnedRelic(HotRelicId.PaperKrane);
         HasOddMushroom = rules.HasOddMushroom;
-        HasPaperPhrog = rules.HasPaperPhrog;
         HasGoldPlatedCables = rules.HasRelic(HotRelicId.GoldPlatedCables);
         HasRunicPyramid = rules.HasRelic(HotRelicId.RunicPyramid);
         CardRoles = HotEvaluator.BuildCardRoles(rules);

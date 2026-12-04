@@ -28,6 +28,7 @@ internal sealed class HotRules
     public ushort[] RelicDefIdByRelicId { get; init; } = [];
     public byte[] RelicStateSlotByRelicId { get; init; } = [];
     public bool[] HasActiveRelicByRelicId { get; init; } = [];
+    public bool[] HasOwnedRelicByRelicId { get; init; } = [];
     public ushort[] PotionDefIdByPotionId { get; init; } = [];
     public ushort[] MonsterDefIdByMonsterId { get; init; } = [];
     public byte[] OrbDefIdByOrbId { get; init; } = [];
@@ -119,14 +120,9 @@ internal sealed class HotRules
     public ushort RitualPowerDefId { get; init; }
     public ushort BurningBloodRelicDefId { get; init; }
     public ushort OddMushroomRelicDefId { get; init; }
-    public ushort PaperFrogRelicDefId { get; init; }
 
     public bool HasBurningBlood { get; init; }
     public bool HasOddMushroom { get; init; }
-    public bool HasPaperFrog { get; init; }
-    public bool HasPaperPhrog => HasPaperFrog || HasRelic(HotRelicId.PaperPhrog);
-    // WeakPower uses Player.GetRelic<PaperKrane>(), which includes melted relics.
-    public bool HasPaperKrane { get; init; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public bool IsRootEnemySlot(byte enemySlot, uint combatId)
@@ -172,6 +168,13 @@ internal sealed class HotRules
     {
         int idx = (int)id;
         return (uint)idx < (uint)HasActiveRelicByRelicId.Length && HasActiveRelicByRelicId[idx];
+    }
+
+    // Native Player.GetRelic<T>() includes melted relics.
+    public bool HasOwnedRelic(HotRelicId id)
+    {
+        int idx = (int)id;
+        return (uint)idx < (uint)HasOwnedRelicByRelicId.Length && HasOwnedRelicByRelicId[idx];
     }
 
     public byte GetRelicStateSlot(HotRelicId id)

@@ -354,13 +354,17 @@ internal static partial class HotRootBuilder
         List<HotActiveRelic> activeRelics = [];
         List<ushort> activeRelicDefIds = [];
         Dictionary<ushort, byte> relicDefIdToStateSlot = [];
+        bool[] hasOwnedRelicByRelicId = new bool[(int)HotRelicId.Count];
         byte relicStateCount = 0;
 
         foreach (RelicModel relic in player.Relics)
         {
+            HotRelicId relicId = HotRelicCatalog.FindByEntry(relic.Id.Entry);
+            if (relicId != HotRelicId.None)
+                hasOwnedRelicByRelicId[(int)relicId] = true;
             if (relic.IsMelted)
                 continue;
-            ushort relicDefId = ctx.EnsureRelicDef(relic);
+            ushort relicDefId = ctx.EnsureRelicDef(relic, relicId);
             HotRelicDef def = ctx.Relics[relicDefId];
             byte stateSlot = 0xFF;
 
@@ -620,7 +624,7 @@ internal static partial class HotRootBuilder
             pools,
             hasRenewablePotionShapedRock,
             isFurCoatActiveInCurrentRoom,
-            player.GetRelic<PaperKrane>() is not null,
+            hasOwnedRelicByRelicId,
             isBoss,
             isElite,
             isWeak,
@@ -661,7 +665,7 @@ internal static partial class HotRootBuilder
         FrozenGenerationPools pools,
         bool hasRenewablePotionShapedRock,
         bool isFurCoatActiveInCurrentRoom,
-        bool hasPaperKrane,
+        bool[] hasOwnedRelicByRelicId,
         bool isBoss,
         bool isElite,
         bool isWeak,
@@ -822,7 +826,6 @@ internal static partial class HotRootBuilder
 
         ushort burningBloodId = relicDefIdByRelicId[(int)HotRelicId.BurningBlood];
         ushort oddMushroomId = ctx.RelicDefIdByEntry.GetValueOrDefault("ODD_MUSHROOM");
-        ushort paperPhrogId = relicDefIdByRelicId[(int)HotRelicId.PaperPhrog];
 
         return new HotRules
         {
@@ -842,6 +845,7 @@ internal static partial class HotRootBuilder
             RelicDefIdByRelicId = relicDefIdByRelicId,
             RelicStateSlotByRelicId = relicStateSlotByRelicId,
             HasActiveRelicByRelicId = hasActiveRelicByRelicId,
+            HasOwnedRelicByRelicId = hasOwnedRelicByRelicId,
             PotionDefIdByPotionId = potionDefIdByPotionId,
             MonsterDefIdByMonsterId = monsterDefIdByMonsterId,
             OrbDefIdByOrbId = orbDefIdByOrbId,
@@ -914,11 +918,8 @@ internal static partial class HotRootBuilder
             RitualPowerDefId = powerDefIdByPowerId[(int)HotPowerId.RitualPower],
             BurningBloodRelicDefId = burningBloodId,
             OddMushroomRelicDefId = oddMushroomId,
-            PaperFrogRelicDefId = paperPhrogId,
             HasBurningBlood = hasActiveRelicByRelicId[(int)HotRelicId.BurningBlood],
             HasOddMushroom = oddMushroomId != 0 && activeRelicDefIds.Contains(oddMushroomId),
-            HasPaperFrog = hasActiveRelicByRelicId[(int)HotRelicId.PaperPhrog],
-            HasPaperKrane = hasPaperKrane,
         };
     }
 
@@ -2817,7 +2818,7 @@ internal static partial class HotRootBuilder
             };
         }
 
-        public ushort EnsureRelicDef(RelicModel relic)
+        public ushort EnsureRelicDef(RelicModel relic, HotRelicId relicId)
         {
             string entry = relic.Id.Entry;
             if (RelicDefIdByEntry.TryGetValue(entry, out ushort existing))
@@ -2826,7 +2827,6 @@ internal static partial class HotRootBuilder
             ushort defId = (ushort)Relics.Count;
             RelicDefIdByEntry[entry] = defId;
 
-            HotRelicId relicId = HotRelicCatalog.FindByEntry(entry);
             ref readonly HotRelicCatalogEntry ce = ref HotRelicCatalog.Get(relicId);
             HotRelicSpecialKind special = ClassifyRelicSpecial(relic, out bool isStateful, out bool isTracked);
             short primaryVal = 0;

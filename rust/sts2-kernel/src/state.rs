@@ -1329,6 +1329,13 @@ pub struct PlayerInst {
     pub card_or_potion_effect_depth: i32,
 }
 
+impl PlayerInst {
+    /// Native Player.GetRelic<T>() includes melted relics.
+    pub fn has_owned_relic(&self, id: RelicId) -> bool {
+        self.relics.iter().any(|relic| relic.id == id)
+    }
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct PowerExtension {
     pub private_fields: FieldMap,

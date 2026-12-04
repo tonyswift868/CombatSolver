@@ -2514,22 +2514,15 @@ impl ContentDispatcher for Sts2Content {
                                         let mult = if target == Some(creature)
                                             && props.is_powered_attack()
                                         {
-                                            let m = if !comb
-                                                .contains(HookSlot::ModifyVulnerableMultiplier)
-                                            {
-                                                Dec::ONE_POINT_FIVE
-                                            } else {
-                                                sts2_kernel::hooks::modify_vulnerable_multiplier(
-                                                    state,
-                                                    self,
-                                                    target,
-                                                    dealer,
-                                                    Dec::ONE_POINT_FIVE,
-                                                    props,
-                                                    card_source,
-                                                )?
-                                            };
-                                            Some(m)
+                                            Some(sts2_kernel::hooks::modify_vulnerable_multiplier(
+                                                state,
+                                                self,
+                                                target,
+                                                dealer,
+                                                Dec::ONE_POINT_FIVE,
+                                                props,
+                                                card_source,
+                                            )?)
                                         } else {
                                             None
                                         };

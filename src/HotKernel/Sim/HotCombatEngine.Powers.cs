@@ -932,7 +932,7 @@ internal static partial class HotCombatEngine
                 if (args.ActorSlot == ownerSlot && amount > 0)
                 {
                     decimal weakMult = 0.75m;
-                    if (args.TargetSlot == 0 && rules.HasPaperKrane)
+                    if (args.TargetSlot == 0 && rules.HasOwnedRelic(HotRelicId.PaperKrane))
                         weakMult -= 0.15m;
                     if (GetPowerAmountById(in s, rules, ownerSlot, HotPowerId.DebilitatePower) > 0)
                         weakMult -= 1m - weakMult;
@@ -944,7 +944,7 @@ internal static partial class HotCombatEngine
                 if (args.TargetSlot == ownerSlot && amount > 0)
                 {
                     decimal vulnMult = 1.5m;
-                    if ((args.ActorSlot == 0 || args.ActorSlot == 1) && args.TargetSlot >= 3 && rules.HasPaperPhrog)
+                    if ((args.ActorSlot == 0 || args.ActorSlot == 1) && args.TargetSlot >= 3 && rules.HasOwnedRelic(HotRelicId.PaperPhrog))
                         vulnMult += 0.25m;
                     else if (args.TargetSlot == 0 && rules.HasOddMushroom)
                         vulnMult -= 0.25m;

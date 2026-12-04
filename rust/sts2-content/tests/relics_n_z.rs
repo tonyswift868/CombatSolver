@@ -440,7 +440,7 @@ fn all_146_n_z_relics_have_meta_and_flags() {
         .unwrap()
         .hook_mask
         .contains(HookSlot::ModifyWeakMultiplier));
-    assert!(Sts2Content
+    assert!(!Sts2Content
         .relic_meta(RelicId::PaperPhrog)
         .unwrap()
         .hook_mask
@@ -918,6 +918,45 @@ fn weak_uses_owned_paper_krane_even_when_melted() {
         )
         .unwrap();
         assert_eq!(weak, Dec::from_parts(expected, 2).unwrap());
+    }
+}
+
+#[test]
+fn vulnerable_uses_owned_paper_phrog_even_when_melted() {
+    let player = CreatureHandle(1);
+    let enemy = CreatureHandle(2);
+    for (melted, expected) in [(None, 900), (Some(false), 1050), (Some(true), 1050)] {
+        let relics = melted
+            .map(|is_melted| RelicInst {
+                is_melted,
+                ..make_relic(RelicId::PaperPhrog)
+            })
+            .into_iter()
+            .collect();
+        let mut state = make_state(relics, vec![]);
+        power::apply(
+            &mut state,
+            &Sts2Content,
+            PowerId::VulnerablePower,
+            enemy,
+            Dec::from_i32(2),
+            Some(player),
+            None,
+        )
+        .unwrap();
+        let strike = push_hand_card(&mut state, CardId::StrikeIronclad);
+        let damage = sts2_kernel::hooks::modify_damage(
+            &mut state,
+            &Sts2Content,
+            Some(enemy),
+            Some(player),
+            Dec::from_i32(6),
+            ValueProp::MOVE,
+            Some(strike),
+            None,
+        )
+        .unwrap();
+        assert_eq!(damage, Dec::from_parts(expected, 2).unwrap());
     }
 }
 

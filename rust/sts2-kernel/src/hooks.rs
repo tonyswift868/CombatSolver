@@ -3076,6 +3076,19 @@ pub fn modify_vulnerable_multiplier(
     props: ValueProp,
     card_source: Option<CardHandle>,
 ) -> Result<Dec, KernelError> {
+    let base_multiplier = if target != Some(state.player.creature_handle)
+        && props.is_powered_attack()
+        && dealer.is_some_and(|dealer| {
+            state
+                .creature(dealer)
+                .is_some_and(|creature| creature.is_player || creature.is_pet())
+        })
+        && state.player.has_owned_relic(RelicId::PaperPhrog)
+    {
+        base_multiplier.checked_add(Dec::from_parts(25, 2)?)?
+    } else {
+        base_multiplier
+    };
     #[cfg(not(debug_assertions))]
     let ready = state.hook_cache.dirty_mask == 0 && state.hook_cache.cached_tables.is_some();
     #[cfg(debug_assertions)]
@@ -3244,10 +3257,9 @@ pub fn modify_weak_multiplier(
     props: ValueProp,
     card_source: Option<CardHandle>,
 ) -> Result<Dec, KernelError> {
-    // WeakPower looks up the owned relic by type, including melted relics.
     let base_multiplier = if target == Some(state.player.creature_handle)
         && props.is_powered_attack()
-        && state.player.relics.iter().any(|r| r.id == RelicId::PaperKrane)
+        && state.player.has_owned_relic(RelicId::PaperKrane)
     {
         base_multiplier.checked_sub(Dec::from_parts(15, 2)?)?
     } else {
