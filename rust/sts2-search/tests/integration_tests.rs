@@ -1154,18 +1154,14 @@ fn growth_budgets_ignore_long_term_rewards_and_brightest_flame_limit() {
             if bf_root.card(sts2_kernel::CardHandle(*card_handle as u32)).is_some_and(|c| c.id == CardId::BrightestFlame)
     )));
 
-    // 2. GrowthBudgets & IgnoreLongTermRewards:
-    //    Hand has Alchemize (1 energy) + 3 StrikeIronclad (1 energy each, 6 dmg)
-    //    vs FuzzyWurmCrawler (18 HP, attacking for 4 on Turn 1). Player has 3 energy, allow_potions: false.
-    //    Playing Strike + Strike + Strike -> Turn 1 lethal, 0 dmg, 0 Alchemize.
-    //    Playing Alchemize + Strike + Strike -> 4 dmg taken Turn 1, Turn 2 kill, +1 Alchemize (+40 budget).
+    // 2. Alchemize can trade 4 HP for a potion worth 9 HP in the ending belt.
     let g_deck = vec![
         CardId::Alchemize,
         CardId::StrikeIronclad,
         CardId::StrikeIronclad,
         CardId::StrikeIronclad,
     ];
-    let g_root = build_combat(
+    let mut g_root = build_combat(
         CharacterId::Ironclad,
         &g_deck,
         &[],
@@ -1174,6 +1170,7 @@ fn growth_budgets_ignore_long_term_rewards_and_brightest_flame_limit() {
         RoomType::Monster,
         "GROWTH_TEST",
     );
+    Arc::make_mut(&mut g_root.static_ctx).potion_generation_pool = vec![PotionId::FirePotion];
     let mut budgets = sts2_kernel::GrowthCounters::default();
     budgets.alchemize = 40;
     let p_growth = SearchPolicy {
@@ -1208,12 +1205,24 @@ fn growth_budgets_ignore_long_term_rewards_and_brightest_flame_limit() {
         })
     };
     assert!(used_alchemize(&r_growth.actions));
-    assert!(!used_alchemize(&r_ignore.actions));
+    assert!(used_alchemize(&r_ignore.actions));
+    let ending_belt = replay_actions_to_end(&g_root, &r_ignore.actions);
+    assert!(ending_belt.won);
+    assert_eq!(
+        ending_belt.player.potion_slots.iter().flatten().copied().collect::<Vec<_>>(),
+        [PotionId::FirePotion]
+    );
     // Verify IgnoreLongTermRewards re-enables early HP target stop (`can_stop_at_hp_target`).
     let baseline_g = RootEvalBaseline::from_state_with_policy(&g_root, &Sts2Content, &p_growth);
     let baseline_i = RootEvalBaseline::from_state_with_policy(&g_root, &Sts2Content, &p_ignore);
     assert!(baseline_g.effective_has_growth_targets);
     assert!(!baseline_i.effective_has_growth_targets);
+    let ignored = sts2_search::eval::evaluate_fast(&ending_belt, &Sts2Content, &baseline_i, None);
+    let growth = sts2_search::eval::evaluate_fast(&ending_belt, &Sts2Content, &baseline_g, None);
+    assert_eq!(ignored.growth_hp_credit, 0);
+    assert_eq!(growth.growth_hp_credit, budgets.alchemize);
+    assert_eq!(ignored.strategic_hp_credit, 9);
+    assert_eq!(growth.strategic_hp_credit, 9);
 }
 
 #[test]
