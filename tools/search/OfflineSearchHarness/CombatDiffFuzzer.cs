@@ -505,6 +505,14 @@ internal static class CombatDiffFuzzer
         Console.WriteLine($"Scenario:        {artifact.Scenario.Tag} ({artifact.Scenario.Setup.CharacterId} vs {artifact.Scenario.Setup.EncounterId}, mode={artifact.Scenario.Setup.GameMode}, seed={artifact.Scenario.Setup.Seed})");
         Console.WriteLine($"Recorded steps:  {artifact.Steps.Length}");
 
+        FuzzScenarioSpec spec = artifact.Scenario;
+        if (rustOraclePath is null && (spec.ExpectedPotionLedger is not null
+                || spec.ExpectedPotionCostHp is not null || spec.CheckAutomaticPotionSpend))
+        {
+            Console.WriteLine("[REPRODUCED] The declared potion assertions require --rust-oracle.");
+            return 1;
+        }
+
         HarnessLog.TraceInit = false;
         HarnessLog.VerboseGameLog = false;
         HarnessLog.Language = "eng";
@@ -521,25 +529,33 @@ internal static class CombatDiffFuzzer
         using RustLockstepOracle? rustOracle = rustOraclePath is null ? null : new(rustOraclePath);
         try
         {
-            if (artifact.Steps is [{ Kind: HotActionKind.TurnSetup }])
+            bool opening = artifact.Steps is [{ Kind: HotActionKind.TurnSetup }];
+            int stepsExecuted;
+            bool passed;
+            if (opening)
             {
-                try
-                {
-                    return RunOpeningTurnReplay(loop, artifact.Scenario, scratch, rustOracle);
-                }
-                catch (InvalidDataException error)
-                {
-                    Console.WriteLine(error.Message);
-                    return 1;
-                }
+                RunOpeningTurnReplay(loop, spec, scratch, rustOracle);
+                stepsExecuted = 1;
+                passed = true;
             }
-            bool passed = RunSingleFight(
-                loop, artifact.Scenario, artifact.Steps, coverage, buckets, dumpDir: null,
-                scratch, legalBuf, choiceOptBuf, verboseReplay: true, out int stepsExecuted, rustOracle);
+            else
+            {
+                passed = RunSingleFight(
+                    loop, spec, artifact.Steps, coverage, buckets, dumpDir: null,
+                    scratch, legalBuf, choiceOptBuf, verboseReplay: true, out stepsExecuted, rustOracle);
+            }
 
             if (passed)
             {
-                Console.WriteLine($"[PASS] Replay completed {stepsExecuted} steps with 0 diffs and 0 crashes in {sw.ElapsedMilliseconds} ms (original issue fixed!).");
+                if (stepsExecuted != artifact.Steps.Length)
+                    throw new InvalidDataException(
+                        $"Fixed replay executed {stepsExecuted} of {artifact.Steps.Length} recorded steps.");
+                if (spec.CheckSingleChoiceTail && (opening || stepsExecuted == 0))
+                    throw new InvalidDataException("The declared single-choice tail assertion did not run.");
+                rustOracle?.AssertFixedReplayAuditsExecuted(spec);
+                Console.WriteLine(opening
+                    ? "[PASS] First-turn setup matches native."
+                    : $"[PASS] Replay completed {stepsExecuted} steps with 0 diffs and 0 crashes in {sw.ElapsedMilliseconds} ms (original issue fixed!).");
                 return 0;
             }
 
@@ -551,13 +567,18 @@ internal static class CombatDiffFuzzer
             }
             return 1;
         }
+        catch (InvalidDataException error)
+        {
+            Console.WriteLine($"[REPRODUCED] {error.Message}");
+            return 1;
+        }
         finally
         {
             RealCombatDriver.CleanupActiveRun();
         }
     }
 
-    private static int RunOpeningTurnReplay(
+    private static void RunOpeningTurnReplay(
         MainLoopContext loop, FuzzScenarioSpec scenario, HotExecScratch scratch, RustLockstepOracle? oracle)
     {
         if (scenario.OpeningPiles is not null)
@@ -587,8 +608,6 @@ internal static class CombatDiffFuzzer
         if (!string.Equals(hotStamp, liveStamp, StringComparison.Ordinal))
             throw new InvalidDataException("C# first-turn setup: " +
                 new ContinuationStamp(liveStamp).DescribeFirstDifference(new ContinuationStamp(hotStamp)));
-        Console.WriteLine("[PASS] First-turn setup matches native.");
-        return 0;
     }
 
     private static bool RunSingleFight(

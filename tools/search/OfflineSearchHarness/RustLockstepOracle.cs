@@ -59,6 +59,9 @@ internal sealed class RustLockstepOracle : IDisposable
     private readonly List<HotAction> _fixedLedgerActions = [];
     private short _spendHp;
     private byte _paidUses;
+    private bool _checkedPotionCost;
+    private bool _checkedAutomaticPotionSpend;
+    private bool _checkedTerminalPotionLedger;
 
     public RustLockstepOracle(string libraryPath)
     {
@@ -248,8 +251,12 @@ internal sealed class RustLockstepOracle : IDisposable
             Console.WriteLine($"[ORACLE] {label} potion belt={JsonSerializer.Serialize(_state.Player.PotionSlots)}; " +
                 $"rootCSharpCost={managed}; rootRustCost={rustCost}; generatedMask={hot.CombatGeneratedPotionMask}; " +
                 $"empty={summary.EmptyPotionSlots}; alchemize={summary.AlchemizeCount}; playerHP={hot.Player.CurrentHp}");
-            if (_expectedPotionCost is { } expectedCost && (managed != expectedCost || rustCost != expectedCost))
-                throw new InvalidDataException($"[ORACLE DIFF] {label} root potion cost HP: v1.0.7 policy={expectedCost}; C#={managed}; Rust={rustCost}");
+            if (_expectedPotionCost is { } expectedCost)
+            {
+                if (managed != expectedCost || rustCost != expectedCost)
+                    throw new InvalidDataException($"[ORACLE DIFF] {label} root potion cost HP: v1.0.7 policy={expectedCost}; C#={managed}; Rust={rustCost}");
+                _checkedPotionCost = true;
+            }
         }
         if (_checkAutomaticPotionSpend)
         {
@@ -267,11 +274,25 @@ internal sealed class RustLockstepOracle : IDisposable
             Equal(label, "automatic Fairy", ("FAIRY_IN_A_BOTTLE", true), (use.PotionId, use.Automatic));
             Equal(label, "automatic spend HP", 0, use.StrategicHpCost);
             Equal(label, "automatic-only turn spend HP", 0, totalSpend);
+            _checkedAutomaticPotionSpend = true;
         }
 
         if (_expectedLedger is { } expectedLedger && liveOutcome == HotCombatOutcome.Victory)
+        {
             CheckTerminalPotionLedger(label, in hot, response.PotionLedger, expectedLedger);
+            _checkedTerminalPotionLedger = true;
+        }
         Console.WriteLine($"[ORACLE] {label} C# matches native; playerHP={hot.Player.CurrentHp}; energy={hot.Energy}; hand={hot.HandCount}");
+    }
+
+    public void AssertFixedReplayAuditsExecuted(FuzzScenarioSpec spec)
+    {
+        if (spec.ExpectedPotionLedger is not null && !_checkedTerminalPotionLedger)
+            throw new InvalidDataException("The declared terminal potion ledger assertion did not run at a native victory.");
+        if (spec.ExpectedPotionCostHp is not null && !_checkedPotionCost)
+            throw new InvalidDataException("The declared root potion cost assertion did not run.");
+        if (spec.CheckAutomaticPotionSpend && !_checkedAutomaticPotionSpend)
+            throw new InvalidDataException("The declared automatic potion spend assertion did not run.");
     }
 
     private void CheckTerminalPotionLedger(string label, in CombatHotState state,
@@ -365,6 +386,7 @@ internal sealed class RustLockstepOracle : IDisposable
         Equal(label, "draw", CardKeys(native, native.Player.DrawHandles), CardKeys(rust, rust.Player.DrawHandles));
         Equal(label, "discard", CardKeys(native, native.Player.DiscardHandles), CardKeys(rust, rust.Player.DiscardHandles));
         Equal(label, "exhaust", CardKeys(native, native.Player.ExhaustHandles), CardKeys(rust, rust.Player.ExhaustHandles));
+        Equal(label, "play", CardKeys(native, native.Player.PlayHandles), CardKeys(rust, rust.Player.PlayHandles));
         CompareRng(label, "run", native.RunRngs, rust.RunRngs);
         CompareRng(label, "player", native.PlayerRngs, rust.PlayerRngs);
         foreach (RustKernelCreatureDto creature in native.Creatures.Where(c => c.Monster is not null))
