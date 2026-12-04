@@ -1,0 +1,29 @@
+{
+  "Scenario": {
+    "Tag": "ambergris-default-cost-at-80-max-hp",
+    "ExpectedPotionCostHp": 58,
+    "Setup": {
+      "CharacterId": "IRONCLAD",
+      "EncounterId": "FUZZY_WURM_CRAWLER_WEAK",
+      "Seed": "559AMBERGRIS",
+      "PlayerHp": 20,
+      "PlayerMaxHp": 80,
+      "ClearStarterRelics": true,
+      "Potions": [
+        "AMBERGRIS"
+      ],
+      "PotionSlotCount": 2
+    }
+  },
+  "Steps": [
+    {
+      "StepIndex": 0,
+      "Turn": 1,
+      "Kind": "UsePotion",
+      "SlotOrHandIdx": 0,
+      "TargetEnemySlot": -1,
+      "EntityId": "AMBERGRIS",
+      "Choices": []
+    }
+  ]
+}

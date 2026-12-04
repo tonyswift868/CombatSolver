@@ -1,0 +1,44 @@
+{
+  "Scenario": {
+    "Tag": "brew-generates-inventory-before-victory-B",
+    "Setup": {
+      "CharacterId": "IRONCLAD",
+      "EncounterId": "FUZZY_WURM_CRAWLER_WEAK",
+      "Seed": "559BREW_B",
+      "PlayerHp": 80,
+      "PlayerMaxHp": 80,
+      "ClearStarterRelics": true,
+      "Potions": [
+        "ENTROPIC_BREW"
+      ],
+      "PotionSlotCount": 3,
+      "Cards": [
+        {
+          "CardId": "STRIKE_IRONCLAD"
+        }
+      ],
+      "ClearStarterDeck": true
+    },
+    "FirstEnemyHp": 1
+  },
+  "Steps": [
+    {
+      "StepIndex": 0,
+      "Turn": 1,
+      "Kind": "UsePotion",
+      "SlotOrHandIdx": 0,
+      "TargetEnemySlot": -1,
+      "EntityId": "ENTROPIC_BREW",
+      "Choices": []
+    },
+    {
+      "StepIndex": 1,
+      "Turn": 1,
+      "Kind": "PlayCard",
+      "SlotOrHandIdx": 0,
+      "TargetEnemySlot": 0,
+      "EntityId": "STRIKE_IRONCLAD",
+      "Choices": []
+    }
+  ]
+}

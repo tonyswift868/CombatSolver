@@ -648,6 +648,7 @@ internal static class CombatDiffFuzzer
             }
 
             rustOracle?.Start(combat, spec.BattleAccounting);
+            rustOracle?.SetRootPotionAudit(bundle, spec.ExpectedPotionCostHp);
             Random rng = new(spec.ActionRngSeed);
             int maxSteps = replaySteps != null ? replaySteps.Length : Math.Max(20, spec.MaxTurns * 20);
             int actionsThisTurn = 0;

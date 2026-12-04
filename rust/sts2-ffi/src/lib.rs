@@ -85,6 +85,7 @@ pub struct OracleStepResponse {
     pub enemy_progress_hp: Option<i32>,
     pub enemy_progress_block: Option<i32>,
     pub accounting: Option<OracleAccounting>,
+    pub root_potion_costs: Option<[i16; 16]>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -113,6 +114,7 @@ fn error_response(code: &str, msg: String) -> OracleStepResponse {
         enemy_progress_hp: None,
         enemy_progress_block: None,
         accounting: None,
+        root_potion_costs: None,
     }
 }
 
@@ -153,6 +155,7 @@ pub fn step_oracle_json(req_json: &[u8]) -> OracleStepResponse {
 
     let mut last_outcome = StepOutcome::Completed;
     let death_trace = req.trace_deaths.then(hooks::DeathTrace::start);
+    let root = sts2_search::eval::RootEvalBaseline::from_state(&state, &content);
     for action in req.actions {
         let step_res = match action {
             OracleActionJson::StartCombat => CombatEngine::start_combat(&mut state, &content),
@@ -226,9 +229,7 @@ pub fn step_oracle_json(req_json: &[u8]) -> OracleStepResponse {
         }
     }
     let rng_streams = export_rng_streams(&state);
-    let eval = sts2_search::eval::evaluate_fast(
-        &state, &content, &sts2_search::eval::RootEvalBaseline::from_state(&state, &content), None,
-    );
+    let eval = sts2_search::eval::evaluate_fast(&state, &content, &root, None);
     let accounting = death_trace.map(|trace| OracleAccounting {
         hp_lost: eval.cumulative_hp_lost,
         death_save_count: eval.death_save_use_count,
@@ -249,6 +250,7 @@ pub fn step_oracle_json(req_json: &[u8]) -> OracleStepResponse {
             enemy_progress_hp: Some(eval.enemy_hp),
             enemy_progress_block: Some(eval.enemy_block),
             accounting,
+            root_potion_costs: Some(root.root_slot_costs),
         },
         StepOutcome::NeedsChoice(req) => OracleStepResponse {
             abi_version: ABI_VERSION,
@@ -262,6 +264,7 @@ pub fn step_oracle_json(req_json: &[u8]) -> OracleStepResponse {
             enemy_progress_hp: Some(eval.enemy_hp),
             enemy_progress_block: Some(eval.enemy_block),
             accounting,
+            root_potion_costs: Some(root.root_slot_costs),
         },
         StepOutcome::CombatEnded { won } => OracleStepResponse {
             abi_version: ABI_VERSION,
@@ -275,6 +278,7 @@ pub fn step_oracle_json(req_json: &[u8]) -> OracleStepResponse {
             enemy_progress_hp: Some(eval.enemy_hp),
             enemy_progress_block: Some(eval.enemy_block),
             accounting,
+            root_potion_costs: Some(root.root_slot_costs),
         },
     }
 }

@@ -7,6 +7,7 @@ using CombatSolver.HotSearch;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Context;
+using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Hooks;
 using MegaCrit.Sts2.Core.Models;
@@ -26,7 +27,8 @@ internal sealed class RustLockstepOracle : IDisposable
     private sealed record OracleResponse(
         int AbiVersion, string Outcome, bool? Won, RustKernelLiveStateDto? State,
         OracleChoice? PendingChoice, string? ErrorCode, string? Error,
-        int? EnemyProgressHp, int? EnemyProgressBlock, OracleAccounting? Accounting);
+        int? EnemyProgressHp, int? EnemyProgressBlock, OracleAccounting? Accounting,
+        short[]? RootPotionCosts);
 
     private sealed record OracleAccounting(int HpLost, int DeathSaveCount, int DeathSaveHp, JsonElement Deaths);
     private sealed record OracleChoice(int MinCount, int MaxCount, IReadOnlyList<int> Candidates);
@@ -44,6 +46,8 @@ internal sealed class RustLockstepOracle : IDisposable
     private Creature[] _combatants = [];
     private OracleAction _action = null!;
     private NativeAccounting? _accounting;
+    private HotRootBundle? _potionRoot;
+    private int? _expectedPotionCost;
 
     public RustLockstepOracle(string libraryPath)
     {
@@ -93,6 +97,8 @@ internal sealed class RustLockstepOracle : IDisposable
         _combatants = combat.Allies.Concat(combat.Enemies).ToArray();
         int? target = native.Target is null ? null
             : _state.Creatures.Single(c => c.CombatId == native.Target.CombatId).Handle;
+        if (target is null && native.Potion?.TargetType is TargetType.Self or TargetType.AnyPlayer)
+            target = _state.Creatures.Single(c => c.IsPlayer).Handle;
         _action = action.Kind switch
         {
             HotActionKind.PlayCard => new("PlayCard", _state.Player.HandHandles[action.SlotOrHandIdx], target, null),
@@ -101,6 +107,12 @@ internal sealed class RustLockstepOracle : IDisposable
             HotActionKind.TurnSetup => new("SetupPlayerTurn", null, null, null),
             _ => throw new InvalidOperationException($"No Rust oracle action for {action.Kind}."),
         };
+    }
+
+    public void SetRootPotionAudit(HotRootBundle root, int? expected)
+    {
+        _potionRoot = root;
+        _expectedPotionCost = expected;
     }
 
     public void CompareAfter(
@@ -180,6 +192,19 @@ internal sealed class RustLockstepOracle : IDisposable
                 Equal(label, $"C# creature {creature.CombatId} HP", creature.CurrentHp, hot.Enemies[i].Vital.CurrentHp);
                 break;
             }
+        }
+        if (_action.PotionSlot is { } slot && _potionRoot is { } potionRoot)
+        {
+            CombatHotState root = potionRoot.RootState;
+            HotPotionDef potion = potionRoot.Rules.Potions[root.Potions[slot]];
+            int managed = HotPotionPolicy.ComputePotionDefCost(potion, false, root.Player.MaxHp, PotionHpThresholds.Default);
+            int? rustCost = response.RootPotionCosts?[slot];
+            HotFastSummary summary = HotEvaluator.ExtractStage1(in hot, default);
+            Console.WriteLine($"[ORACLE] {label} potion belt={JsonSerializer.Serialize(_state.Player.PotionSlots)}; " +
+                $"rootCSharpCost={managed}; rootRustCost={rustCost}; generatedMask={hot.CombatGeneratedPotionMask}; " +
+                $"empty={summary.EmptyPotionSlots}; alchemize={summary.AlchemizeCount}; playerHP={hot.Player.CurrentHp}");
+            if (_expectedPotionCost is { } expectedCost && (managed != expectedCost || rustCost != expectedCost))
+                throw new InvalidDataException($"[ORACLE DIFF] {label} root potion cost HP: v1.0.7 policy={expectedCost}; C#={managed}; Rust={rustCost}");
         }
         Console.WriteLine($"[ORACLE] {label} C# matches native; playerHP={hot.Player.CurrentHp}; energy={hot.Energy}; hand={hot.HandCount}");
     }
