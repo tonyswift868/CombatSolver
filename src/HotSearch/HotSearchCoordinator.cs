@@ -81,8 +81,16 @@ internal static class HotSearchCoordinator
 {
     private const int DefaultMaxSearchTurns = 28;
     private const int BossExtendedMaxSearchTurns = 40;
-    private const int BossExtensionHpStallLimit = 2;
+    private const int BossExtensionStallWindow = 4;
     private const int StandPatTopK = 16;
+
+    private enum HorizonStopReason
+    {
+        None,
+        TurnLimit,
+        BossStagnation,
+        ProgressStall,
+    }
 
     // Exact 1 MiB power-of-2 ArrayPool slab (blockPayloadBytes + MaxPackedStateBytes == 1,048,576)
     // eliminating 2x LOH rounding waste from default 2 MiB + 17 KiB -> 4 MiB rents.
@@ -201,7 +209,8 @@ internal static class HotSearchCoordinator
                 phaseLabel: "正在搜索路线",
                 reviewedOffset: 0,
                 enableTurnBoundaryRollouts: policy.EnableTurnBoundaryRollouts,
-                rolloutHorizonTurns: Stage1RolloutHorizon);
+                rolloutHorizonTurns: Stage1RolloutHorizon,
+                horizonDiagnostics: policy.MeasurePhasePerformance ? policy.Diagnostics : null);
 
             HotRolloutStats passRolloutStats = pass.RolloutStats;
             EmitRolloutDiagnostics(in passRolloutStats, policy);
@@ -527,7 +536,8 @@ internal static class HotSearchCoordinator
                         enableTurnBoundaryRollouts: policy.EnableTurnBoundaryRollouts,
                         rolloutHorizonTurns: rolloutHorizonTurns,
                         allowDeathSaveRescue: allowDeathSaveRescue,
-                        preferDefeatFallback: survivalOnly);
+                        preferDefeatFallback: survivalOnly,
+                        horizonDiagnostics: policy.MeasurePhasePerformance ? policy.Diagnostics : null);
 
                     AccumulatePassTotals(phaseA,
                         ref totalExpanded, ref totalTransitions, ref totalChoices, ref totalAllocated,
@@ -703,7 +713,8 @@ internal static class HotSearchCoordinator
                     enableTurnBoundaryRollouts: policy.EnableTurnBoundaryRollouts,
                     rolloutHorizonTurns: rolloutHorizonTurns,
                     allowDeathSaveRescue: phaseBAllowDeathSaveRescue,
-                    preferDefeatFallback: survivalOnly);
+                    preferDefeatFallback: survivalOnly,
+                    horizonDiagnostics: policy.MeasurePhasePerformance ? policy.Diagnostics : null);
 
                 resources.Retention.RelaxZeroPotionReserve = false;
                 resources.Retention.MinZeroPotionReservePercent = 0;
@@ -1300,7 +1311,8 @@ internal static class HotSearchCoordinator
         bool enableTurnBoundaryRollouts = true,
         int rolloutHorizonTurns = 4,
         bool allowDeathSaveRescue = false,
-        bool preferDefeatFallback = false)
+        bool preferDefeatFallback = false,
+        SearchDiagnosticsSink? horizonDiagnostics = null)
     {
         Stopwatch passClock = Stopwatch.StartNew();
         int gen0Start = GC.CollectionCount(0);
@@ -1462,16 +1474,14 @@ internal static class HotSearchCoordinator
         int bestSeenStrategyGoalCount = hotPolicy.HasAnyStrategyTargets ? rootSummary.StrategyGoalCount : 0;
         ushort seenRelicSatisfiedMask = hotPolicy.HasRelicTargets ? rootSummary.RelicSatisfiedMask : (ushort)0;
         int turnsWithoutProgress = 0;
-        int turnsSinceEnemyHpDecreased = 0;
         int maxTurnsForPass = hotPolicy.IsBossEncounter
             ? BossExtendedMaxSearchTurns
             : DefaultMaxSearchTurns;
-        bool hitMaxSearchTurns = false;
+        HorizonStopReason horizonStopReason = HorizonStopReason.None;
         bool lastTurnHitPerTurnNodeCap = false;
         bool anyTurnHitPerTurnNodeCap = false;
         HotSearchTruncation passTruncations = HotSearchTruncation.None;
         bool hitPostVictoryTurnCap = false;
-        bool hitProgressStall = false;
 
         bool prevAllowDeathSaveRescue = retention.AllowDeathSaveRescue;
         retention.AllowDeathSaveRescue = allowDeathSaveRescue;
@@ -2099,7 +2109,6 @@ internal static class HotSearchCoordinator
 
                 currentTurnFrontier.Clear();
                 bool layerProgressed = false;
-                bool enemyHpDecreased = false;
                 for (int i = 0; i < nextKept; i++)
                 {
                     int nid = pruneOutBuf[i];
@@ -2110,7 +2119,6 @@ internal static class HotSearchCoordinator
                     {
                         bestSeenEnemyHp = n.EnemyHp;
                         layerProgressed = true;
-                        enemyHpDecreased = true;
                     }
                     if (remEnemies < bestSeenAliveEnemies) { bestSeenAliveEnemies = remEnemies; layerProgressed = true; }
                     if (n.MaxDarkEvoke > bestSeenMaxDarkEvoke) { bestSeenMaxDarkEvoke = n.MaxDarkEvoke; layerProgressed = true; }
@@ -2138,25 +2146,34 @@ internal static class HotSearchCoordinator
                     }
                 }
 
+                if (!layerProgressed && hotPolicy.IsBossEncounter)
+                    layerProgressed = HasBossBranchProgress(pruneOutBuf.AsSpan(0, nextKept), nodeArena, mainStateArena);
                 turnsWithoutProgress = layerProgressed ? 0 : turnsWithoutProgress + 1;
-                turnsSinceEnemyHpDecreased = enemyHpDecreased ? 0 : turnsSinceEnemyHpDecreased + 1;
-                if (turnsWithoutProgress >= HotSearchConstants.SetupValueHorizonTurns)
-                {
-                    hitProgressStall = true;
-                    if (!hasVictory)
-                        boundaryReason = SearchBoundaryReason.TurnLimit;
-                    break;
-                }
 
-                bool bossExtendedTurnStalled = hotPolicy.IsBossEncounter
-                    && turnLayer + 1 >= DefaultMaxSearchTurns
-                    && turnsSinceEnemyHpDecreased > BossExtensionHpStallLimit;
-                if (bossExtendedTurnStalled || (turnLayer == maxTurnsForPass - 1 && currentTurnFrontier.Count > 0))
+                if (nextKept > 0)
                 {
-                    hitMaxSearchTurns = true;
-                    if (!hasVictory && boundaryReason == SearchBoundaryReason.None)
-                        boundaryReason = SearchBoundaryReason.TurnLimit;
-                    break;
+                    int completedLayers = turnLayer + 1;
+                    bool bossStalled = hotPolicy.IsBossEncounter
+                        && completedLayers >= DefaultMaxSearchTurns
+                        && turnsWithoutProgress >= BossExtensionStallWindow;
+                    horizonStopReason = completedLayers == maxTurnsForPass ? HorizonStopReason.TurnLimit
+                        : bossStalled ? HorizonStopReason.BossStagnation
+                        : turnsWithoutProgress >= HotSearchConstants.SetupValueHorizonTurns ? HorizonStopReason.ProgressStall
+                        : HorizonStopReason.None;
+                    if (horizonStopReason != HorizonStopReason.None)
+                    {
+                        if (horizonDiagnostics != null)
+                        {
+                            ref readonly HotSearchNode best = ref nodeArena.GetRef(pruneOutBuf[0]);
+                            horizonDiagnostics.Info($"HOT_HORIZON reason={horizonStopReason} layer={completedLayers} " +
+                                $"stalled={turnsWithoutProgress} width={beamWidth} mode={evalMode} expanded={stats.ExpandedParents} " +
+                                $"enemy_hp={best.EnemyHp} player_hp={best.PlayerHp} " +
+                                $"score={(ranTurnBoundaryRollout ? best.EffectiveTurnBoundaryScore() : best.Score)}");
+                        }
+                        if (!hasVictory && boundaryReason == SearchBoundaryReason.None)
+                            boundaryReason = SearchBoundaryReason.TurnLimit;
+                        break;
+                    }
                 }
 
                 // Turn-boundary packed-state compaction: only surviving currentTurnFrontier (<= beamWidth states, ~0.8 MiB)
@@ -2184,7 +2201,7 @@ internal static class HotSearchCoordinator
         }
 
         bool capacityBounded = stats.CapacityExceededDrops > 0;
-        if (anyTurnHitPerTurnNodeCap || hitMaxSearchTurns || hitPostVictoryTurnCap || hitProgressStall
+        if (anyTurnHitPerTurnNodeCap || horizonStopReason != HorizonStopReason.None || hitPostVictoryTurnCap
             || stopTargetReached || capacityBounded || boundaryReason != SearchBoundaryReason.None)
             passTruncations |= HotSearchTruncation.Other;
         passTruncations |= stats.Truncations;
@@ -2199,7 +2216,7 @@ internal static class HotSearchCoordinator
             && !capacityBounded
             && boundaryReason == SearchBoundaryReason.None
             && !lastTurnHitPerTurnNodeCap
-            && !hitMaxSearchTurns
+            && horizonStopReason == HorizonStopReason.None
             && hasBestFallback
             && !bestFallbackKey.Survives;
 
@@ -2207,7 +2224,7 @@ internal static class HotSearchCoordinator
             && !capacityBounded
             && boundaryReason == SearchBoundaryReason.None
             && !lastTurnHitPerTurnNodeCap
-            && !hitMaxSearchTurns
+            && horizonStopReason == HorizonStopReason.None
             && hasBestFallback
             && bestFallbackKey.IsEventDefeat;
 
@@ -2327,6 +2344,58 @@ internal static class HotSearchCoordinator
             WasLosslesslyExhausted: wasLosslesslyExhausted,
             ExhaustedAllowedPotionSearch: exhaustedAllowedPotionSearch,
             Truncations: passTruncations);
+    }
+
+    private static bool HasBossBranchProgress(ReadOnlySpan<int> frontier, HotNodeArena arena, PackedStateArena states)
+    {
+        const int phaseProbeCount = 8;
+        const HotEnemyFlags phaseFlags = HotEnemyFlags.Awake | HotEnemyFlags.Hatched | HotEnemyFlags.BeetleCharged
+            | HotEnemyFlags.AmalgamDied | HotEnemyFlags.HasSummoned;
+        CombatHotState before = default;
+        CombatHotState after = default;
+        int phaseProbeStride = Math.Max(1, frontier.Length / phaseProbeCount);
+        for (int i = 0; i < frontier.Length; i++)
+        {
+            ref readonly HotSearchNode node = ref arena.GetRef(frontier[i]);
+            int startId = node.ParentId;
+            while (arena.GetRef(startId).ActionsThisTurn != 0)
+                startId = arena.GetRef(startId).ParentId;
+            ref readonly HotSearchNode start = ref arena.GetRef(startId);
+            if (node.EnemyHp < start.EnemyHp
+                || node.AliveEnemyCount + node.RevivingEnemyCount < start.AliveEnemyCount + start.RevivingEnemyCount
+                || node.TotalPoisonAndDoom > start.TotalPoisonAndDoom
+                || node.MaxDarkEvoke > start.MaxDarkEvoke
+                || node.StrategyGoalCount > start.StrategyGoalCount
+                || node.StrategyGoalHpCredit > start.StrategyGoalHpCredit
+                || node.RelicDistance < start.RelicDistance
+                || (node.BoardInvestment > start.BoardInvestment && node.SetupScore > start.SetupScore))
+            {
+                return true;
+            }
+
+            if (i % phaseProbeStride != 0 || i / phaseProbeStride >= phaseProbeCount)
+                continue;
+
+            // The turn-start and successor handles share the current arena until frontier compaction.
+            HotStatePacker.Unpack(states.GetSpan(start.StateHandle), ref before);
+            HotStatePacker.Unpack(states.GetSpan(node.StateHandle), ref after);
+            if (before.EnemyCount != after.EnemyCount)
+                return true;
+            for (int slot = 0; slot < before.EnemyCount; slot++)
+            {
+                ref readonly HotEnemy previous = ref before.Enemies[slot];
+                ref readonly HotEnemy current = ref after.Enemies[slot];
+                if (current.Vital.CombatId != previous.Vital.CombatId || current.MonsterDefId != previous.MonsterDefId
+                    || current.Vital.MaxHp != previous.Vital.MaxHp
+                    || current.DeathPhase != previous.DeathPhase || current.SteamPhase != previous.SteamPhase
+                    || ((current.Flags ^ previous.Flags) & phaseFlags) != 0)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

@@ -1561,6 +1561,8 @@ internal static class StrategyPolicyVerifier
                 PlayerHp = 4_000,
                 Cards = [new CardInjectionSpec("DEFEND_IRONCLAD")],
                 Relics = ["MERCURY_HOURGLASS"],
+                // Block the revived form's attacks so Wounds cannot reach the kernel's card capacity first.
+                InitialPowers = [new PowerInjectionSpec("PLATING_POWER", 2_000)],
             },
             enemyHpBySlot: [1]);
 
@@ -1568,7 +1570,8 @@ internal static class StrategyPolicyVerifier
         SolverResult result = SolveWithPolicy(combat, stopAtZeroLoss: false, singleBeam: true);
         Check(result.SearchedTurns == 40 && result.BoundaryReason == SearchBoundaryReason.TurnLimit,
             $"Damaging the revived boss should keep the beam moving to its 40-turn limit. " +
-            $"Searched {result.SearchedTurns} turns, boundary={result.BoundaryReason}, enemy HP={result.Snapshot.EnemyHp}.");
+            $"Searched {result.SearchedTurns} turns, boundary={result.BoundaryReason}, " +
+            $"enemy HP={result.Snapshot.EnemyHp}, player HP={result.Snapshot.PlayerHp}.");
     }
 
     private static CombatState StartConfiguredCombat(
