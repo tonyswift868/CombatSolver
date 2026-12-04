@@ -9,6 +9,7 @@ def prepare(fixtures, inputs):
     opening = json.loads((fixtures / "conch-elite.json").read_text(encoding="utf-8"))
     opening["Scenario"]["BattleAccounting"] = True
     empty = json.loads((fixtures / "death-save-tail.json").read_text(encoding="utf-8"))
+    empty["Scenario"]["BattleAccounting"] = True
     empty["Steps"] = []
     for name, case in (("accounting-turn-setup", opening), ("accounting-empty", empty)):
         (inputs / f"{name}.json").write_text(json.dumps(case, indent=2) + "\n", encoding="utf-8")

@@ -81,6 +81,8 @@ IEnumerable<(string Caller, Type Relic, int Offset)> ReadNativeQueries(Assembly 
         | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
     const string nativePlayer = core + "Entities.Players.Player";
     const string nativeRelicModel = core + "Models.RelicModel";
+    MethodInfo relicsGetter = nativeAssembly.GetType(nativePlayer, throwOnError: true)!
+        .GetProperty("Relics")!.GetMethod!;
     Dictionary<ushort, OpCode> opcodes = typeof(OpCodes).GetFields(BindingFlags.Public | BindingFlags.Static)
         .Select(field => (OpCode)field.GetValue(null)!)
         .ToDictionary(opcode => unchecked((ushort)opcode.Value));
@@ -108,25 +110,25 @@ IEnumerable<(string Caller, Type Relic, int Offset)> ReadNativeQueries(Assembly 
 
             if (opcode != OpCodes.Call && opcode != OpCodes.Callvirt)
                 continue;
-            if (method.Module.ResolveMethod(token, typeArgs, methodArgs) is not MethodInfo called)
-                continue;
-            if (called.DeclaringType?.FullName == nativePlayer)
+            if (method.Module == relicsGetter.Module && token == relicsGetter.MetadataToken)
             {
-                if (called.Name == "GetRelic" && called.IsGenericMethod)
-                    yield return (caller, called.GetGenericArguments().Single(), offset);
-                if (called.Name == "get_Relics")
-                {
-                    readsPlayerRelics = true;
-                    relicPredicate = null;
-                }
+                readsPlayerRelics = true;
+                relicPredicate = null;
+                continue;
             }
+            // Both GetRelic<T> and Enumerable.Any<RelicModel> are MethodSpec calls.
+            if ((token >> 24) != 0x2b
+                || method.Module.ResolveMethod(token, typeArgs, methodArgs) is not MethodInfo called)
+                continue;
+            if (called.DeclaringType?.FullName == nativePlayer && called.Name == "GetRelic")
+                yield return (caller, called.GetGenericArguments().Single(), offset);
 
             if (!readsPlayerRelics || called.DeclaringType != typeof(Enumerable) || called.Name != "Any"
-                || !called.IsGenericMethod || called.GetGenericArguments()[0].FullName != nativeRelicModel)
+                || called.GetGenericArguments()[0].FullName != nativeRelicModel)
                 continue;
 
             // Roslyn may cache the predicate delegate, but its initialization still names the target method.
-            if (relicPredicate is not null)
+            if (relicPredicate is not null && called.GetParameters().Length == 2)
             {
                 foreach ((_, OpCode test, int typeToken) in ReadInstructions(relicPredicate, opcodes))
                 {
