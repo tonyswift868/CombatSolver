@@ -435,7 +435,7 @@ fn all_146_n_z_relics_have_meta_and_flags() {
         .unwrap()
         .flags
         .contains(RelicStaticFlags::ADDS_PET | RelicStaticFlags::ORDER_SENSITIVE));
-    assert!(Sts2Content
+    assert!(!Sts2Content
         .relic_meta(RelicId::PaperKrane)
         .unwrap()
         .hook_mask
@@ -897,14 +897,38 @@ fn turn_room_and_combat_relics_n_z() {
 }
 
 #[test]
+fn weak_uses_owned_paper_krane_even_when_melted() {
+    for (melted, expected) in [(None, 75), (Some(false), 60), (Some(true), 60)] {
+        let relics = melted
+            .map(|is_melted| RelicInst {
+                is_melted,
+                ..make_relic(RelicId::PaperKrane)
+            })
+            .into_iter()
+            .collect();
+        let mut state = make_state(relics, vec![]);
+        let weak = sts2_kernel::hooks::modify_weak_multiplier(
+            &mut state,
+            &Sts2Content,
+            Some(CreatureHandle(1)),
+            Some(CreatureHandle(2)),
+            Dec::THREE_QUARTERS,
+            ValueProp::MOVE,
+            None,
+        )
+        .unwrap();
+        assert_eq!(weak, Dec::from_parts(expected, 2).unwrap());
+    }
+}
+
+#[test]
 fn damage_block_power_and_card_modifiers_n_z() {
-    // TungstenRod, TheBoot, StrikeDummy, PaperKrane, PaperPhrog, UndyingSigil, Thumbscrew
+    // TungstenRod, TheBoot, StrikeDummy, PaperPhrog, UndyingSigil, Thumbscrew
     let mut s = make_state(
         vec![
             make_relic(RelicId::TungstenRod),
             make_relic(RelicId::TheBoot),
             make_relic(RelicId::StrikeDummy),
-            make_relic(RelicId::PaperKrane),
             make_relic(RelicId::PaperPhrog),
             make_relic(RelicId::UndyingSigil),
             make_relic(RelicId::Thumbscrew),
@@ -936,18 +960,6 @@ fn damage_block_power_and_card_modifiers_n_z() {
     )
     .unwrap();
     assert_eq!(vuln, Dec::from_parts(175, 2).unwrap());
-
-    let weak = sts2_kernel::hooks::modify_weak_multiplier(
-        &mut s,
-        &Sts2Content,
-        Some(CreatureHandle(1)),
-        Some(CreatureHandle(2)),
-        Dec::from_parts(75, 2).unwrap(),
-        ValueProp::MOVE,
-        None,
-    )
-    .unwrap();
-    assert_eq!(weak, Dec::from_parts(60, 2).unwrap());
 
     // UndyingSigil: halves enemy attack when enemy HP <= Doom
     power::apply(

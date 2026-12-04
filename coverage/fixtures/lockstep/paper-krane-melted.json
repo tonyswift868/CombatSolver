@@ -1,0 +1,56 @@
+{
+  "Scenario": {
+    "Tag": "paper-krane-melted",
+    "Setup": {
+      "CharacterId": "SILENT",
+      "EncounterId": "TEST_SUBJECT_BOSS",
+      "Seed": "PAPER559",
+      "Ascension": 10,
+      "ActIndex": 2,
+      "PlayerMaxHp": 80,
+      "PlayerHp": 80,
+      "ClearStarterRelics": true,
+      "RelicSpecs": [
+        {
+          "RelicId": "CENTENNIAL_PUZZLE",
+          "BooleanMembers": {
+            "_isWax": true,
+            "_isMelted": true
+          }
+        },
+        {
+          "RelicId": "PAPER_KRANE",
+          "BooleanMembers": {
+            "_isWax": true,
+            "_isMelted": true
+          }
+        }
+      ],
+      "InitialPowers": [
+        {
+          "PowerId": "WEAK_POWER",
+          "Amount": 2,
+          "OnPlayer": false,
+          "EnemyIndex": 0
+        },
+        {
+          "PowerId": "STRENGTH_POWER",
+          "Amount": 3,
+          "OnPlayer": false,
+          "EnemyIndex": 0
+        }
+      ]
+    }
+  },
+  "Steps": [
+    {
+      "StepIndex": 0,
+      "Turn": 1,
+      "Kind": "EndTurn",
+      "SlotOrHandIdx": 0,
+      "TargetEnemySlot": -1,
+      "EntityId": "END_TURN",
+      "Choices": []
+    }
+  ]
+}
