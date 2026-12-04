@@ -21,7 +21,7 @@ use sts2_kernel::content_dispatch::{
     CachedHookListener, CardRolloutProfile, GenericChoiceQualityEntry,
 };
 use sts2_kernel::state::{
-    hot_keys, BattleState, CardHandle, CreatureHandle, OptCardHandle, RootStaticContext,
+    hot_keys, BattleState, CardHandle, CreatureHandle, RootStaticContext,
 };
 use sts2_kernel::{
     rollout_meta_flags as mf, rollout_op_flags as op, CombatEngine, ContentDispatcher, StepOutcome,
@@ -47,15 +47,16 @@ pub struct CompactRolloutStep {
     pub target_handle: u32,
     pub choices_offset: u32,
     pub choices_len: u32,
+    ends_turn: bool,
 }
 
 impl CompactRolloutStep {
     pub(crate) fn is_end_turn(&self) -> bool {
-        self.card_handle == OptCardHandle::NONE.0
+        self.ends_turn
     }
 }
 
-const _: () = assert!(std::mem::size_of::<CompactRolloutStep>() == 16);
+const _: () = assert!(std::mem::size_of::<CompactRolloutStep>() == 20);
 
 #[derive(Clone, Debug, Default)]
 pub struct RolloutChoiceSlab {
@@ -4462,6 +4463,7 @@ where
                 target_handle: tgt.map_or(u32::MAX, |h| h.0),
                 choices_offset,
                 choices_len,
+                ends_turn: false,
             });
         }
 
@@ -4495,10 +4497,11 @@ where
         }
         total_steps += 1;
         compact_steps.push(CompactRolloutStep {
-            card_handle: OptCardHandle::NONE.0,
+            card_handle: 0,
             target_handle: u32::MAX,
             choices_offset,
             choices_len,
+            ends_turn: true,
         });
     }
 
