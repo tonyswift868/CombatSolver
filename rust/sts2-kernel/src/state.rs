@@ -1231,7 +1231,7 @@ pub fn compute_card_fast_hash_word(card: &CardInst) -> u64 {
     }
 }
 
-/// Exact 26 counters matching `InCombatPlayerCountersDto` / `LivePlayerCombatCountersSpec`.
+/// Combat counters imported from the live root and accumulated by the kernel.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlayerCounters {
@@ -1261,6 +1261,10 @@ pub struct PlayerCounters {
     pub cho_finished_this_turn: i32,
     pub ki_finished_this_turn: i32,
     pub melody_cards_finished_this_turn: i32,
+    #[serde(default)]
+    pub death_save_use_count: i32,
+    #[serde(default)]
+    pub death_save_hp_restored: i32,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -48,6 +48,8 @@ impl CombatEngine {
         state.is_starting = true;
         state.initial_encounter_monster_count = state.enemy_handles.len();
         state.player.cumulative_hp_lost = 0;
+        state.player.counters.death_save_use_count = 0;
+        state.player.counters.death_save_hp_restored = 0;
         if let Some(pc) = state.player_creature_mut() {
             pc.cumulative_hp_lost = 0;
         }

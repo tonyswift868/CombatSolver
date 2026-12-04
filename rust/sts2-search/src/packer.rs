@@ -2681,7 +2681,7 @@ pub fn pack_state(state: &BattleState, out: &mut Vec<u8>) {
         }
     }
 
-    // PlayerInst fixed scalars (51 bytes) + PlayerCounters (26 fields bitmask-packed)
+    // PlayerInst fixed scalars (51 bytes) + bitmask-packed PlayerCounters
     let p = &state.player;
     w.ensure(51);
     unsafe {
@@ -4078,6 +4078,8 @@ fn unpack_state_inner(
             counters.cho_finished_this_turn = take_bit_i32!(23);
             counters.ki_finished_this_turn = take_bit_i32!(24);
             counters.melody_cards_finished_this_turn = take_bit_i32!(25);
+            counters.death_save_use_count = take_bit_i32!(26);
+            counters.death_save_hp_restored = take_bit_i32!(27);
         }
         debug_assert_eq!(off, n_i32 * 4);
         p.counters = counters;
@@ -5689,7 +5691,9 @@ fn write_player_counters(w: &mut ByteWriter<'_>, c: &PlayerCounters) {
         | (u32::from(c.attack_or_skill_card_plays_started_this_turn != 0) << 12)
         | (u32::from(c.attack_cards_started_this_turn != 0) << 13)
         | (u32::from(c.zero_cost_attacks_started_this_turn != 0) << 14)
-        | (u32::from(c.first_in_series_card_plays_started_this_turn != 0) << 15);
+        | (u32::from(c.first_in_series_card_plays_started_this_turn != 0) << 15)
+        | (u32::from(c.death_save_use_count != 0) << 26)
+        | (u32::from(c.death_save_hp_restored != 0) << 27);
     if fool_or != 0 {
         c_mask |= (u32::from(c.wah_started_this_turn != 0) << 16)
             | (u32::from(c.cho_started_this_turn != 0) << 17)
@@ -5706,11 +5710,11 @@ fn write_player_counters(w: &mut ByteWriter<'_>, c: &PlayerCounters) {
         w.u32(0);
         return;
     }
-    w.ensure(124);
+    w.ensure(132);
     unsafe {
         w.u32_unchecked(c_mask);
         if stars_nz {
-            w.dec_unchecked_with_tail(c.stars_gained_this_turn, 104);
+            w.dec_unchecked_with_tail(c.stars_gained_this_turn, 112);
         }
         let mut p = w.cur;
         macro_rules! write_nz_i32 {
@@ -5747,6 +5751,8 @@ fn write_player_counters(w: &mut ByteWriter<'_>, c: &PlayerCounters) {
             write_nz_i32!(c.ki_finished_this_turn);
             write_nz_i32!(c.melody_cards_finished_this_turn);
         }
+        write_nz_i32!(c.death_save_use_count);
+        write_nz_i32!(c.death_save_hp_restored);
         w.cur = p;
     }
 }
@@ -6325,7 +6331,9 @@ fn hash_player_counters(h: &mut WordHasher128, c: &PlayerCounters) {
         | (u32::from(c.attack_or_skill_card_plays_started_this_turn != 0) << 12)
         | (u32::from(c.attack_cards_started_this_turn != 0) << 13)
         | (u32::from(c.zero_cost_attacks_started_this_turn != 0) << 14)
-        | (u32::from(c.first_in_series_card_plays_started_this_turn != 0) << 15);
+        | (u32::from(c.first_in_series_card_plays_started_this_turn != 0) << 15)
+        | (u32::from(c.death_save_use_count != 0) << 26)
+        | (u32::from(c.death_save_hp_restored != 0) << 27);
     if fool_or != 0 {
         c_mask |= (u32::from(c.wah_started_this_turn != 0) << 16)
             | (u32::from(c.cho_started_this_turn != 0) << 17)
@@ -6368,6 +6376,8 @@ fn hash_player_counters(h: &mut WordHasher128, c: &PlayerCounters) {
             if (c_mask & (1 << 24)) != 0 { h.mix_i32(c.ki_finished_this_turn); }
             if (c_mask & (1 << 25)) != 0 { h.mix_i32(c.melody_cards_finished_this_turn); }
         }
+        if (c_mask & (1 << 26)) != 0 { h.mix_i32(c.death_save_use_count); }
+        if (c_mask & (1 << 27)) != 0 { h.mix_i32(c.death_save_hp_restored); }
     }
 }
 
@@ -7128,6 +7138,8 @@ mod tests {
     fn pack_unpack_damage_history_and_actor_events_roundtrip() {
         let mut s1 = empty_scratch_state(dummy_ctx());
         s1.run_rngs = RunRngSet::from_string_seed("PK");
+        s1.player.counters.death_save_use_count = 2;
+        s1.player.counters.death_save_hp_restored = 64;
         s1.damage_history.push(DamageHistoryEntry {
             receiver_creature_handle: CreatureHandle(2),
             dealer_creature_handle: Some(CreatureHandle(1)),

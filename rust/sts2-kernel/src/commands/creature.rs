@@ -354,16 +354,14 @@ pub fn kill(
     creature: CreatureHandle,
     card_source: Option<CardHandle>,
 ) -> Result<(), KernelError> {
-    let hp = match state.creature_mut(creature) {
-        Some(c) if c.is_alive() => {
-            let cur = c.current_hp;
-            c.current_hp = 0;
-            cur
-        }
+    let hp = match state.creature(creature) {
+        Some(c) if c.is_alive() => c.current_hp,
         _ => return Ok(()),
     };
     if creature == state.player.creature_handle {
-        state.player.current_hp = 0;
+        lose_hp_internal(state, creature, Dec::from_i32(hp), ValueProp::UNBLOCKABLE)?;
+    } else if let Some(c) = state.creature_mut(creature) {
+        c.current_hp = 0;
     }
     if hp > 0 {
         hooks::after_current_hp_changed(state, content, creature, -hp)?;

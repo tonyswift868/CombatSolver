@@ -1212,7 +1212,12 @@ pub fn potion_on_use(
                 .max_hp;
             let pct = Dec::from_parts(30, 2)?;
             let amt = Dec::ONE.max(Dec::from_i32(max_hp).checked_mul(pct)?);
+            let hp_before = state.player.current_hp;
             creature::heal(state, content, t, amt)?;
+            if hp_before == 0 {
+                state.player.counters.death_save_use_count += 1;
+                state.player.counters.death_save_hp_restored += state.player.current_hp;
+            }
             Ok(CardPlayOutcome::default())
         }
         PotionId::FirePotion => {
