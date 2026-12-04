@@ -352,6 +352,12 @@ pub struct LiveStateJson {
     pub initial_encounter_monster_count: usize,
     #[serde(default)]
     pub total_floor: i32,
+    #[serde(default)]
+    pub act_index: i32,
+    #[serde(default)]
+    pub map_col: i32,
+    #[serde(default)]
+    pub map_row: i32,
     pub room_type: String,
     #[serde(default)]
     pub encounter_slots: Vec<String>,
@@ -1341,9 +1347,9 @@ pub fn import_live_state(
         tarot_card_pool,
         potion_generation_pool,
         transformation_pools: Vec::new(),
-        map_col: 0,
-        map_row: 0,
-        act_index: 0,
+        map_col: dto.map_col,
+        map_row: dto.map_row,
+        act_index: dto.act_index,
         total_floor: dto.total_floor,
         root_run_rng_string_seed: Arc::clone(&run_rngs.string_seed),
         root_deck_prefix_len,
@@ -1763,6 +1769,9 @@ pub fn export_live_state(state: &BattleState) -> Result<LiveStateJson, KernelErr
         encounter_is_weak: state.static_ctx.encounter_is_weak,
         initial_encounter_monster_count: state.initial_encounter_monster_count,
         total_floor: state.static_ctx.total_floor,
+        act_index: state.static_ctx.act_index,
+        map_col: state.static_ctx.map_col,
+        map_row: state.static_ctx.map_row,
         room_type: room_type_to_str(state.static_ctx.room_type).to_owned(),
         encounter_slots: state.static_ctx.encounter_slots.clone(),
         current_side: side_to_str(state.current_side).to_owned(),

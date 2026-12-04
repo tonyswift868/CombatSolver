@@ -100,6 +100,9 @@ internal sealed class RustLockstepOracle : IDisposable
         _root["encounterIsWeak"] = meta.EncounterIsWeak;
         _root["initialEncounterMonsterCount"] = meta.InitialEncounterMonsterCount;
         _root["totalFloor"] = meta.TotalFloor;
+        _root["actIndex"] = meta.ActIndex;
+        _root["mapCol"] = meta.MapCol;
+        _root["mapRow"] = meta.MapRow;
         if (trackAccounting)
             _accounting = new NativeAccounting(combat, live.Player.CumulativeHpLost);
         _state = RequireState(Invoke(_actions), "root");
