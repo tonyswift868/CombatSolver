@@ -35,7 +35,8 @@ internal static class StrategyPolicyVerifier
     private const string SuiteCName = "Suite C: HotSearch Relic Counter End-to-End";
     private const string SuiteDName = "Suite D: BrightestFlameMaxHpLossLimit End-to-End";
     private const string SuiteEName = "Suite E: Theft Encounter Preservation End-to-End";
-    private static readonly string[] AllSuiteNames = [SuiteAName, SuiteBName, SuiteCName, SuiteDName, SuiteEName];
+    private const string SuiteFName = "Suite F: HotSearch Boss Progress End-to-End";
+    private static readonly string[] AllSuiteNames = [SuiteAName, SuiteBName, SuiteCName, SuiteDName, SuiteEName, SuiteFName];
 
     internal sealed record CheckOutcome(string Suite, string Name, bool Passed, long ElapsedMs, string? Error);
 
@@ -133,6 +134,9 @@ internal static class StrategyPolicyVerifier
         RunSuite(outcomes, SuiteCName, () => RunSuiteC_HotSearchRelicCountersEndToEnd(loop, outcomes));
         RunSuite(outcomes, SuiteDName, () => RunSuiteD_BrightestFlameLimitEndToEnd(loop, outcomes));
         RunSuite(outcomes, SuiteEName, () => RunSuiteE_TheftEncounterPreservationEndToEnd(loop, outcomes));
+        RunSuite(outcomes, SuiteFName, () =>
+            RunCheck(outcomes, SuiteFName, "F1/TestSubject-ContinuedDamageAfterRevival",
+                () => VerifyBossProgressAfterRevival(loop)));
 
         return outcomes;
     }
@@ -1543,6 +1547,30 @@ internal static class StrategyPolicyVerifier
     // Helpers
     // =========================================================================
 
+    private static void VerifyBossProgressAfterRevival(MainLoopContext loop)
+    {
+        CombatState combat = StartConfiguredCombat(
+            loop,
+            new CombatSetupSpec
+            {
+                EncounterId = "TEST_SUBJECT_BOSS",
+                Seed = "BOSSSTALL",
+                ClearStarterDeck = true,
+                ClearStarterRelics = true,
+                PlayerMaxHp = 4_000,
+                PlayerHp = 4_000,
+                Cards = [new CardInjectionSpec("DEFEND_IRONCLAD")],
+                Relics = ["MERCURY_HOURGLASS"],
+            },
+            enemyHpBySlot: [1]);
+
+        // The first form has 1 HP. The next form loses HP each turn without reaching that historical low.
+        SolverResult result = SolveWithPolicy(combat, stopAtZeroLoss: false, singleBeam: true);
+        Check(result.SearchedTurns == 40 && result.BoundaryReason == SearchBoundaryReason.TurnLimit,
+            $"Damaging the revived boss should keep the beam moving to its 40-turn limit. " +
+            $"Searched {result.SearchedTurns} turns, boundary={result.BoundaryReason}, enemy HP={result.Snapshot.EnemyHp}.");
+    }
+
     private static CombatState StartConfiguredCombat(
         MainLoopContext loop,
         CombatSetupSpec spec,
@@ -1663,7 +1691,8 @@ internal static class StrategyPolicyVerifier
         bool stopAtZeroLoss = true,
         SolverTheftPolicy? theftPolicyOverride = null,
         bool verifyRustPolicyExcluded = false,
-        int maxDegreeOfParallelism = 1)
+        int maxDegreeOfParallelism = 1,
+        bool singleBeam = false)
     {
         SolverSearchProfile profile = SolverSearchProfile.Default;
         SolverSettings.ApplyForTesting(new SolverSettingsData
@@ -1707,7 +1736,9 @@ internal static class StrategyPolicyVerifier
                 $"Expected TheftPolicy={policy.TheftPolicy} to be excluded from Rust combat kernel by TheftPolicy gate, got IsEligible={rustPolicy.IsEligible}, FailureCode='{rustPolicy.FailureCode}', Detail='{rustPolicy.Detail}'.");
         }
 
-        return HotSearchCoordinator.Solve(root, names, damage, policy, CancellationToken.None, null);
+        return singleBeam
+            ? HotSearchCoordinator.SolveSingleBeam(root, names, damage, policy with { EnableTurnBoundaryRollouts = false }, CancellationToken.None)
+            : HotSearchCoordinator.Solve(root, names, damage, policy, CancellationToken.None, null);
     }
 
     private static void AssertVictory(SolverResult result, string label)
