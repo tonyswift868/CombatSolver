@@ -10335,4 +10335,47 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn early_width_uses_the_cleaner_of_equally_valuable_wins() {
+        let root = RootEvalBaseline {
+            initial_player_hp: 10,
+            initial_player_max_hp: 10,
+            initial_cumulative_hp_lost: 3,
+            ..Default::default()
+        };
+        let mut arena = NodeArena::default();
+        let mut add_win = |turn: i16, hp_lost: i16, potion_count: u8| {
+            let mut fast_eval = StoredFastEval {
+                player_hp: 10,
+                projected_player_hp: 10,
+                player_max_hp: 10,
+                cumulative_hp_lost: 3 + hp_lost,
+                ..Default::default()
+            };
+            fast_eval.set_won(true);
+            fast_eval.set_combat_ended_turn(Some(i32::from(turn)));
+            arena.push_node(SearchNode {
+                fast_eval,
+                action_count: 1,
+                potion_count,
+                turn,
+                ..Default::default()
+            })
+        };
+        let later_clean = add_win(8, 0, 0);
+        let earlier_damaged = add_win(7, 1, 0);
+        let earlier_free_potion = add_win(7, 0, 1);
+        for earlier in [earlier_damaged, earlier_free_potion] {
+            for wins in [[earlier, later_clean], [later_clean, earlier]] {
+                let mut tracker = FinalPlanTracker::new(&root, SolverPotionPolicy::Smart, None, 0);
+                for id in wins {
+                    tracker.observe_node(&arena, id, &root);
+                }
+                let winner = tracker.best_hard.as_ref().expect("a qualified win");
+                assert!(!keep_early_beam_width(Some(winner), &root));
+                assert_eq!(winner.node_id, later_clean);
+            }
+        }
+    }
 }
