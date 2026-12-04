@@ -3233,3 +3233,67 @@ fn outcome_rank_retention_prefers_no_death_save_to_higher_static_score() {
     );
     assert_eq!(kept, [clean]);
 }
+
+#[test]
+fn audit_pocketwatch_next_turn_draw_changes_signature_retention() {
+    use sts2_search::eval::{evaluate_fast, evaluate_full};
+
+    let mut state = build_combat(
+        CharacterId::Ironclad,
+        &[CardId::DefendIronclad; 10],
+        &[RelicId::Pocketwatch],
+        &[],
+        &[(MonsterId::TestSubject, 250)],
+        RoomType::Monster,
+        "AUDIT_POCKETWATCH",
+    );
+    state.player.turn_number = 2;
+    state.player.energy = 3;
+    for handle in std::mem::take(&mut state.player.hand) {
+        state.card_mut(handle).unwrap().pile = PileType::Discard;
+        state.player.discard.push(handle);
+    }
+    let mut arena = NodeArena::default();
+    let root = RootEvalBaseline {
+        initial_player_hp: 80,
+        initial_player_max_hp: 80,
+        ignore_long_term_rewards: true,
+        ..Default::default()
+    };
+    let mut candidates = Vec::new();
+    let mut options = Vec::new();
+    let enemy = state.enemy_handles[0];
+    for id in 0..101 {
+        let played = if id == 4 { 3 } else { 4 };
+        state.creature_mut(enemy).unwrap().current_hp = 50 + (id as i32 - 4).max(0);
+        state.player.counters.cards_played_this_turn = played;
+        state.player.relics[0]
+            .private_fields
+            .set_int_inplace("Pocketwatch._cardsPlayedThisTurn", played);
+        let fast = evaluate_fast(&state, &Sts2Content, &root, None);
+        let mut full = evaluate_full(&state, &Sts2Content, &fast, &root).to_stored();
+        options.push(full.optionality_cards + i32::from(fast.energy) + i32::from(fast.stars));
+        full.beam_rank_score = 100.0 - id as f64;
+        let mut node = SearchNode {
+            turn: 2,
+            state_hash: StateHash(id as u128),
+            fast_eval: StoredFastEval::from(&fast),
+            ..Default::default()
+        };
+        node.set_full_eval(&full);
+        candidates.push(arena.push_node(node));
+    }
+    let narrow = BeamRetentionPolicy::prune_wave_full(
+        &mut arena, &candidates[..5], 4, None, None, &root,
+        false, false, false, false, false,
+    ).into_iter().map(|id| id.0).collect::<Vec<_>>();
+    let normal = BeamRetentionPolicy::prune_wave_full(
+        &mut arena, &candidates, 96, None, None, &root,
+        false, false, false, false, false,
+    );
+    eprintln!("pocketwatch options={:?} w4={narrow:?} w96_seats={} w96_kept_4={}",
+        &options[..5], normal.len(), normal.contains(&candidates[4]));
+    assert_eq!((narrow, normal.len(), normal.contains(&candidates[4])),
+               (vec![0, 1, 2, 4], 96, true), "3-card Pocketwatch route should keep its own signature seat");
+    assert_eq!(options[4] - options[3], 3);
+}
