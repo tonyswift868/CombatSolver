@@ -2271,52 +2271,81 @@ mod tests {
     }
 
     #[test]
-    fn outcome_rank_prefers_clean_rollout_over_higher_scores() {
-        let mut arena = NodeArena::default();
-        let root = RootEvalBaseline::default();
-        let make_node = |score, death_saves, hash| {
-            let mut node = SearchNode {
-                beam_rank_score: score,
-                state_hash: StateHash(hash),
-                ..Default::default()
-            };
-            node.fast_eval.enemy_hp = if death_saves == 0 { 100 } else { 5 };
-            node.fast_eval.cumulative_hp_lost = if death_saves == 0 { 30 } else { 1 };
-            node.set_full_eval(&StoredNodeEval {
-                beam_rank_score: score,
-                ..Default::default()
-            });
-            let rank = crate::eval::outcome_rank(false, false, false, death_saves, false);
-            node.set_ranked_rollout(score, rank);
-            node
-        };
-        let mut ids = Vec::new();
-        for i in 0..80 {
-            ids.push(arena.push_node(make_node(100.0, 1, i)));
+    fn rollout_retention_matches_csharp_on_the_same_pool() {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Group {
+            count: usize,
+            score: f64,
+            enemy_hp: i32,
+            hp_lost: i16,
+            rollout_death_saves: u8,
         }
-        let clean: Vec<_> = (80..88)
-            .map(|i| arena.push_node(make_node(-100.0, 0, i)))
-            .collect();
-        ids.extend_from_slice(&clean);
-        let prune = |arena: &mut NodeArena, beam_width, use_rollout| {
-            BeamRetentionPolicy::prune_wave_with_rollout(
-                arena,
-                &ids,
-                beam_width,
+
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Case {
+            beam_width: usize,
+            use_rollout_scores: bool,
+            csharp_selected: Vec<u32>,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct Fixture {
+            groups: Vec<Group>,
+            cases: Vec<Case>,
+        }
+
+        // Both the candidate groups and the ordered results come from HotBeamRetention.PruneLayer.
+        let fixture: Fixture =
+            serde_json::from_str(include_str!("fixtures/rollout-retention-csharp.json")).unwrap();
+        let root = RootEvalBaseline::default();
+        let mut arena = NodeArena::default();
+        let mut candidates = Vec::new();
+        for group in fixture.groups {
+            for _ in 0..group.count {
+                let mut node = SearchNode {
+                    state_hash: StateHash(candidates.len() as u128),
+                    ..Default::default()
+                };
+                node.fast_eval.enemy_hp = group.enemy_hp;
+                node.fast_eval.cumulative_hp_lost = group.hp_lost;
+                node.set_full_eval(&StoredNodeEval {
+                    beam_rank_score: group.score,
+                    ..Default::default()
+                });
+                let rank = crate::eval::outcome_rank(
+                    false,
+                    false,
+                    false,
+                    group.rollout_death_saves,
+                    false,
+                );
+                node.set_ranked_rollout(group.score, rank);
+                candidates.push(arena.push_node(node));
+            }
+        }
+
+        for case in fixture.cases {
+            let selected = BeamRetentionPolicy::prune_wave_with_rollout(
+                &mut arena,
+                &candidates,
+                case.beam_width,
                 None,
                 None,
                 &root,
                 false,
                 false,
                 false,
-                use_rollout,
-            )
-        };
-
-        let selected = prune(&mut arena, clean.len(), true);
-        assert_eq!(selected, clean);
-        assert!(!clean.contains(&prune(&mut arena, 1, false)[0]));
-        assert_eq!(prune(&mut arena, ids.len(), true)[..clean.len()], clean);
+                case.use_rollout_scores,
+            );
+            let ids: Vec<_> = selected.into_iter().map(|id| id.0).collect();
+            assert_eq!(
+                ids, case.csharp_selected,
+                "beam width {}, rollout scores {}",
+                case.beam_width, case.use_rollout_scores
+            );
+        }
     }
 
     #[test]
