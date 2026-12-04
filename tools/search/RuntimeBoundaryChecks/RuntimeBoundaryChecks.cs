@@ -8,16 +8,21 @@ internal static class RuntimeBoundaryChecks
 {
     public static int Main(string[] args)
     {
-        if (args is not ["reset", var output])
-            throw new ArgumentException("RuntimeBoundaryChecks reset <output-dir>");
+        if (args is not ["reset" or "drift" or "fallback", var output])
+            throw new ArgumentException("RuntimeBoundaryChecks reset|drift|fallback <output-dir>");
 
         var loop = new MainLoopContext();
         GameBootstrap.EnsureBootstrapped(loop, new HarnessOptions
         {
             Profile = "Low",
+            BudgetMilliseconds = 1_000,
+            ProductionBudget = true,
             OutputDirectory = output,
         });
-        try { return CheckGeneration(loop); }
+        try
+        {
+            return args[0] == "reset" ? CheckGeneration(loop) : RuntimeRequestChecks.Run(loop, args[0]);
+        }
         finally { ModRuntime.Session?.Dispose(); }
     }
 

@@ -4,5 +4,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="$(MSBuildThisFileDirectory)RuntimeBoundaryChecks.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)RuntimeRequestChecks.cs" />
   </ItemGroup>
 </Project>
