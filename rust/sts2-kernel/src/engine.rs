@@ -2258,6 +2258,10 @@ impl CombatEngine {
                     ));
                 }
             }
+            if let Some(pending) = state.pending.as_mut() {
+                Self::prepend_outer_frames(pending, outer);
+                return Ok(StepOutcome::NeedsChoice(Box::new(pending.request.clone())));
+            }
         }
         Self::finish_action_boundary(state, content)
     }
