@@ -4971,7 +4971,6 @@ fn enemy_phases_changed(before: &BattleState, after: &BattleState) -> bool {
 fn has_boss_branch_progress(
     arena: &NodeArena,
     frontier: &[NodeId],
-    turn_starts: &[NodeId],
     before_states: &MainStateArena,
     after_states: &MainStateArena,
     static_ctx: &Arc<RootStaticContext>,
@@ -4982,9 +4981,17 @@ fn has_boss_branch_progress(
     for (i, &id) in frontier.iter().enumerate() {
         let node = arena.get(id);
         let Some(start_id) = std::iter::successors(node.parent_id(), |&id| arena.get(id).parent_id())
-            .find(|id| turn_starts.binary_search_by_key(&id.0, |id| id.0).is_ok())
+            .find(|&id| {
+                let ancestor = arena.get(id);
+                ancestor.parent_id().is_none_or(|parent| {
+                    matches!(
+                        ancestor.action.kind(),
+                        Some(CompactActionKind::TurnSetup | CompactActionKind::EndTurn)
+                    )
+                        || ancestor.turn > arena.get(parent).turn
+                })
+            })
         else {
-            // A prefix can finish the first turn before the normal turn pass.
             continue;
         };
         let start = arena.get(start_id);
@@ -5225,7 +5232,6 @@ fn run_beam_pass_with_resources_inner(
     let mut best_seen_alive_enemies = root_fast.alive_enemy_count + root_fast.reviving_enemy_count;
     let mut turns_without_progress = 0i32;
     let is_boss = root.static_ctx.room_type == RoomType::Boss;
-    let mut boss_turn_starts = Vec::new();
     let mut boss_phase_scratch = None;
     let mut best_victory_turn: Option<i32> = None;
     let mut best_victory_key: Option<(i64, i32, i32)> = None;
@@ -6010,7 +6016,8 @@ fn run_beam_pass_with_resources_inner(
         if setup_hp_target {
             termination = "HpTarget";
         } else if !next_step_candidates.is_empty() {
-            step_arena.clear();
+            // A setup branch can finish turn one before the regular frontier exists.
+            // Keep the original turn-start state until the first frontier compaction.
             for &nid in &next_step_candidates {
                 let tmp_h = arena.get(nid).state_handle;
                 let wo = &scratches[tmp_h.slab as usize];
@@ -6258,11 +6265,6 @@ fn run_beam_pass_with_resources_inner(
         }
         active_frontier.clear();
         active_frontier.append(&mut current_turn_frontier);
-        if is_boss {
-            boss_turn_starts.clear();
-            boss_turn_starts.extend_from_slice(&active_frontier);
-            boss_turn_starts.sort_unstable_by_key(|id| id.0);
-        }
         next_turn_candidates.clear();
         if turn_layer == 0 && !turn_setup_ended_turn.is_empty() {
             next_turn_candidates.append(&mut turn_setup_ended_turn);
@@ -7078,7 +7080,6 @@ fn run_beam_pass_with_resources_inner(
             layer_progressed = has_boss_branch_progress(
                 arena,
                 &current_turn_frontier,
-                &boss_turn_starts,
                 step_arena,
                 turn_staging_arena,
                 &root.static_ctx,
@@ -9928,9 +9929,10 @@ mod tests {
     #[test]
     fn boss_progress_compares_turn_start_of_the_same_branch() {
         let mut arena = NodeArena::default();
-        let mut add_node = |parent: Option<NodeId>, hp| {
+        let mut add_node = |parent: Option<NodeId>, turn, hp| {
             arena.push_node(SearchNode {
                 parent_raw: parent.map_or(u32::MAX, |id| id.0),
+                turn,
                 fast_eval: StoredFastEval {
                     enemy_hp: hp,
                     ..Default::default()
@@ -9938,23 +9940,20 @@ mod tests {
                 ..Default::default()
             })
         };
-        let historical_best = add_node(None, 1);
-        let start = add_node(Some(historical_best), 200);
-        let unrelated = add_node(Some(historical_best), 100);
-        let mid_turn = add_node(Some(start), 170);
-        let actual_progress = add_node(Some(mid_turn), 180);
-        let no_progress = add_node(Some(unrelated), 180);
+        let historical_best = add_node(None, 1, 1);
+        let start = add_node(Some(historical_best), 2, 200);
+        let unrelated = add_node(Some(historical_best), 2, 100);
+        let mid_turn = add_node(Some(start), 2, 170);
+        let actual_progress = add_node(Some(mid_turn), 3, 180);
+        let no_progress = add_node(Some(unrelated), 3, 180);
         let packed = MainStateArena::default();
         let context = Arc::new(RootStaticContext::default());
         let mut scratch = None;
-        let turn_starts = [start, unrelated];
-
         for (node, expected) in [(actual_progress, true), (no_progress, false)] {
             assert_eq!(
                 has_boss_branch_progress(
                     &arena,
                     &[node],
-                    &turn_starts,
                     &packed,
                     &packed,
                     &context,
@@ -9996,7 +9995,19 @@ mod tests {
                     is_player: false,
                     is_detached: false,
                     has_minion_power: power == PowerId::IllusionPower && id == 2,
-                    powers: Vec::new(),
+                    powers: if power == PowerId::IllusionPower && id == 2 {
+                        vec![PowerInst {
+                            handle: 1,
+                            id: PowerId::MinionPower,
+                            amount: 1,
+                            amount_on_turn_start: 1,
+                            skip_next_duration_tick: false,
+                            applier_handle: None,
+                            ext_index: None,
+                        }]
+                    } else {
+                        Vec::new()
+                    },
                     monster: None,
                     monster_id: None,
                     combat_id: Some(id),
@@ -10018,10 +10029,20 @@ mod tests {
                 ext_index: Some(0),
             });
 
+            if power == PowerId::ReattachPower {
+                let mut teammate_power = state.creature(CreatureHandle(2)).unwrap().powers[0];
+                teammate_power.handle = 1;
+                teammate_power.ext_index = None;
+                state.creature_mut(CreatureHandle(1)).unwrap().powers.push(teammate_power);
+            }
+
             let root = RootEvalBaseline::default();
             let fast = evaluate_fast(&state, &content, &root, None);
             assert_eq!(fast.alive_enemy_count + fast.reviving_enemy_count, 2, "{power:?}");
             assert!(!fast.all_enemies_dead);
+
+            state.ensure_hook_cache(&content).unwrap();
+            assert_eq!(evaluate_fast(&state, &content, &root, None).reviving_enemy_count, 1, "{power:?} cached");
         }
     }
 
@@ -10054,7 +10075,7 @@ mod tests {
 
         assert!(
             has_boss_branch_progress(
-                &arena, &[after_setup], &[], &packed, &packed, &context, &mut None,
+                &arena, &[after_setup], &packed, &packed, &context, &mut None,
             ).unwrap(),
             "the depth-zero setup completed the turn and damaged the enemy on its own branch",
         );
