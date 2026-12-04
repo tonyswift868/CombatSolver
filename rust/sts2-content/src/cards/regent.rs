@@ -229,13 +229,13 @@ fn add_energy_cost_this_combat(state: &mut BattleState, card: CardHandle, delta:
     if delta == 0 {
         return;
     }
-    if let Some(ext) = state.card_ext_mut(card) {
+    state.edit_card_costs(card, |ext| {
         ext.push_local_energy_modifier(LocalEnergyModifier {
             kind: LocalEnergyModifierKind::AddThisCombat,
             amount: delta,
             is_reduce_only: false,
         });
-    }
+    });
 }
 
 fn kingly_punch_damage(state: &BattleState, card: CardHandle) -> Dec {

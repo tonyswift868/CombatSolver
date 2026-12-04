@@ -246,26 +246,26 @@ fn add_energy_cost_this_combat(state: &mut BattleState, card: CardHandle, delta:
     if delta == 0 {
         return;
     }
-    if let Some(ext) = state.card_ext_mut(card) {
+    state.edit_card_costs(card, |ext| {
         ext.push_local_energy_modifier(LocalEnergyModifier {
             kind: LocalEnergyModifierKind::AddThisCombat,
             amount: delta,
             is_reduce_only: false,
         });
-    }
+    });
 }
 
 fn set_temp_cost_override_this_turn(state: &mut BattleState, card: CardHandle, cost: i32) {
     if let Some(c) = state.card_mut(card) {
         c.temp_cost_override_this_turn = sts2_kernel::OptI16::some_clamped(cost);
     }
-    if let Some(ext) = state.card_ext_mut(card) {
+    state.edit_card_costs(card, |ext| {
         ext.push_local_energy_modifier(LocalEnergyModifier {
             kind: LocalEnergyModifierKind::SetThisTurn,
             amount: cost,
             is_reduce_only: false,
         });
-    }
+    });
 }
 
 fn count_actor_events_this_turn(state: &BattleState, kind: &str) -> i32 {

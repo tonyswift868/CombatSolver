@@ -180,39 +180,39 @@ fn set_temp_cost_this_combat(state: &mut BattleState, handle: CardHandle, cost: 
     if let Some(c) = state.card_mut(handle) {
         c.temp_cost_override_this_combat = sts2_kernel::OptI16::some_clamped(cost);
     }
-    if let Some(ext) = state.card_ext_mut(handle) {
+    state.edit_card_costs(handle, |ext| {
         ext.push_local_energy_modifier(LocalEnergyModifier {
             kind: LocalEnergyModifierKind::SetThisCombat,
             amount: cost,
             is_reduce_only: false,
         });
-    }
+    });
 }
 
 fn add_energy_cost_this_combat(state: &mut BattleState, handle: CardHandle, amount: i32) {
     if amount == 0 {
         return;
     }
-    if let Some(ext) = state.card_ext_mut(handle) {
+    state.edit_card_costs(handle, |ext| {
         ext.push_local_energy_modifier(LocalEnergyModifier {
             kind: LocalEnergyModifierKind::AddThisCombat,
             amount,
             is_reduce_only: false,
         });
-    }
+    });
 }
 
 fn add_energy_cost_until_played(state: &mut BattleState, handle: CardHandle, amount: i32) {
     if amount == 0 {
         return;
     }
-    if let Some(ext) = state.card_ext_mut(handle) {
+    state.edit_card_costs(handle, |ext| {
         ext.push_local_energy_modifier(LocalEnergyModifier {
             kind: LocalEnergyModifierKind::AddUntilPlayed,
             amount,
             is_reduce_only: false,
         });
-    }
+    });
 }
 
 fn set_to_free_this_turn(
@@ -229,17 +229,17 @@ fn set_to_free_this_turn(
             c.temp_cost_override_this_turn_or_until_played = sts2_kernel::OptI16::some(0);
             state.mark_eot_card_cleanup_dirty();
         }
-        if let Some(ext) = state.card_ext_mut(handle) {
+        state.edit_card_costs(handle, |ext| {
             ext.push_local_energy_modifier(LocalEnergyModifier {
                 kind: LocalEnergyModifierKind::SetThisTurnOrUntilPlayed,
                 amount: 0,
                 is_reduce_only: false,
             });
-        }
+        });
     }
-    if let Some(ext) = state.card_ext_mut(handle) {
+    state.edit_card_costs(handle, |ext| {
         ext.temporary_star_costs.push(sts2_kernel::TemporaryStarCost::FREE_THIS_TURN);
-    }
+    });
     Ok(())
 }
 

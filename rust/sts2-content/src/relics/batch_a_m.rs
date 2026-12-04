@@ -611,28 +611,28 @@ fn set_to_free_this_turn(state: &mut BattleState, handle: CardHandle) {
             c.temp_cost_override_this_turn_or_until_played = sts2_kernel::OptI16::some(0);
             state.mark_eot_card_cleanup_dirty();
         }
-        if let Some(ext) = state.card_ext_mut(handle) {
+        state.edit_card_costs(handle, |ext| {
             ext.push_local_energy_modifier(LocalEnergyModifier {
                 kind: LocalEnergyModifierKind::SetThisTurnOrUntilPlayed,
                 amount: 0,
                 is_reduce_only: false,
             });
-        }
+        });
     }
-    if let Some(ext) = state.card_ext_mut(handle) {
+    state.edit_card_costs(handle, |ext| {
         ext.temporary_star_costs.push(sts2_kernel::TemporaryStarCost::FREE_THIS_TURN);
-    }
+    });
 }
 
 fn make_free_this_combat(state: &mut BattleState, handle: CardHandle) {
-    if let Some(ext) = state.card_ext_mut(handle) {
+    state.edit_card_costs(handle, |ext| {
         ext.temporary_star_costs.push(sts2_kernel::TemporaryStarCost::FREE_THIS_COMBAT);
         ext.push_local_energy_modifier(LocalEnergyModifier {
             kind: LocalEnergyModifierKind::FreeThisCombat,
             amount: 0,
             is_reduce_only: false,
         });
-    }
+    });
 }
 
 fn create_clone(state: &mut BattleState, orig_handle: CardHandle) -> Result<CardHandle, KernelError> {
@@ -1366,13 +1366,13 @@ pub(crate) fn dispatch_hook_at(
                         .get_mut(RunRngType::CombatCardSelection)
                         .next_item(&candidates)
                     {
-                        if let Some(ext) = state.card_ext_mut(picked) {
+                        state.edit_card_costs(picked, |ext| {
                             ext.push_local_energy_modifier(LocalEnergyModifier {
                                 kind: LocalEnergyModifierKind::AddUntilPlayed,
                                 amount: -1,
                                 is_reduce_only: false,
                             });
-                        }
+                        });
                     }
                 }
             }

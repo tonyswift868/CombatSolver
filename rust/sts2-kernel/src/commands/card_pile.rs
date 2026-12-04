@@ -559,6 +559,7 @@ pub fn shuffle(
             crate::state::HOOK_DIRTY_DRAW | crate::state::HOOK_DIRTY_DISCARD,
         );
     }
+    state.semantic_history.shuffle_event_count += 1;
     hooks::after_shuffle(state, content)?;
     Ok(())
 }

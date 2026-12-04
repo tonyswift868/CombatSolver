@@ -1111,7 +1111,7 @@ pub fn monster_roll_move(
                 m.current_state_id = target_state.clone();
                 if is_move_state(mid, &target_state) {
                     m.next_move_id = Some(target_state.clone());
-                    m.state_log_ids.push(target_state);
+                    state.append_monster_log(creature, target_state);
                     return Ok(());
                 } else {
                     m.next_move_id = None;
@@ -1555,7 +1555,7 @@ pub fn monster_roll_move(
             m_mut.current_state_id = Cow::Borrowed(next_id);
             m_mut.next_move_id = Some(Cow::Borrowed(next_id));
             if let Some(log_id) = logged {
-                m_mut.state_log_ids.push(Cow::Borrowed(log_id));
+                state.append_monster_log(creature, Cow::Borrowed(log_id));
             }
         }
     }

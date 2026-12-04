@@ -105,6 +105,8 @@ pub struct CardDto {
     pub costs_x_energy: bool,
     #[serde(default)]
     pub local_energy_modifiers: Vec<LocalEnergyModifierDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unmerged_local_energy_modifiers: Vec<LocalEnergyModifierDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temporary_star_costs: Option<Vec<crate::TemporaryStarCost>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -322,6 +324,16 @@ pub struct ActorEventHistoryDto {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SemanticHistoryDto {
+    #[serde(default)]
+    pub shuffle_event_count: u32,
+    #[serde(default)]
+    pub player_recovered_hp: u32,
+    #[serde(default)]
+    pub anger_copies_generated: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_overflow_order: Option<Vec<u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monster_log_overflow_order: Option<Vec<u32>>,
     #[serde(default)]
     pub exhausts: Vec<ExhaustHistoryDto>,
     #[serde(default)]
@@ -853,6 +865,22 @@ fn export_field_value(fv: &FieldValue) -> FieldValueDto {
     }
 }
 
+fn import_cost_modifiers(modifiers: &[LocalEnergyModifierDto]) -> Result<Vec<LocalEnergyModifier>, KernelError> {
+    modifiers.iter().map(|m| Ok(LocalEnergyModifier {
+        kind: parse_local_energy_mod_kind(&m.kind)?,
+        amount: m.amount,
+        is_reduce_only: m.is_reduce_only,
+    })).collect()
+}
+
+fn export_cost_modifiers(modifiers: &[LocalEnergyModifier]) -> Vec<LocalEnergyModifierDto> {
+    modifiers.iter().map(|m| LocalEnergyModifierDto {
+        kind: local_energy_mod_kind_to_str(m.kind).to_owned(),
+        amount: m.amount,
+        is_reduce_only: m.is_reduce_only,
+    }).collect()
+}
+
 fn import_temporary_star_costs(card: &CardDto) -> Result<Vec<crate::TemporaryStarCost>, KernelError> {
     use crate::TemporaryStarCost;
 
@@ -1046,16 +1074,11 @@ pub fn import_live_state(
 
         let mut ext = CardExtension::default();
         ext.temporary_star_costs = import_temporary_star_costs(c)?;
-        for m in &c.local_energy_modifiers {
-            ext.local_energy_modifiers.push(LocalEnergyModifier {
-                kind: parse_local_energy_mod_kind(&m.kind)?,
-                amount: m.amount,
-                is_reduce_only: m.is_reduce_only,
-            });
-        }
+        ext.local_energy_modifiers = import_cost_modifiers(&c.local_energy_modifiers)?;
+        ext.unmerged_local_energy_modifiers = import_cost_modifiers(&c.unmerged_local_energy_modifiers)?;
         ext.enchantment = enchantment;
         ext.private_fields = import_fields(&c.private_fields)?;
-        let ext_index = if ext.is_empty() {
+        let ext_index = if ext.is_empty() && ext.unmerged_local_energy_modifiers.is_empty() {
             None
         } else {
             let idx = card_extensions.len() as u32;
@@ -1434,7 +1457,12 @@ pub fn import_live_state(
         })
     };
 
-    let mut semantic_history = SemanticHistory::default();
+    let mut semantic_history = SemanticHistory {
+        shuffle_event_count: dto.semantic_history.shuffle_event_count,
+        player_recovered_hp: dto.semantic_history.player_recovered_hp,
+        anger_copies_generated: dto.semantic_history.anger_copies_generated,
+        ..Default::default()
+    };
     for e in &dto.semantic_history.exhausts {
         semantic_history.exhausts.push((
             parse_turn_key(&e.turn, "semanticHistory.exhausts[].turn.side")?,
@@ -1540,6 +1568,49 @@ pub fn import_live_state(
     };
     let init_tk = out_state.current_turn_key();
     out_state.semantic_history.refresh_turn_cache(&init_tk);
+    // Match HotRootBuilder: import the combat piles first; the input card table
+    // also contains the permanent deck and pre-registered history references.
+    if let Some(order) = &dto.semantic_history.cost_overflow_order {
+        let mut validated = Vec::with_capacity(order.len());
+        for &id in order {
+            let handle = CardHandle(id);
+            let has_overflow = out_state.card(handle)
+                .and_then(|card| out_state.card_ext(card.ext_index))
+                .is_some_and(crate::CardExtension::has_cost_overflow);
+            if !has_overflow || validated.contains(&handle) {
+                return Err(KernelError::snapshot_import(
+                    "semanticHistory.costOverflowOrder".to_owned(),
+                    format!("invalid or duplicate overflow card handle {id}"),
+                ));
+            }
+            validated.push(handle);
+        }
+        out_state.semantic_history.cost_overflow_order = validated;
+    } else {
+        let p = &out_state.player;
+        let detached = out_state.creatures.iter()
+            .filter(|c| !c.is_detached)
+            .flat_map(|c| &c.powers)
+            .filter(|power| power.id == PowerId::NightmarePower && power.amount != 0)
+            .filter_map(|power| out_state.power_extensions.get(power.ext_index? as usize))
+            .filter_map(|ext| match ext.private_fields.get("NightmarePower._selectedCard") {
+                Some(FieldValue::CardHandle(handle)) => Some(CardHandle(*handle as u32)),
+                _ => None,
+            });
+        out_state.semantic_history.cost_overflow_order = p.hand.iter()
+            .chain(&p.draw).chain(&p.discard).chain(&p.exhaust).chain(&p.play)
+            .copied()
+            .chain(detached)
+            .filter(|&handle| out_state.card(handle).and_then(|card| out_state.card_ext(card.ext_index))
+                .is_some_and(crate::CardExtension::has_cost_overflow))
+            .collect();
+    }
+    out_state.semantic_history.monster_log_overflow_order = match &dto.semantic_history.monster_log_overflow_order {
+        Some(order) => order.iter().map(|&id| CreatureHandle(id)).collect(),
+        None => out_state.enemy_handles.iter().copied().filter(|&handle|
+            out_state.creature(handle).and_then(|enemy| enemy.monster.as_ref()).is_some_and(|monster|
+                monster.state_log_ids.len() > crate::state::AUTHOR_INLINE_MONSTER_LOG_SIZE)).collect(),
+    };
     out_state.recompute_handle_layout();
     Ok(out_state)
 }
@@ -1598,17 +1669,9 @@ pub fn export_live_state(state: &BattleState) -> Result<LiveStateJson, KernelErr
                 canonical_base_energy_cost: c.canonical_base_energy_cost as i32,
                 base_energy_cost: c.base_energy_cost as i32,
                 costs_x_energy: c.temp_flags.contains(CardTempFlags::COSTS_X_ENERGY),
-                local_energy_modifiers: ext
-                    .map(|e| {
-                        e.local_energy_modifiers
-                            .iter()
-                            .map(|m| LocalEnergyModifierDto {
-                                kind: local_energy_mod_kind_to_str(m.kind).to_owned(),
-                                amount: m.amount,
-                                is_reduce_only: m.is_reduce_only,
-                            })
-                            .collect()
-                    })
+                local_energy_modifiers: ext.map(|e| export_cost_modifiers(&e.local_energy_modifiers))
+                    .unwrap_or_default(),
+                unmerged_local_energy_modifiers: ext.map(|e| export_cost_modifiers(&e.unmerged_local_energy_modifiers))
                     .unwrap_or_default(),
                 temporary_star_costs: Some(
                     ext.map(|e| e.temporary_star_costs.clone()).unwrap_or_default(),
@@ -1885,6 +1948,13 @@ pub fn export_live_state(state: &BattleState) -> Result<LiveStateJson, KernelErr
             })
             .collect(),
         semantic_history: SemanticHistoryDto {
+            shuffle_event_count: state.semantic_history.shuffle_event_count,
+            player_recovered_hp: state.semantic_history.player_recovered_hp,
+            anger_copies_generated: state.semantic_history.anger_copies_generated,
+            cost_overflow_order: Some(state.semantic_history.cost_overflow_order.iter()
+                .map(|handle| handle.0).collect()),
+            monster_log_overflow_order: Some(state.semantic_history.monster_log_overflow_order.iter()
+                .map(|handle| handle.0).collect()),
             exhausts: state
                 .semantic_history
                 .exhausts

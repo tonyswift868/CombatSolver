@@ -1108,6 +1108,8 @@ impl TemporaryStarCost {
 pub struct CardExtension {
     pub local_energy_modifiers: Vec<LocalEnergyModifier>,
     pub temporary_star_costs: Vec<TemporaryStarCost>,
+    // The search cost path coalesces deltas, but the author's packed input keeps the original layers.
+    pub unmerged_local_energy_modifiers: Vec<LocalEnergyModifier>,
     pub enchantment: Option<EnchantmentInst>,
     pub private_fields: FieldMap,
 }
@@ -1120,21 +1122,48 @@ impl CardExtension {
             && self.private_fields.is_empty()
     }
 
+    pub fn structural_energy_modifiers(&self) -> &[LocalEnergyModifier] {
+        if self.unmerged_local_energy_modifiers.is_empty() {
+            &self.local_energy_modifiers
+        } else {
+            &self.unmerged_local_energy_modifiers
+        }
+    }
+
+    pub fn has_cost_overflow(&self) -> bool {
+        self.structural_energy_modifiers().len() > 4
+            || self.temporary_star_costs.len() > 1
+            || self.temporary_star_costs.first().is_some_and(|cost| cost.cost > 31)
+    }
+
+    pub fn retain_energy_modifiers(&mut self, keep: impl Fn(&LocalEnergyModifier) -> bool) {
+        self.local_energy_modifiers.retain(&keep);
+        self.unmerged_local_energy_modifiers.retain(keep);
+    }
+
     /// Pushes a local energy modifier, coalescing consecutive non-reduce-only additive deltas of the same kind.
     #[inline]
     pub fn push_local_energy_modifier(&mut self, modifier: LocalEnergyModifier) {
-        if !modifier.is_reduce_only && !modifier.kind.is_absolute() {
-            if let Some(last) = self.local_energy_modifiers.last_mut() {
-                if !last.is_reduce_only && last.kind == modifier.kind {
-                    last.amount += modifier.amount;
-                    if last.amount == 0 {
-                        self.local_energy_modifiers.pop();
-                    }
-                    return;
-                }
-            }
+        let merges = !modifier.is_reduce_only
+            && !modifier.kind.is_absolute()
+            && self.local_energy_modifiers.last()
+                .is_some_and(|last| !last.is_reduce_only && last.kind == modifier.kind);
+        if merges && self.unmerged_local_energy_modifiers.is_empty() {
+            self.unmerged_local_energy_modifiers.clone_from(&self.local_energy_modifiers);
         }
-        self.local_energy_modifiers.push(modifier);
+        if !self.unmerged_local_energy_modifiers.is_empty() {
+            self.unmerged_local_energy_modifiers.push(modifier);
+        }
+
+        if merges {
+            let last = self.local_energy_modifiers.last_mut().expect("merge requires a preceding modifier");
+            last.amount += modifier.amount;
+            if last.amount == 0 {
+                self.local_energy_modifiers.pop();
+            }
+        } else {
+            self.local_energy_modifiers.push(modifier);
+        }
     }
 
     pub fn strip_non_cloned_private_fields(&mut self) {
@@ -2103,6 +2132,9 @@ impl SemanticHistoryTurnCache {
     }
 }
 
+// CombatSolver 1.0.7 HotLimits.MaxMonsterRecentMoves.
+pub const AUTHOR_INLINE_MONSTER_LOG_SIZE: usize = 8;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SemanticHistory {
     pub exhausts: Vec<(TurnKey, usize)>,
@@ -2116,6 +2148,11 @@ pub struct SemanticHistory {
     pub prior_player_unblocked_hits: i32,
     pub prior_player_damaged_turn: i32,
     pub prior_exhaust_count: i32,
+    pub shuffle_event_count: u32,
+    pub player_recovered_hp: u32,
+    pub anger_copies_generated: u32,
+    pub cost_overflow_order: Vec<CardHandle>,
+    pub monster_log_overflow_order: Vec<CreatureHandle>,
     pub turn_cache: SemanticHistoryTurnCache,
 }
 
@@ -2134,6 +2171,11 @@ impl Default for SemanticHistory {
             prior_player_unblocked_hits: 0,
             prior_player_damaged_turn: -1,
             prior_exhaust_count: 0,
+            shuffle_event_count: 0,
+            player_recovered_hp: 0,
+            anger_copies_generated: 0,
+            cost_overflow_order: Vec::new(),
+            monster_log_overflow_order: Vec::new(),
             turn_cache: SemanticHistoryTurnCache::default(),
         }
     }
@@ -3609,7 +3651,7 @@ impl BattleState {
         if let Some(ext_idx) = card.ext_index {
             if let Some(ext) = exts.get(ext_idx as usize) {
                 if ext
-                    .local_energy_modifiers
+                    .structural_energy_modifiers()
                     .iter()
                     .any(|m| m.kind.clears_at_end_of_turn())
                     || ext.temporary_star_costs.iter().any(|m| m.clears_when_turn_ends)
@@ -3671,6 +3713,9 @@ impl BattleState {
             && Self::card_has_eot_cleanup_state(&card, &self.card_extensions)
         {
             self.eot_card_cleanup_dirty.0 = true;
+        }
+        if self.card_ext(card.ext_index).is_some_and(CardExtension::has_cost_overflow) {
+            self.semantic_history.cost_overflow_order.push(card.handle);
         }
         self.cards.push(card);
     }
@@ -5834,6 +5879,31 @@ impl BattleState {
             }
         };
         self.card_extensions.get_mut(ext_idx)
+    }
+
+    /// Apply a cost-layer change and maintain the order of the active author overflow records.
+    pub fn edit_card_costs(&mut self, handle: CardHandle, edit: impl FnOnce(&mut CardExtension)) {
+        let Some(ext) = self.card_ext_mut(handle) else {
+            return;
+        };
+        let was_overflow = ext.has_cost_overflow();
+        edit(ext);
+        let is_overflow = ext.has_cost_overflow();
+        if !was_overflow && is_overflow {
+            self.semantic_history.cost_overflow_order.push(handle);
+        } else if was_overflow && !is_overflow {
+            self.semantic_history.cost_overflow_order.retain(|&entry| entry != handle);
+        }
+    }
+
+    pub fn append_monster_log(&mut self, handle: CreatureHandle, move_id: Cow<'static, str>) {
+        let Some(monster) = self.creature_mut(handle).and_then(|creature| creature.monster.as_mut()) else {
+            return;
+        };
+        monster.state_log_ids.push(move_id);
+        if monster.state_log_ids.len() == AUTHOR_INLINE_MONSTER_LOG_SIZE + 1 {
+            self.semantic_history.monster_log_overflow_order.push(handle);
+        }
     }
 
     #[inline(always)]

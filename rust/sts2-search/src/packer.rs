@@ -2603,6 +2603,33 @@ fn write_packed_card<const CONTIGUOUS: bool, const CHECK_ROOT_FLOORS: bool>(
     write_card_non_fast(w, card, shape_hdr_fast, use_root_floor, remaining_after);
 }
 
+unsafe fn write_energy_modifiers(w: &mut ByteWriter<'_>, modifiers: &[LocalEnergyModifier]) {
+    for m in modifiers {
+        unsafe {
+            w.u8_unchecked(m.kind as u8);
+            w.i32_unchecked(m.amount);
+            w.u8_unchecked(u8::from(m.is_reduce_only));
+        }
+    }
+}
+
+fn read_energy_modifiers(
+    r: &mut ByteReader<'_>,
+    modifiers: &mut Vec<LocalEnergyModifier>,
+    len: usize,
+) -> Result<(), ()> {
+    modifiers.clear();
+    for _ in 0..len {
+        let raw = r.take(6)?;
+        modifiers.push(LocalEnergyModifier {
+            kind: decode_mod_kind(raw[0])?,
+            amount: slice_i32(raw, 1),
+            is_reduce_only: raw[5] != 0,
+        });
+    }
+    Ok(())
+}
+
 /// Packs the entire mutable `BattleState` into a compact variable-length binary record.
 /// Static run context (`static_ctx`) is shared via `Arc<RootStaticContext>` and not duplicated per node.
 pub fn pack_state(state: &BattleState, out: &mut Vec<u8>) {
@@ -2654,7 +2681,12 @@ pub fn pack_state(state: &BattleState, out: &mut Vec<u8>) {
         | (u8::from(relics_delta) << 3)
         | (u8::from(combat_cards_delta) << 4)
         | (u8::from(state.eot_card_cleanup_dirty.0) << 5)
-        | (u8::from(state.battleworn_dummy_timed_out) << 6);
+        | (u8::from(state.battleworn_dummy_timed_out) << 6)
+        | (u8::from(state.semantic_history.shuffle_event_count != 0
+            || state.semantic_history.player_recovered_hp != 0
+            || state.semantic_history.anger_copies_generated != 0
+            || !state.semantic_history.cost_overflow_order.is_empty()
+            || !state.semantic_history.monster_log_overflow_order.is_empty()) << 7);
 
     // Header scalars (batched direct pointer writes)
     w.ensure(45);
@@ -2677,6 +2709,19 @@ pub fn pack_state(state: &BattleState, out: &mut Vec<u8>) {
         w.u8_unchecked(pack_flags);
     }
 
+    if pack_flags & 128 != 0 {
+        w.var_u32(state.semantic_history.shuffle_event_count);
+        w.var_u32(state.semantic_history.player_recovered_hp);
+        w.var_u32(state.semantic_history.anger_copies_generated);
+        w.var_u32(state.semantic_history.cost_overflow_order.len() as u32);
+        for handle in &state.semantic_history.cost_overflow_order {
+            w.var_u32(handle.0);
+        }
+        w.var_u32(state.semantic_history.monster_log_overflow_order.len() as u32);
+        for handle in &state.semantic_history.monster_log_overflow_order {
+            w.var_u32(handle.0);
+        }
+    }
     if !seed_matches_root {
         w.str(&state.run_rngs.string_seed);
     }
@@ -3033,15 +3078,17 @@ pub fn pack_state(state: &BattleState, out: &mut Vec<u8>) {
             .as_ref()
             .is_none_or(|e| e.private_fields.is_empty());
         let cpf_empty = ext.private_fields.is_empty();
-        w.ensure(
-            5 + ext.local_energy_modifiers.len() * 6 + 9 + usize::from(epf_empty && cpf_empty),
-        );
+        let unmerged = &ext.unmerged_local_energy_modifiers;
+        let local_count = (ext.local_energy_modifiers.len() as u32) << 1
+            | u32::from(!unmerged.is_empty());
+        w.ensure(10 + (ext.local_energy_modifiers.len() + unmerged.len()) * 6
+            + 9 + usize::from(epf_empty && cpf_empty));
         unsafe {
-            w.var_u32_unchecked(ext.local_energy_modifiers.len() as u32);
-            for m in &ext.local_energy_modifiers {
-                w.u8_unchecked(m.kind as u8);
-                w.i32_unchecked(m.amount);
-                w.u8_unchecked(u8::from(m.is_reduce_only));
+            w.var_u32_unchecked(local_count);
+            write_energy_modifiers(&mut w, &ext.local_energy_modifiers);
+            if !unmerged.is_empty() {
+                w.var_u32_unchecked(unmerged.len() as u32);
+                write_energy_modifiers(&mut w, unmerged);
             }
         }
         match &ext.enchantment {
@@ -4020,6 +4067,25 @@ fn unpack_state_inner(
     let combat_cards_delta = (pack_flags & 16) != 0;
     out.eot_card_cleanup_dirty = sts2_kernel::state::EotCleanupDirtyFlag((pack_flags & 32) != 0);
     out.battleworn_dummy_timed_out = (pack_flags & 64) != 0;
+    out.semantic_history.cost_overflow_order.clear();
+    out.semantic_history.monster_log_overflow_order.clear();
+    if pack_flags & 128 != 0 {
+        out.semantic_history.shuffle_event_count = r.var_u32()?;
+        out.semantic_history.player_recovered_hp = r.var_u32()?;
+        out.semantic_history.anger_copies_generated = r.var_u32()?;
+        let len = r.var_u32()?;
+        for _ in 0..len {
+            out.semantic_history.cost_overflow_order.push(CardHandle(r.var_u32()?));
+        }
+        let len = r.var_u32()?;
+        for _ in 0..len {
+            out.semantic_history.monster_log_overflow_order.push(CreatureHandle(r.var_u32()?));
+        }
+    } else {
+        out.semantic_history.shuffle_event_count = 0;
+        out.semantic_history.player_recovered_hp = 0;
+        out.semantic_history.anger_copies_generated = 0;
+    }
     let mut cards_contiguous = true;
     let mut creatures_contiguous = true;
     if seed_matches_root {
@@ -4626,17 +4692,10 @@ fn unpack_state_inner(
             });
         }
 
-        let mlen = r.var_u32()? as usize;
-        ext.local_energy_modifiers.clear();
-        ext.local_energy_modifiers.reserve(mlen);
-        for _ in 0..mlen {
-            let mraw = r.take(6)?;
-            ext.local_energy_modifiers.push(LocalEnergyModifier {
-                kind: decode_mod_kind(mraw[0])?,
-                amount: slice_i32(mraw, 1),
-                is_reduce_only: mraw[5] != 0,
-            });
-        }
+        let local_count = r.var_u32()?;
+        read_energy_modifiers(r, &mut ext.local_energy_modifiers, (local_count >> 1) as usize)?;
+        let unmerged_len = if local_count & 1 != 0 { r.var_u32()? as usize } else { 0 };
+        read_energy_modifiers(r, &mut ext.unmerged_local_energy_modifiers, unmerged_len)?;
         if r.u8()? == 0 {
             ext.enchantment = None;
         } else {

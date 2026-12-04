@@ -6,7 +6,7 @@ use sts2_kernel::commands::{
 use sts2_kernel::continuation::ChoiceTiming;
 use sts2_kernel::hooks;
 use sts2_kernel::{
-    BattleState, CardExtension, CardHandle, CardInst, CombatEngine, ContentDispatcher,
+    BattleState, CardHandle, CardInst, CombatEngine, ContentDispatcher,
     CreatureHandle, FieldValue, HookArgs, HookResult, KernelError, LocalEnergyModifier, RelicInst,
 };
 use sts2_types::{
@@ -614,33 +614,17 @@ fn set_to_free_this_turn(state: &mut BattleState, handle: CardHandle) {
         if let Some(c) = state.card_mut(handle) {
             c.temp_cost_override_this_turn_or_until_played = sts2_kernel::OptI16::some(0);
         }
-        if let Some(ext_idx) = state.card(handle).and_then(|c| c.ext_index) {
-            state.card_extensions[ext_idx as usize].push_local_energy_modifier(
-                LocalEnergyModifier {
-                    kind: LocalEnergyModifierKind::SetThisTurnOrUntilPlayed,
-                    amount: 0,
-                    is_reduce_only: false,
-                },
-            );
-        } else if let Some(idx) = state.cards.iter().position(|c| c.handle == handle) {
-            let ext_idx = state.card_extensions.len() as u32;
-            let mut ext = CardExtension::default();
+        state.edit_card_costs(handle, |ext| {
             ext.push_local_energy_modifier(LocalEnergyModifier {
                 kind: LocalEnergyModifierKind::SetThisTurnOrUntilPlayed,
                 amount: 0,
                 is_reduce_only: false,
             });
-            state.card_extensions.push(ext);
-            if idx < state.static_ctx.root_deck_prefix_len || state.cards[idx].pile == PileType::Deck {
-                state.deck_dirty.0 = true;
-            }
-            state.mark_card_meta_dirty(idx);
-            state.cards[idx].ext_index = Some(ext_idx);
-        }
+        });
     }
-    if let Some(ext) = state.card_ext_mut(handle) {
+    state.edit_card_costs(handle, |ext| {
         ext.temporary_star_costs.push(sts2_kernel::TemporaryStarCost::FREE_THIS_TURN);
-    }
+    });
     state.mark_eot_card_cleanup_dirty();
 }
 

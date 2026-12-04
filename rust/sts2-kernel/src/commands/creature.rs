@@ -214,8 +214,10 @@ pub fn heal(
     };
     if creature == state.player.creature_handle {
         state.player.current_hp = new_hp;
+        if amount > Dec::ZERO && delta > 0 {
+            state.semantic_history.player_recovered_hp += delta as u32;
+        }
     }
-    let _ = delta;
     if amount > Dec::ZERO {
         let amt_i32 = amount.to_i32_trunc()?;
         hooks::after_current_hp_changed(state, content, creature, amt_i32)?;

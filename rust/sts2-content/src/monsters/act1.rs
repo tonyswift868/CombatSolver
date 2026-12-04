@@ -1453,7 +1453,7 @@ pub fn monster_roll_move(
         m_mut.next_move_id = Some(Cow::Borrowed(final_state));
         m_mut.next_move_can_transition_away = can_transition_next;
         if let Some(log_id) = logged {
-            m_mut.state_log_ids.push(Cow::Borrowed(log_id));
+            state.append_monster_log(creature, Cow::Borrowed(log_id));
         }
     }
     Ok(())

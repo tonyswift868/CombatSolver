@@ -1812,6 +1812,7 @@ fn pack_unpack_roundtrip_preserves_compact_cards_and_counters() {
             cost: 1,
             ..sts2_kernel::TemporaryStarCost::FREE_THIS_TURN
         }],
+        unmerged_local_energy_modifiers: Vec::new(),
         local_energy_modifiers: vec![LocalEnergyModifier {
             kind: LocalEnergyModifierKind::AddThisTurn,
             amount: -1,
@@ -1855,6 +1856,7 @@ fn pack_unpack_roundtrip_preserves_compact_cards_and_counters() {
     // Seed an existing card_extension entry to verify in-place reuse does not leak stale fields.
     restored.card_extensions.push(CardExtension {
         temporary_star_costs: vec![sts2_kernel::TemporaryStarCost::FREE_THIS_COMBAT],
+        unmerged_local_energy_modifiers: Vec::new(),
         local_energy_modifiers: vec![LocalEnergyModifier {
             kind: LocalEnergyModifierKind::FreeThisCombat,
             amount: 0,
@@ -2736,6 +2738,7 @@ fn eval_features_sandpit_wuppy_sovereign_blade_and_fool() {
     pf.insert("SovereignBlade._damage", FieldValue::Int(25));
     s_blade.card_extensions.push(CardExtension {
         temporary_star_costs: Vec::new(),
+        unmerged_local_energy_modifiers: Vec::new(),
         local_energy_modifiers: Vec::new(),
         enchantment: None,
         private_fields: pf,
@@ -3299,3 +3302,135 @@ fn packed_structure_input_preserves_cross_card_cost_overflow_order() {
     }
 }
 
+
+#[test]
+fn cost_mutations_keep_author_order_through_promotion_and_expiration() {
+    use sts2_kernel::{LocalEnergyModifier, TemporaryStarCost, commands::card_pile};
+    use sts2_types::{CardPilePosition, LocalEnergyModifierKind};
+
+    let mut root = build_combat(
+        CharacterId::Ironclad, &[], &[], &[], &[(MonsterId::Nibbit, 40)],
+        RoomType::Monster, "PACK-COST-LIFECYCLE",
+    );
+    let content = Sts2Content;
+    let [first, second] = [CardId::StrikeIronclad, CardId::DefendIronclad].map(|id| {
+        let h = card_pile::create_card_in_combat(&mut root, &content, id, 0).unwrap();
+        card_pile::add_sync(&mut root, h, PileType::Hand, CardPilePosition::Bottom);
+        h
+    });
+    let free_for_turn = TemporaryStarCost {
+        clears_when_card_is_played: true,
+        ..TemporaryStarCost::FREE_THIS_TURN
+    };
+    let promote = |state: &mut BattleState, card| {
+        state.edit_card_costs(card, |ext| {
+            ext.temporary_star_costs.push(TemporaryStarCost::FREE_THIS_COMBAT);
+            ext.temporary_star_costs.push(free_for_turn);
+        });
+    };
+    let mut forward = root.clone();
+    let mut reverse = root.clone();
+    for (state, order) in [(&mut forward, [first, second]), (&mut reverse, [second, first])] {
+        for card in order {
+            promote(state, card);
+        }
+        assert_eq!(state.semantic_history.cost_overflow_order, order);
+    }
+    assert_eq!(
+        sts2_search::packer::hash_canonical_key(&forward),
+        sts2_search::packer::hash_canonical_key(&reverse),
+    );
+
+    let mut repeat = root;
+    for _ in 0..5 {
+        repeat.edit_card_costs(first, |ext| ext.push_local_energy_modifier(LocalEnergyModifier {
+            kind: LocalEnergyModifierKind::AddThisTurn,
+            amount: 1,
+            is_reduce_only: false,
+        }));
+    }
+    let ext_index = repeat.card(first).unwrap().ext_index;
+    let expanded = repeat.card_ext(ext_index).unwrap();
+    assert_eq!(expanded.local_energy_modifiers[0].amount, 5);
+    assert_eq!(expanded.structural_energy_modifiers().len(), 5);
+    assert_eq!(repeat.semantic_history.cost_overflow_order, [first]);
+
+    let mut bytes = Vec::new();
+    pack_state(&repeat, &mut bytes);
+    let mut scratch = empty_scratch_state(repeat.static_ctx.clone());
+    unsafe { unpack_state(&bytes, &repeat.static_ctx, &mut scratch) }.unwrap();
+    assert_eq!(scratch.semantic_history.cost_overflow_order, [first]);
+    assert_eq!(scratch.card_ext(ext_index), Some(expanded));
+    CombatEngine::end_player_turn(&mut scratch, &content).unwrap();
+    assert!(scratch.semantic_history.cost_overflow_order.is_empty());
+    assert!(scratch.card_ext(ext_index).unwrap().structural_energy_modifiers().is_empty());
+}
+
+#[test]
+fn structural_recovery_and_anger_counters_are_root_local() {
+    use sts2_kernel::commands::{card_pile, creature};
+    use sts2_types::{CardPilePosition, Dec};
+
+    let mut state = build_combat(
+        CharacterId::Ironclad, &[], &[], &[], &[(MonsterId::Nibbit, 40)],
+        RoomType::Monster, "PACK-ACTUAL-COMBAT-EVENTS",
+    );
+    let content = Sts2Content;
+    let player = state.player.creature_handle;
+    let max_hp = state.player.max_hp;
+    creature::set_current_hp(&mut state, &content, player, Dec::from_i32(max_hp - 1)).unwrap();
+    creature::heal(&mut state, &content, player, Dec::TWO).unwrap();
+    creature::heal(&mut state, &content, player, Dec::TWO).unwrap();
+    let rage = card_pile::create_card_in_combat(&mut state, &content, CardId::Anger, 0).unwrap();
+    card_pile::add_sync(&mut state, rage, PileType::Hand, CardPilePosition::Bottom);
+    let target = state.enemy_handles[0];
+    CombatEngine::play_card(&mut state, &content, rage, Some(target), &mut Default::default()).unwrap();
+
+    let mut bytes = Vec::new();
+    pack_state(&state, &mut bytes);
+    let mut scratch = empty_scratch_state(state.static_ctx.clone());
+    unsafe { unpack_state(&bytes, &state.static_ctx, &mut scratch) }.unwrap();
+    assert_eq!(scratch.player.current_hp, max_hp);
+    assert_eq!(scratch.semantic_history.player_recovered_hp, 1);
+    assert_eq!(scratch.semantic_history.anger_copies_generated, 1);
+}
+
+#[test]
+fn monster_log_overflow_remembers_first_promotion_instead_of_enemy_order() {
+    use std::borrow::Cow;
+
+    let mut root = build_combat(
+        CharacterId::Ironclad, &[], &[], &[],
+        &[(MonsterId::FuzzyWurmCrawler, 40), (MonsterId::FuzzyWurmCrawler, 40)],
+        RoomType::Monster, "PACK-MONSTER-LOG-ORDER",
+    );
+    let content = Sts2Content;
+    let first = root.enemy_handles[0];
+    let second = root.enemy_handles[1];
+    for handle in [first, second] {
+        let m = root.creature_mut(handle).unwrap().monster.as_mut().unwrap();
+        m.current_state_id = Cow::Borrowed("INHALE");
+        m.next_move_id = Some(Cow::Borrowed("INHALE"));
+        m.next_move_can_transition_away = true;
+        m.performed_first_move = true;
+        m.state_log_ids = [
+            "FIRST_ACID_GOOP", "INHALE", "ACID_GOOP", "FIRST_ACID_GOOP",
+            "INHALE", "ACID_GOOP", "FIRST_ACID_GOOP", "INHALE",
+        ].into_iter().map(Cow::Borrowed).collect();
+    }
+
+    let mut scratch = empty_scratch_state(root.static_ctx.clone());
+    for order in [[first, second], [second, first]] {
+        let mut branch = root.clone();
+        for handle in order {
+            content.monster_roll_move(&mut branch, handle).unwrap();
+        }
+        let mut bytes = Vec::new();
+        pack_state(&branch, &mut bytes);
+        unsafe { unpack_state(&bytes, &branch.static_ctx, &mut scratch) }.unwrap();
+        for handle in order {
+            assert_eq!(scratch.creature(handle).unwrap().monster.as_ref().unwrap().state_log_ids.len(), 9);
+        }
+        assert_eq!(scratch.semantic_history.monster_log_overflow_order, order);
+    }
+}

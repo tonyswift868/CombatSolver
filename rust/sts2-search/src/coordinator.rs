@@ -1018,6 +1018,11 @@ fn clone_semantic_history_into(src: &SemanticHistory, dst: &mut SemanticHistory)
     dst.prior_player_unblocked_hits = src.prior_player_unblocked_hits;
     dst.prior_player_damaged_turn = src.prior_player_damaged_turn;
     dst.prior_exhaust_count = src.prior_exhaust_count;
+    dst.shuffle_event_count = src.shuffle_event_count;
+    dst.player_recovered_hp = src.player_recovered_hp;
+    dst.anger_copies_generated = src.anger_copies_generated;
+    copy_vec_copy(&src.cost_overflow_order, &mut dst.cost_overflow_order);
+    copy_vec_copy(&src.monster_log_overflow_order, &mut dst.monster_log_overflow_order);
     dst.turn_cache = src.turn_cache;
 }
 
@@ -1243,6 +1248,8 @@ pub(crate) fn clone_battle_state_into(src: &BattleState, dst: &mut BattleState) 
             .zip(src.card_extensions[..ext_keep].iter())
         {
             copy_vec_copy(&se.local_energy_modifiers, &mut de.local_energy_modifiers);
+            copy_vec_copy(&se.unmerged_local_energy_modifiers, &mut de.unmerged_local_energy_modifiers);
+            copy_vec_copy(&se.temporary_star_costs, &mut de.temporary_star_costs);
             if se.enchantment.is_some() || de.enchantment.is_some() {
                 match (&mut de.enchantment, &se.enchantment) {
                     (Some(de_e), Some(se_e)) => {
@@ -9925,6 +9932,36 @@ impl CombatSearchCoordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pooled_clone_replaces_structure_inputs_and_cost_layers() {
+        let root = Arc::new(RootStaticContext::default());
+        let mut source = empty_scratch_state(Arc::clone(&root));
+        let mut destination = empty_scratch_state(root);
+        source.semantic_history.shuffle_event_count = 3;
+        source.semantic_history.player_recovered_hp = 5;
+        source.semantic_history.anger_copies_generated = 2;
+        source.semantic_history.cost_overflow_order = vec![CardHandle(7), CardHandle(3)];
+        source.card_extensions.push(sts2_kernel::CardExtension {
+            unmerged_local_energy_modifiers: vec![sts2_kernel::LocalEnergyModifier {
+                kind: sts2_types::LocalEnergyModifierKind::AddThisTurn,
+                amount: -1,
+                is_reduce_only: false,
+            }],
+            temporary_star_costs: vec![sts2_kernel::TemporaryStarCost::FREE_THIS_TURN],
+            ..Default::default()
+        });
+        destination.card_extensions.push(sts2_kernel::CardExtension::default());
+
+        clone_battle_state_into(&source, &mut destination);
+        assert_eq!(source.semantic_history, destination.semantic_history);
+        assert_eq!(source.card_extensions, destination.card_extensions);
+        source.semantic_history = SemanticHistory::default();
+        source.card_extensions[0] = sts2_kernel::CardExtension::default();
+        clone_battle_state_into(&source, &mut destination);
+        assert_eq!(source.semantic_history, destination.semantic_history);
+        assert_eq!(source.card_extensions, destination.card_extensions);
+    }
 
     #[test]
     fn boss_progress_compares_turn_start_of_the_same_branch() {

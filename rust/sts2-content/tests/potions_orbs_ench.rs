@@ -869,6 +869,7 @@ fn enchantments_and_afflictions_kernel_wired_end_to_end() {
             private_fields: Default::default(),
         }),
         temporary_star_costs: Vec::new(),
+        unmerged_local_energy_modifiers: Vec::new(),
         local_energy_modifiers: Vec::new(),
         private_fields: Default::default(),
     });

@@ -1777,7 +1777,7 @@ fn dispatch_hook_cold(
                                     c.temp_cost_override_this_combat =
                                         sts2_kernel::OptI16::some_clamped(randomized);
                                 }
-                                if let Some(ext) = state.card_ext_mut(*card_h) {
+                                state.edit_card_costs(*card_h, |ext| {
                                     ext.push_local_energy_modifier(
                                         sts2_kernel::LocalEnergyModifier {
                                             kind: sts2_types::LocalEnergyModifierKind::SetThisCombat,
@@ -1785,7 +1785,7 @@ fn dispatch_hook_cold(
                                             is_reduce_only: false,
                                         },
                                     );
-                                }
+                                });
                             }
                         }
                     }
@@ -3098,6 +3098,10 @@ fn dispatch_hook_cold(
                                         m.performed_first_move = prev_perf;
                                         m.state_log_ids.truncate(prev_log_len);
                                         m.transient_move_follow_up_state_id = prev_follow;
+                                    }
+                                    if prev_log_len <= sts2_kernel::state::AUTHOR_INLINE_MONSTER_LOG_SIZE {
+                                        state.semantic_history.monster_log_overflow_order
+                                            .retain(|&handle| handle != creature);
                                     }
                                     next_state
                                 } else {

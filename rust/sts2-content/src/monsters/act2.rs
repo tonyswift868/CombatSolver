@@ -1022,7 +1022,7 @@ pub fn monster_roll_move(
             m_mut.current_state_id = Cow::Borrowed(next_id);
             m_mut.next_move_id = Some(Cow::Borrowed(next_id));
             m_mut.next_move_can_transition_away = can_transition;
-            m_mut.state_log_ids.push(Cow::Borrowed(next_id));
+            state.append_monster_log(creature, Cow::Borrowed(next_id));
         }
     }
     Ok(())

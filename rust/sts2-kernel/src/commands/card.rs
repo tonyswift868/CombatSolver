@@ -374,7 +374,9 @@ pub fn upgrade_unchecked_not_ending(
                         }
                     }
                     if let Some(ext) = state.card_ext_mut(card) {
-                        for m in &mut ext.local_energy_modifiers {
+                        for m in ext.local_energy_modifiers.iter_mut()
+                            .chain(&mut ext.unmerged_local_energy_modifiers)
+                        {
                             if m.kind.is_absolute() && m.amount > nb_i32 {
                                 m.amount = nb_i32;
                             }

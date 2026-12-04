@@ -391,28 +391,28 @@ fn set_to_free_this_turn(state: &mut BattleState, handle: CardHandle) {
             c.temp_cost_override_this_turn_or_until_played = sts2_kernel::OptI16::some(0);
             state.mark_eot_card_cleanup_dirty();
         }
-        if let Some(ext) = state.card_ext_mut(handle) {
+        state.edit_card_costs(handle, |ext| {
             ext.push_local_energy_modifier(LocalEnergyModifier {
                 kind: LocalEnergyModifierKind::SetThisTurnOrUntilPlayed,
                 amount: 0,
                 is_reduce_only: false,
             });
-        }
+        });
     }
-    if let Some(ext) = state.card_ext_mut(handle) {
+    state.edit_card_costs(handle, |ext| {
         ext.temporary_star_costs.push(sts2_kernel::TemporaryStarCost::FREE_THIS_TURN);
-    }
+    });
 }
 
 fn make_free_this_combat(state: &mut BattleState, handle: CardHandle) {
-    if let Some(ext) = state.card_ext_mut(handle) {
+    state.edit_card_costs(handle, |ext| {
         ext.temporary_star_costs.push(sts2_kernel::TemporaryStarCost::FREE_THIS_COMBAT);
         ext.push_local_energy_modifier(LocalEnergyModifier {
             kind: LocalEnergyModifierKind::FreeThisCombat,
             amount: 0,
             is_reduce_only: false,
         });
-    }
+    });
 }
 
 fn generate_existing_card_into_hand(
@@ -1708,13 +1708,13 @@ pub fn potion_on_use(
                         c.temp_cost_override_this_turn_or_until_played =
                             sts2_kernel::OptI16::some_clamped(cost);
                     }
-                    if let Some(ext) = state.card_ext_mut(h) {
+                    state.edit_card_costs(h, |ext| {
                         ext.push_local_energy_modifier(LocalEnergyModifier {
                             kind: LocalEnergyModifierKind::SetThisTurnOrUntilPlayed,
                             amount: cost,
                             is_reduce_only: false,
                         });
-                    }
+                    });
                 }
             }
             Ok(CardPlayOutcome::default())

@@ -401,17 +401,17 @@ fn set_to_free_this_turn(state: &mut BattleState, handle: CardHandle) {
             c.temp_cost_override_this_turn_or_until_played = sts2_kernel::OptI16::some(0);
             state.mark_eot_card_cleanup_dirty();
         }
-        if let Some(ext) = state.card_ext_mut(handle) {
+        state.edit_card_costs(handle, |ext| {
             ext.push_local_energy_modifier(LocalEnergyModifier {
                 kind: LocalEnergyModifierKind::SetThisTurnOrUntilPlayed,
                 amount: 0,
                 is_reduce_only: false,
             });
-        }
+        });
     }
-    if let Some(ext) = state.card_ext_mut(handle) {
+    state.edit_card_costs(handle, |ext| {
         ext.temporary_star_costs.push(sts2_kernel::TemporaryStarCost::FREE_THIS_TURN);
-    }
+    });
 }
 
 fn add_local_energy_modifier(
@@ -423,13 +423,13 @@ fn add_local_energy_modifier(
     if amount == 0 {
         return;
     }
-    if let Some(ext) = state.card_ext_mut(handle) {
+    state.edit_card_costs(handle, |ext| {
         ext.push_local_energy_modifier(LocalEnergyModifier {
             kind,
             amount,
             is_reduce_only: false,
         });
-    }
+    });
 }
 
 fn card_generation_pool(state: &BattleState) -> SmallVec<[CardId; 128]> {
@@ -601,6 +601,8 @@ pub fn on_play(
                 CardPilePosition::Bottom,
                 true,
             )?;
+            state.semantic_history.anger_copies_generated += u32::from(state.card(clone_h)
+                .is_some_and(|card| card.pile != PileType::None));
             hooks::after_card_generated(state, content, clone_h, Some(owner))?;
             hooks::after_card_generated_for_combat(state, content, clone_h, Some(owner))?;
             Ok(CardPlayOutcome::default())
