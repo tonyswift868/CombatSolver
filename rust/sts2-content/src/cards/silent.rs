@@ -216,34 +216,6 @@ fn add_local_energy_modifier(
     }
 }
 
-fn set_to_free_this_turn(
-    state: &mut BattleState,
-    content: &dyn ContentDispatcher,
-    handle: CardHandle,
-) -> Result<(), KernelError> {
-    let Some(card) = state.card(handle) else {
-        return Ok(());
-    };
-    let meta = content.card_meta(card.id)?;
-    if !meta.flags.contains(CardStaticFlags::IS_X_ENERGY_COST) {
-        if let Some(c) = state.card_mut(handle) {
-            c.temp_cost_override_this_turn_or_until_played = sts2_kernel::OptI16::some(0);
-            state.mark_eot_card_cleanup_dirty();
-        }
-        if let Some(ext) = state.card_ext_mut(handle) {
-            ext.push_local_energy_modifier(LocalEnergyModifier {
-                kind: LocalEnergyModifierKind::SetThisTurnOrUntilPlayed,
-                amount: 0,
-                is_reduce_only: false,
-            });
-        }
-    }
-    if let Some(ext) = state.card_ext_mut(handle) {
-        ext.temporary_star_costs.push(sts2_kernel::TemporaryStarCost::FREE_THIS_TURN);
-    }
-    Ok(())
-}
-
 fn apply_nightmare_to_selected(
     content: &dyn ContentDispatcher,
     state: &mut BattleState,
@@ -422,7 +394,19 @@ pub fn on_play(
         CardId::BulletTime => {
             let hand: SmallVec<[CardHandle; 16]> = SmallVec::from_slice(&state.player.hand);
             for h in hand {
-                set_to_free_this_turn(state, content, h)?;
+                let Some(card) = state.card_mut(h) else { continue };
+                if card.temp_flags.contains(CardTempFlags::COSTS_X_ENERGY) {
+                    continue;
+                }
+                card.temp_cost_override_this_turn_or_until_played = sts2_kernel::OptI16::some(0);
+                if let Some(ext) = state.card_ext_mut(h) {
+                    ext.push_local_energy_modifier(LocalEnergyModifier {
+                        kind: LocalEnergyModifierKind::SetThisTurnOrUntilPlayed,
+                        amount: 0,
+                        is_reduce_only: false,
+                    });
+                    ext.temporary_star_costs.push(sts2_kernel::TemporaryStarCost::FREE_THIS_TURN);
+                }
             }
             power::apply(state, content, PowerId::NoDrawPower, owner, Dec::ONE, Some(owner), src)?;
             Ok(CardPlayOutcome::default())

@@ -1193,6 +1193,15 @@ const _: () = {
 };
 
 impl CardInst {
+    #[inline]
+    pub fn show_off_deck_version(&self) -> Option<CardHandle> {
+        if self.id == CardId::ShowOff {
+            self.deck_card_handle.get()
+        } else {
+            None
+        }
+    }
+
     #[inline(always)]
     pub const fn clean_rare_bits(&self) -> u16 {
         self.keywords_added_from_outside.bits()
@@ -1239,6 +1248,8 @@ pub const ROOT_CARD_FAST_HASH_SLOW: u64 = 1u64 << 14;
 #[inline(always)]
 pub fn compute_card_fast_hash_word(card: &CardInst) -> u64 {
     if card.ext_index.is_none()
+        && card.show_off_deck_version().is_none()
+        && card.canonical_base_energy_cost == card.base_energy_cost
         && card.affliction.is_none()
         && card.transform_into_after_play.is_none()
         && card.is_rare_clean()

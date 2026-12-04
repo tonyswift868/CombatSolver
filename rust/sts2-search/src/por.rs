@@ -1,10 +1,11 @@
 use crate::eval::RootEvalBaseline;
-use crate::hash::hash_u64_slice;
+use crate::hash::StateHash;
+use crate::packer::hash_single_card_key;
 use smallvec::SmallVec;
 use sts2_kernel::continuation::ChoiceRequest;
 use sts2_kernel::hooks::collect_combat_hook_listeners;
 use sts2_kernel::ordering::{resolve_energy_cost, resolve_star_cost};
-use sts2_kernel::state::{BattleState, CardHandle, CreatureHandle, FieldValue};
+use sts2_kernel::state::{BattleState, CardHandle, CreatureHandle};
 use sts2_kernel::ContentDispatcher;
 use sts2_types::{
     CardId, CardKeywords, CardRarity, CardStaticFlags, CardTags, CardType, HookMask, HookSlot,
@@ -187,36 +188,11 @@ pub fn por_should_skip(
     }
 }
 
-#[inline]
-fn hash_field_value(fv: &FieldValue) -> u64 {
-    match fv {
-        FieldValue::Int(x) => (*x as u64) ^ 0x11,
-        FieldValue::Decimal(d) => {
-            let b = d.as_decimal().serialize();
-            hash_u64_slice(&[
-                u64::from_le_bytes(b[0..8].try_into().unwrap()),
-                u64::from_le_bytes(b[8..16].try_into().unwrap()),
-            ])
-        }
-        FieldValue::Bool(b) => u64::from(*b) ^ 0x22,
-        FieldValue::String(s) => xxhash_rust::xxh64::xxh64(s.as_bytes(), 0x33),
-        FieldValue::NullableInt(o) => o.map_or(0x44, |x| (x as u64) ^ 0x45),
-        FieldValue::CardHandle(h) => (*h as u64) ^ 0x55,
-        FieldValue::CreatureHandle(h) => (*h as u64) ^ 0x66,
-        _ => 0x77,
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
 pub struct HandCardEquivKey {
-    pub card_id: CardId,
-    pub upgrade_level: i32,
-    pub energy_cost: i32,
-    pub star_cost: i32,
-    pub keywords_bits: u16,
-    pub temp_flags_bits: u16,
-    pub affliction_bits: u64,
-    pub ext_hash: u64,
+    energy_cost: i32,
+    star_cost: i32,
+    card: StateHash,
 }
 
 pub fn card_equiv_key_with_costs(
@@ -225,48 +201,7 @@ pub fn card_equiv_key_with_costs(
     energy_cost: i32,
     star_cost: i32,
 ) -> HandCardEquivKey {
-    let Some(card) = state.card(handle).copied() else {
-        return HandCardEquivKey {
-            card_id: CardId::StrikeIronclad,
-            upgrade_level: -1,
-            energy_cost: -1,
-            star_cost: -1,
-            keywords_bits: 0,
-            temp_flags_bits: 0,
-            affliction_bits: 0,
-            ext_hash: 0,
-        };
-    };
-    let affliction_bits = card
-        .affliction
-        .map_or(0, |a| ((a.id as u64) << 32) | (a.amount as u64 & 0xffff_ffff));
-    let ext_hash = if let Some(ext) = state.card_ext(card.ext_index) {
-        let mut words: SmallVec<[u64; 8]> = SmallVec::new();
-        for m in &ext.local_energy_modifiers {
-            words.push(((m.kind as u64) << 33) | ((m.amount as u64) << 1) | u64::from(m.is_reduce_only));
-        }
-        if let Some(e) = &ext.enchantment {
-            words.push(((e.id as u64) << 34) | ((e.status as u64) << 32) | (e.amount as u64 & 0xffff_ffff));
-        }
-        for (k, v) in &ext.private_fields {
-            words.push(xxhash_rust::xxh64::xxh64(k.as_bytes(), 0x99));
-            words.push(hash_field_value(v));
-        }
-        hash_u64_slice(&words)
-    } else {
-        0
-    };
-
-    HandCardEquivKey {
-        card_id: card.id,
-        upgrade_level: card.upgrade_level,
-        energy_cost,
-        star_cost,
-        keywords_bits: card.effective_keywords_base().bits(),
-        temp_flags_bits: card.temp_flags.bits(),
-        affliction_bits,
-        ext_hash,
-    }
+    HandCardEquivKey { energy_cost, star_cost, card: hash_single_card_key(state, handle) }
 }
 
 pub fn card_equiv_key(
@@ -275,16 +210,7 @@ pub fn card_equiv_key(
     handle: CardHandle,
 ) -> HandCardEquivKey {
     let Some(card) = state.card(handle).copied() else {
-        return HandCardEquivKey {
-            card_id: CardId::StrikeIronclad,
-            upgrade_level: -1,
-            energy_cost: -1,
-            star_cost: -1,
-            keywords_bits: 0,
-            temp_flags_bits: 0,
-            affliction_bits: 0,
-            ext_hash: 0,
-        };
+        return card_equiv_key_with_costs(state, handle, -1, -1);
     };
     let energy_cost = resolve_energy_cost(state, content, handle).unwrap_or(card.base_energy_cost as i32);
     let star_cost = resolve_star_cost(state, content, handle).unwrap_or(0);

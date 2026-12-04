@@ -20,7 +20,7 @@ use sts2_types::{
     PowerStaticFlags, PowerType, RunRngType, TargetType, ValueProp, card_partition,
 };
 
-const STEP_DISCOVERY_SELECT: u8 = 1;
+const STEP_GENERATED_CARD_SELECT: u8 = 1;
 const STEP_SPLASH_SELECT: u8 = 2;
 const STEP_DUAL_WIELD_SELECT: u8 = 3;
 const STEP_PURITY_SELECT: u8 = 4;
@@ -617,35 +617,6 @@ pub fn on_play(
     let _ = card_meta(card.id)?;
 
     match card.id {
-        CardId::Abundance => {
-            let pool = card_factory::character_combat_pool(state);
-            let chosen_ids = card_factory::get_distinct_for_combat_filtered(
-                state,
-                &pool,
-                3,
-                RunRngType::CombatCardGeneration,
-                |cid| generated_card_meta(cid).card_type == CardType::Power,
-            );
-            let mut gen_handles = Vec::with_capacity(chosen_ids.len());
-            for (idx, cid) in chosen_ids.into_iter().enumerate() {
-                let h = card_pile::create_card_in_combat(state, content, cid, 1)?;
-                gen_handles.push(h.0 as i32);
-                if idx == 0 {
-                    set_to_free_this_turn(state, h);
-                    generate_existing_card_into_hand(content, state, h)?;
-                } else if let Some(c) = state.card_mut(h) {
-                    c.removed_from_state = true;
-                    state.invalidate_hook_cache();
-                }
-            }
-            if let Some(ext) = state.card_ext_mut(ctx.card) {
-                ext.private_fields.insert(
-                    Cow::Borrowed("Abundance._generatedCandidates"),
-                    FieldValue::CardHandleArray(gen_handles),
-                );
-            }
-            Ok(CardPlayOutcome::default())
-        }
         CardId::Alchemize => {
             if let Some(pid) = roll_alchemize_potion(state) {
                 if sts2_kernel::commands::potion::try_to_procure(state, content, pid)? {
@@ -937,27 +908,29 @@ pub fn on_play(
                 .execute(state, content)?;
             Ok(CardPlayOutcome::default())
         }
-        CardId::Discovery => {
+        CardId::Abundance | CardId::Discovery => {
+            let abundance = card.id == CardId::Abundance;
             let pool = card_factory::character_combat_pool(state);
-            let chosen_ids = card_factory::get_distinct_for_combat(
+            let chosen_ids = card_factory::get_distinct_for_combat_filtered(
                 state,
                 &pool,
                 3,
                 RunRngType::CombatCardGeneration,
+                |id| !abundance || generated_card_meta(id).card_type == CardType::Power,
             );
             let cands: SmallVec<[CardHandle; 16]> = chosen_ids
                 .into_iter()
-                .map(|cid| create_offer_card_instance(state, cid, 0, CardTempFlags::DISCOVERY_OFFER))
+                .map(|cid| create_offer_card_instance(state, cid, i32::from(abundance), CardTempFlags::DISCOVERY_OFFER))
                 .collect();
             match card_select::select_cards(
                 state,
                 &cands,
-                0,
+                usize::from(abundance),
                 1,
                 ChoiceTiming::Action,
-                "CARD.DISCOVERY",
+                card.id.model_id_str(),
                 PileType::None,
-                true,
+                !abundance,
                 choice_queue,
             )? {
                 SelectResult::Selected(sel) => {
@@ -965,7 +938,7 @@ pub fn on_play(
                     Ok(CardPlayOutcome::default())
                 }
                 SelectResult::NeedsChoice(req) => {
-                    Ok(CardPlayOutcome::with_choice(req, STEP_DISCOVERY_SELECT))
+                    Ok(CardPlayOutcome::with_choice(req, STEP_GENERATED_CARD_SELECT))
                 }
             }
         }
@@ -2928,7 +2901,7 @@ pub fn on_play_resume(
         .ok_or_else(|| KernelError::InvalidState("missing card".to_owned()))?;
     let upg = card.upgrade_level > 0;
     match (card.id, resume_step) {
-        (CardId::Discovery, STEP_DISCOVERY_SELECT) => {
+        (CardId::Abundance | CardId::Discovery, STEP_GENERATED_CARD_SELECT) => {
             let cands = collect_marked_offer_cards(state, CardTempFlags::DISCOVERY_OFFER);
             finish_offer_choice(content, state, &cands, selected, CardTempFlags::DISCOVERY_OFFER)?;
             Ok(CardPlayOutcome::default())

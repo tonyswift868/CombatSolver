@@ -8,14 +8,14 @@ use sts2_kernel::continuation::{
     DrawStage, PendingContinuation,
 };
 use sts2_kernel::state::{
-    intern_str, sym_str, AfflictionInst, ArrowSlotInst, BattleState, CardExtension,
+    compute_card_fast_hash_word, intern_str, sym_str, AfflictionInst, ArrowSlotInst, BattleState, CardExtension,
     CardHandle, CardInst, CardTempFlags, CreatureHandle, CreatureInst, DamageHistoryEntry,
     DeckDirtyFlag, EnchantmentInst, FieldMap, FieldValue, GrowthCounters, InlineI32Vec4,
     InlineOptI32Vec4, LocalEnergyModifier, MonsterInst, OptCardHandle, OptI16, OrbInst,
     PlayerCounters, PlayerInst, PowerExtension, PowerInst, RelicDirtyMask, RelicInst,
     RootStaticContext, SemanticHistory, TurnKey, HOOK_DIRTY_ALL, HOOK_DIRTY_DECK,
     HOOK_DIRTY_DISCARD, HOOK_DIRTY_DRAW, HOOK_DIRTY_EXHAUST, HOOK_DIRTY_HAND, HOOK_DIRTY_ORBS,
-    HOOK_DIRTY_PLAY, HOOK_DIRTY_POTIONS, HOOK_DIRTY_RELICS, HOOK_DIRTY_STATIC, SYM_FALLBACK_ID,
+    HOOK_DIRTY_PLAY, HOOK_DIRTY_POTIONS, HOOK_DIRTY_RELICS, HOOK_DIRTY_STATIC, ROOT_CARD_FAST_HASH_SLOW, SYM_FALLBACK_ID,
 };
 use sts2_kernel::KernelError;
 use sts2_types::{
@@ -5614,67 +5614,133 @@ pub fn empty_scratch_state(static_ctx: Arc<RootStaticContext>) -> BattleState {
     }
 }
 
-#[inline]
-fn write_canonical_card(w: &mut ByteWriter<'_>, state: &BattleState, h: CardHandle) {
-    let Some(card) = state.card(h) else {
-        w.u8(0);
+const MISSING_CARD_KEY: u64 = 1 << 15;
+
+trait CardKeyWriter {
+    fn common(&mut self, word: u64);
+    fn header(&mut self, tag: u64, cost_and_upgrade: u64);
+    fn word(&mut self, word: u64);
+    fn fields(&mut self, fields: &FieldMap);
+}
+
+impl CardKeyWriter for ByteWriter<'_> {
+    fn common(&mut self, word: u64) {
+        self.u64(word);
+    }
+
+    fn header(&mut self, tag: u64, cost_and_upgrade: u64) {
+        self.u64(tag);
+        self.u64(cost_and_upgrade);
+    }
+
+    fn word(&mut self, word: u64) {
+        self.u64(word);
+    }
+
+    fn fields(&mut self, fields: &FieldMap) {
+        self.field_map(fields);
+    }
+}
+
+/// Writes the same card state for hand equivalence and both exact-key encodings.
+/// The cached common word is an encoding of the fields of cards without rare state.
+fn write_card_key(writer: &mut impl CardKeyWriter, state: &BattleState, card: &CardInst, common: u64) {
+    if common & ROOT_CARD_FAST_HASH_SLOW == 0 {
+        writer.common(common);
         return;
-    };
-    let ext_opt = state.card_ext(card.ext_index).filter(|ext| !ext.is_empty());
-    let opt_mask = (u16::from(card.temp_cost_override_this_turn.is_some()) << 1)
-        | (u16::from(card.temp_cost_override_this_turn_or_until_played.is_some()) << 2)
-        | (u16::from(card.temp_cost_override_this_combat.is_some()) << 3)
+    }
+
+    let ext = state.card_ext(card.ext_index).filter(|ext| !ext.is_empty());
+    let show_off_deck = card.show_off_deck_version();
+    let canonical_energy_differs = card.canonical_base_energy_cost != card.base_energy_cost;
+    let turn_cost = card.temp_cost_override_this_turn.get();
+    let next_play_cost = card.temp_cost_override_this_turn_or_until_played.get();
+    let combat_cost = card.temp_cost_override_this_combat.get();
+    let keywords_added = card.keywords_added_from_outside.bits();
+    let keywords_removed = card.keywords_removed_from_outside.bits();
+    let temp_flags = card.temp_flags.bits();
+    let rare_mask = u16::from(show_off_deck.is_some())
+        | (u16::from(turn_cost.is_some()) << 1)
+        | (u16::from(next_play_cost.is_some()) << 2)
+        | (u16::from(combat_cost.is_some()) << 3)
         | (u16::from(card.affliction.is_some()) << 4)
         | (u16::from(card.transform_into_after_play.is_some()) << 5)
-        | (u16::from(ext_opt.is_some()) << 6)
-        | (u16::from(card.upgrade_level != 0) << 7)
-        | (u16::from(card.captured_energy_x_value != 0) << 8)
-        | (u16::from(card.base_replay_count != 0) << 9)
-        | (u16::from(card.keywords_added_from_outside.bits() != 0) << 10)
-        | (u16::from(card.keywords_removed_from_outside.bits() != 0) << 11)
-        | (u16::from(card.temp_flags.bits() != 0) << 12);
+        | (u16::from(ext.is_some()) << 6)
+        | (u16::from(card.captured_energy_x_value != 0) << 7)
+        | (u16::from(card.base_replay_count != 0) << 8)
+        | (u16::from(keywords_added != 0) << 9)
+        | (u16::from(keywords_removed != 0) << 10)
+        | (u16::from(temp_flags != 0) << 11)
+        | (u16::from(canonical_energy_differs) << 12);
+    if rare_mask == 0 {
+        let clean = CardInst { ext_index: None, ..*card };
+        let word = compute_card_fast_hash_word(&clean);
+        if word & ROOT_CARD_FAST_HASH_SLOW == 0 {
+            writer.common(word);
+            return;
+        }
+    }
 
-    w.u8(1);
-    w.u16(card.id as u16);
-    w.i32(card.base_energy_cost as i32);
-    w.u16(card.local_keywords.bits());
-    w.u16(opt_mask);
+    let tag = ROOT_CARD_FAST_HASH_SLOW
+        | (card.id as u64)
+        | ((card.local_keywords.bits() as u64) << 16)
+        | ((rare_mask as u64) << 32);
+    let cost_and_upgrade =
+        (card.base_energy_cost as i32 as u32 as u64) | ((card.upgrade_level as u32 as u64) << 32);
+    writer.header(tag, cost_and_upgrade);
 
-    if (opt_mask & (1 << 7)) != 0 { w.i32(card.upgrade_level); }
-    if (opt_mask & (1 << 8)) != 0 { w.i32(card.captured_energy_x_value as i32); }
-    if (opt_mask & (1 << 9)) != 0 { w.i32(card.base_replay_count as i32); }
-    if (opt_mask & (1 << 10)) != 0 { w.u16(card.keywords_added_from_outside.bits()); }
-    if (opt_mask & (1 << 11)) != 0 { w.u16(card.keywords_removed_from_outside.bits()); }
-    if (opt_mask & (1 << 12)) != 0 { w.u16(card.temp_flags.bits()); }
-    if let Some(v) = card.temp_cost_override_this_turn.get() { w.i32(v); }
-    if let Some(v) = card.temp_cost_override_this_turn_or_until_played.get() { w.i32(v); }
-    if let Some(v) = card.temp_cost_override_this_combat.get() { w.i32(v); }
+    if card.captured_energy_x_value != 0 {
+        writer.word(card.captured_energy_x_value as i32 as u32 as u64);
+    }
+    if card.base_replay_count != 0 {
+        writer.word(card.base_replay_count as i32 as u32 as u64);
+    }
+    if keywords_added | keywords_removed | temp_flags != 0 {
+        writer.word((keywords_added as u64) | ((keywords_removed as u64) << 16) | ((temp_flags as u64) << 32));
+    }
+    for cost in [turn_cost, next_play_cost, combat_cost].into_iter().flatten() {
+        writer.word(cost as u32 as u64);
+    }
+    if canonical_energy_differs {
+        writer.word(card.canonical_base_energy_cost as i32 as u32 as u64);
+    }
     if let Some(a) = card.affliction {
-        w.u16(a.id as u16);
-        w.i32(a.amount);
+        writer.word(((a.id as u64) << 32) | (a.amount as u32 as u64));
     }
-    if let Some(cid) = card.transform_into_after_play {
-        w.u16(cid as u16);
+    if let Some(id) = card.transform_into_after_play {
+        writer.word(id as u64);
     }
-    if let Some(ext) = ext_opt {
-        write_temporary_star_costs(w, &ext.temporary_star_costs);
-        w.var_u32(ext.local_energy_modifiers.len() as u32);
+    if let Some(deck) = show_off_deck {
+        let increased_aim = state.card(deck)
+            .and_then(|original| state.card_ext(original.ext_index))
+            .and_then(|e| match e.private_fields.get("ShowOff._increasedAim") {
+                Some(FieldValue::Int(value)) => Some(*value),
+                _ => None,
+            })
+            .unwrap_or(0);
+        writer.word(increased_aim as u32 as u64);
+    }
+    if let Some(ext) = ext {
+        writer.word(ext.temporary_star_costs.len() as u64);
+        for layer in &ext.temporary_star_costs {
+            writer.word((layer.cost as u32 as u64)
+                | (u64::from(layer.clears_when_turn_ends) << 32)
+                | (u64::from(layer.clears_when_card_is_played) << 33));
+        }
+        writer.word(ext.local_energy_modifiers.len() as u64);
         for m in &ext.local_energy_modifiers {
-            w.u8(m.kind as u8);
-            w.i32(m.amount);
-            w.bool(m.is_reduce_only);
+            writer.word(((m.kind as u64) << 40)
+                | (u64::from(m.is_reduce_only) << 32)
+                | (m.amount as u32 as u64));
         }
-        match &ext.enchantment {
-            Some(e) => {
-                w.u8(1);
-                w.u16(e.id as u16);
-                w.i32(e.amount);
-                w.u8(e.status as u8);
-                w.field_map(&e.private_fields);
-            }
-            None => w.u8(0),
+        if let Some(e) = &ext.enchantment {
+            writer.word(1 | ((e.id as u64) << 8) | ((e.status as u64) << 24)
+                | ((e.amount as u32 as u64) << 32));
+            writer.fields(&e.private_fields);
+        } else {
+            writer.word(0);
         }
-        w.field_map(&ext.private_fields);
+        writer.fields(&ext.private_fields);
     }
 }
 
@@ -5827,7 +5893,11 @@ pub fn pack_canonical_key(state: &BattleState, out: &mut Vec<u8>) {
     for pile in [&p.hand[..], &p.draw[..], &p.discard[..], &p.exhaust[..], &p.play[..]] {
         w.var_u32(pile.len() as u32);
         for &h in pile {
-            write_canonical_card(&mut w, state, h);
+            if let Some(card) = state.card(h) {
+                write_card_key(&mut w, state, card, compute_card_fast_hash_word(card));
+            } else {
+                w.u64(MISSING_CARD_KEY);
+            }
         }
     }
 
@@ -6083,243 +6153,71 @@ fn flush_pending_fast_cards(
     *pending_len = 0;
 }
 
-#[inline(never)]
-fn hash_canonical_card_slow(
-    h: &mut WordHasher128,
-    card_extensions: &[CardExtension],
-    card: &CardInst,
-    pending_buf: &mut [u64; 4],
-    pending_len: &mut usize,
-) {
-    if card.is_rare_clean() && card.transform_into_after_play.is_none() {
-        if card.ext_index.is_none() {
-            if let Some(a) = card.affliction {
-                flush_pending_fast_cards(h, pending_buf, pending_len);
-                let slow_tag = (1u64 << 14)
-                    | (card.id as u64)
-                    | ((card.local_keywords.bits() as u64) << 16)
-                    | ((1u64 << 4) << 32);
-                let cost_upg_word = (card.base_energy_cost as u32 as u64)
-                    | ((card.upgrade_level as u32 as u64) << 32);
-                h.mix_u64x2(slow_tag, cost_upg_word);
-                h.mix_u64(((a.id as u64) << 32) | (a.amount as u32 as u64));
-                return;
-            }
-        } else if card.affliction.is_none() {
-            if let Some(ei) = card.ext_index {
-                if let Some(ext) = card_extensions.get(ei as usize).filter(|ext| !ext.is_empty()) {
-                    flush_pending_fast_cards(h, pending_buf, pending_len);
-                    let slow_tag = (1u64 << 14)
-                        | (card.id as u64)
-                        | ((card.local_keywords.bits() as u64) << 16)
-                        | ((1u64 << 6) << 32);
-                    let cost_upg_word = (card.base_energy_cost as u32 as u64)
-                        | ((card.upgrade_level as u32 as u64) << 32);
-                    h.mix_u64x2(slow_tag, cost_upg_word);
-                    hash_card_extension(h, ext);
-                    return;
-                }
-            }
+struct CardKeyHasher<'a> {
+    hash: &'a mut WordHasher128,
+    pending: &'a mut [u64; 4],
+    pending_len: &'a mut usize,
+}
+
+impl CardKeyWriter for CardKeyHasher<'_> {
+    #[inline(always)]
+    fn common(&mut self, word: u64) {
+        self.pending[*self.pending_len] = word;
+        *self.pending_len += 1;
+        if *self.pending_len == 4 {
+            flush_pending_fast_cards(self.hash, self.pending, self.pending_len);
         }
     }
-    if card.ext_index.is_none()
-        && card.affliction.is_none()
-        && card.transform_into_after_play.is_none()
-    {
-        let common_other = card.keywords_added_from_outside.bits()
-            | card.keywords_removed_from_outside.bits()
-            | (card.captured_energy_x_value as u16)
-            | (card.base_replay_count as u16)
-            | card.temp_cost_override_this_combat.raw();
-        if common_other == 0 {
-            let tf = card.temp_flags.bits();
-            let c_turn = card.temp_cost_override_this_turn.get();
-            let c_played = card.temp_cost_override_this_turn_or_until_played.get();
-            let rare_mask = (u64::from(c_turn.is_some()) << 1)
-                | (u64::from(c_played.is_some()) << 2)
-                | (u64::from(tf != 0) << 11);
-            if rare_mask != 0 {
-                flush_pending_fast_cards(h, pending_buf, pending_len);
-                let slow_tag = (1u64 << 14)
-                    | (card.id as u64)
-                    | ((card.local_keywords.bits() as u64) << 16)
-                    | (rare_mask << 32);
-                let cost_upg_word = (card.base_energy_cost as u32 as u64)
-                    | ((card.upgrade_level as u32 as u64) << 32);
-                h.mix_u64x2(slow_tag, cost_upg_word);
-                if tf != 0 {
-                    h.mix_u64((tf as u64) << 32);
-                }
-                if let Some(v) = c_turn {
-                    h.mix_i32(v);
-                }
-                if let Some(v) = c_played {
-                    h.mix_i32(v);
-                }
-                return;
-            }
-        }
-    }
-    let ext = card.ext_index
-        .and_then(|i| card_extensions.get(i as usize))
-        .filter(|ext| !ext.is_empty());
-    let rare_mask = (u16::from(card.temp_cost_override_this_turn.is_some()) << 1)
-        | (u16::from(card.temp_cost_override_this_turn_or_until_played.is_some()) << 2)
-        | (u16::from(card.temp_cost_override_this_combat.is_some()) << 3)
-        | (u16::from(card.affliction.is_some()) << 4)
-        | (u16::from(card.transform_into_after_play.is_some()) << 5)
-        | (u16::from(ext.is_some()) << 6)
-        | (u16::from(card.captured_energy_x_value != 0) << 7)
-        | (u16::from(card.base_replay_count != 0) << 8)
-        | (u16::from(card.keywords_added_from_outside.bits() != 0) << 9)
-        | (u16::from(card.keywords_removed_from_outside.bits() != 0) << 10)
-        | (u16::from(card.temp_flags.bits() != 0) << 11);
 
-    if rare_mask == 0
-        && (-32768..=32767).contains(&card.base_energy_cost)
-        && (-32768..=32767).contains(&card.upgrade_level)
-    {
-        debug_assert!((card.id as usize) < 1024);
-        let packed = (card.id as u64)
-            | ((card.local_keywords.bits() as u64) << 16)
-            | (((card.base_energy_cost as i16 as u16) as u64) << 32)
-            | (((card.upgrade_level as i16 as u16) as u64) << 48);
-        pending_buf[*pending_len] = packed;
-        *pending_len += 1;
-        if *pending_len == 4 {
-            h.mix_u64x4(
-                pending_buf[0],
-                pending_buf[1],
-                pending_buf[2],
-                pending_buf[3],
-            );
-            *pending_len = 0;
-        }
-        return;
+    fn header(&mut self, tag: u64, cost_and_upgrade: u64) {
+        flush_pending_fast_cards(self.hash, self.pending, self.pending_len);
+        self.hash.mix_u64x2(tag, cost_and_upgrade);
     }
 
-    flush_pending_fast_cards(h, pending_buf, pending_len);
-    let slow_tag = (1u64 << 14)
-        | (card.id as u64)
-        | ((card.local_keywords.bits() as u64) << 16)
-        | ((rare_mask as u64) << 32);
-    let cost_upg_word = (card.base_energy_cost as u32 as u64) | ((card.upgrade_level as u32 as u64) << 32);
-    h.mix_u64x2(slow_tag, cost_upg_word);
+    fn word(&mut self, word: u64) {
+        self.hash.mix_u64(word);
+    }
 
-    if (rare_mask & (1 << 7)) != 0 {
-        h.mix_i32(card.captured_energy_x_value as i32);
-    }
-    if (rare_mask & (1 << 8)) != 0 {
-        h.mix_i32(card.base_replay_count as i32);
-    }
-    if (rare_mask & ((1 << 9) | (1 << 10) | (1 << 11))) != 0 {
-        let kw_word = (card.keywords_added_from_outside.bits() as u64)
-            | ((card.keywords_removed_from_outside.bits() as u64) << 16)
-            | ((card.temp_flags.bits() as u64) << 32);
-        h.mix_u64(kw_word);
-    }
-    if let Some(v) = card.temp_cost_override_this_turn.get() {
-        h.mix_i32(v);
-    }
-    if let Some(v) = card.temp_cost_override_this_turn_or_until_played.get() {
-        h.mix_i32(v);
-    }
-    if let Some(v) = card.temp_cost_override_this_combat.get() {
-        h.mix_i32(v);
-    }
-    if let Some(a) = card.affliction {
-        h.mix_u64(((a.id as u64) << 32) | (a.amount as u32 as u64));
-    }
-    if let Some(cid) = card.transform_into_after_play {
-        h.mix_u32(cid as u32);
-    }
-    if let Some(ext) = ext {
-        hash_card_extension(h, ext);
+    fn fields(&mut self, fields: &FieldMap) {
+        hash_field_map(self.hash, fields);
     }
 }
 
-fn hash_card_extension(h: &mut WordHasher128, ext: &CardExtension) {
-    h.mix_u32(ext.temporary_star_costs.len() as u32);
-    for layer in &ext.temporary_star_costs {
-        h.mix_u64(
-            (layer.cost as u32 as u64)
-                | (u64::from(layer.clears_when_turn_ends) << 32)
-                | (u64::from(layer.clears_when_card_is_played) << 33),
-        );
+pub(crate) fn hash_single_card_key(state: &BattleState, handle: CardHandle) -> crate::hash::StateHash {
+    let Some(card) = state.card(handle) else {
+        return crate::hash::StateHash(MISSING_CARD_KEY as u128);
+    };
+    let common = compute_card_fast_hash_word(card);
+    if common & ROOT_CARD_FAST_HASH_SLOW == 0 {
+        return crate::hash::StateHash(common as u128);
     }
-    h.mix_u32(ext.local_energy_modifiers.len() as u32);
-    for m in &ext.local_energy_modifiers {
-        h.mix_u64(
-            ((m.kind as u64) << 40)
-                | ((u64::from(m.is_reduce_only)) << 32)
-                | (m.amount as u32 as u64),
-        );
+    let mut hash = WordHasher128::new();
+    let mut pending = [0; 4];
+    let mut pending_len = 0;
+    write_card_key(&mut CardKeyHasher { hash: &mut hash, pending: &mut pending, pending_len: &mut pending_len },
+        state, card, common);
+    if pending_len == 1 {
+        // An already-expired extension is equivalent to a card with no extension.
+        crate::hash::StateHash(pending[0] as u128)
+    } else {
+        hash.finish()
     }
-    match &ext.enchantment {
-        Some(e) => {
-            h.mix_u64(
-                1 | ((e.id as u64) << 8)
-                    | ((e.status as u64) << 24)
-                    | ((e.amount as u32 as u64) << 32),
-            );
-            hash_field_map(h, &e.private_fields);
-        }
-        None => h.mix_u64(0),
-    }
-    hash_field_map(h, &ext.private_fields);
-}
-
-#[cold]
-#[inline(never)]
-fn find_card_hash_cold(cards: &[CardInst], ch: CardHandle) -> Option<&CardInst> {
-    cards.iter().find(|c| c.handle == ch)
 }
 
 #[inline(always)]
 fn hash_canonical_card(
     h: &mut WordHasher128,
-    cards: &[CardInst],
-    card_extensions: &[CardExtension],
+    state: &BattleState,
     ch: CardHandle,
     pending_buf: &mut [u64; 4],
     pending_len: &mut usize,
 ) {
-    let idx = ch.0.wrapping_sub(1) as usize;
-    let card = if idx < cards.len() && cards[idx].handle == ch {
-        &cards[idx]
-    } else if let Some(c) = find_card_hash_cold(cards, ch) {
-        c
+    if let Some(card) = state.card(ch) {
+        push_fast_hash_word_or_slow(h, state, card, compute_card_fast_hash_word(card), pending_buf, pending_len);
     } else {
         flush_pending_fast_cards(h, pending_buf, pending_len);
-        h.mix_u64(1u64 << 15);
-        return;
-    };
-    if card.ext_index.is_none()
-        && card.affliction.is_none()
-        && card.transform_into_after_play.is_none()
-        && card.is_rare_clean()
-        && ((card.upgrade_level.wrapping_add(32768) as u32) & !0xFFFFu32) == 0
-    {
-        debug_assert!((card.id as usize) < 1024);
-        let packed = (card.id as u64)
-            | ((card.local_keywords.bits() as u64) << 16)
-            | (((card.base_energy_cost as u16) as u64) << 32)
-            | (((card.upgrade_level as i16 as u16) as u64) << 48);
-        pending_buf[*pending_len] = packed;
-        *pending_len += 1;
-        if *pending_len == 4 {
-            h.mix_u64x4(
-                pending_buf[0],
-                pending_buf[1],
-                pending_buf[2],
-                pending_buf[3],
-            );
-            *pending_len = 0;
-        }
-        return;
+        h.mix_u64(MISSING_CARD_KEY);
     }
-
-    hash_canonical_card_slow(h, card_extensions, card, pending_buf, pending_len);
 }
 
 #[inline(always)]
@@ -6430,26 +6328,17 @@ fn resolve_fast_hash_at(
 #[inline(always)]
 fn push_fast_hash_word_or_slow(
     h: &mut WordHasher128,
-    card_extensions: &[CardExtension],
+    state: &BattleState,
     card: &CardInst,
     w: u64,
     pending_buf: &mut [u64; 4],
     pending_len: &mut usize,
 ) {
-    if (w & sts2_kernel::state::ROOT_CARD_FAST_HASH_SLOW) == 0 {
-        pending_buf[*pending_len] = w;
-        *pending_len += 1;
-        if *pending_len == 4 {
-            h.mix_u64x4(
-                pending_buf[0],
-                pending_buf[1],
-                pending_buf[2],
-                pending_buf[3],
-            );
-            *pending_len = 0;
-        }
+    let mut writer = CardKeyHasher { hash: h, pending: pending_buf, pending_len };
+    if w & ROOT_CARD_FAST_HASH_SLOW == 0 {
+        writer.common(w);
     } else {
-        hash_canonical_card_slow(h, card_extensions, card, pending_buf, pending_len);
+        write_card_key(&mut writer, state, card, w);
     }
 }
 
@@ -6457,9 +6346,7 @@ fn push_fast_hash_word_or_slow(
 #[allow(clippy::too_many_arguments)]
 fn hash_canonical_pile(
     h: &mut WordHasher128,
-    cards_slice: &[CardInst],
-    card_extensions: &[CardExtension],
-    cards_contiguous: bool,
+    state: &BattleState,
     delta_len: usize,
     any_card_meta_dirty: bool,
     root_fast_hash: &[u64],
@@ -6474,7 +6361,8 @@ fn hash_canonical_pile(
     let mut pending_buf = [0u64; 4];
     let mut pending_len = 0usize;
     let mut i = 0usize;
-    if cards_contiguous {
+    let cards_slice = state.cards.as_slice();
+    if state.handle_layout.cards {
         let cards_len = cards_slice.len();
         debug_assert!(delta_len <= 512 && delta_len <= root_fast_hash.len() && delta_len <= cards_len);
         while i < len {
@@ -6521,17 +6409,17 @@ fn hash_canonical_pile(
                         debug_assert_eq!(w2, resolve_fast_hash_at(cards_slice, i2, delta_len, root_fast_hash, dirty_words));
                         debug_assert_eq!(w3, resolve_fast_hash_at(cards_slice, i3, delta_len, root_fast_hash, dirty_words));
                     }
-                    if ((w0 | w1 | w2 | w3) & sts2_kernel::state::ROOT_CARD_FAST_HASH_SLOW) == 0 {
+                    if pending_len == 0 && ((w0 | w1 | w2 | w3) & ROOT_CARD_FAST_HASH_SLOW) == 0 {
                         h.mix_u64x4(w0, w1, w2, w3);
                     } else {
                         let c0 = unsafe { cards_slice.get_unchecked(i0) };
                         let c1 = unsafe { cards_slice.get_unchecked(i1) };
                         let c2 = unsafe { cards_slice.get_unchecked(i2) };
                         let c3 = unsafe { cards_slice.get_unchecked(i3) };
-                        push_fast_hash_word_or_slow(h, card_extensions, c0, w0, &mut pending_buf, &mut pending_len);
-                        push_fast_hash_word_or_slow(h, card_extensions, c1, w1, &mut pending_buf, &mut pending_len);
-                        push_fast_hash_word_or_slow(h, card_extensions, c2, w2, &mut pending_buf, &mut pending_len);
-                        push_fast_hash_word_or_slow(h, card_extensions, c3, w3, &mut pending_buf, &mut pending_len);
+                        push_fast_hash_word_or_slow(h, state, c0, w0, &mut pending_buf, &mut pending_len);
+                        push_fast_hash_word_or_slow(h, state, c1, w1, &mut pending_buf, &mut pending_len);
+                        push_fast_hash_word_or_slow(h, state, c2, w2, &mut pending_buf, &mut pending_len);
+                        push_fast_hash_word_or_slow(h, state, c3, w3, &mut pending_buf, &mut pending_len);
                     }
                     i += 4;
                     continue;
@@ -6576,13 +6464,13 @@ fn hash_canonical_pile(
                         root_fast_hash,
                         dirty_words,
                     );
-                    if ((w0 | w1 | w2 | w3) & sts2_kernel::state::ROOT_CARD_FAST_HASH_SLOW) == 0 {
+                    if pending_len == 0 && ((w0 | w1 | w2 | w3) & ROOT_CARD_FAST_HASH_SLOW) == 0 {
                         h.mix_u64x4(w0, w1, w2, w3);
                     } else {
-                        push_fast_hash_word_or_slow(h, card_extensions, c0, w0, &mut pending_buf, &mut pending_len);
-                        push_fast_hash_word_or_slow(h, card_extensions, c1, w1, &mut pending_buf, &mut pending_len);
-                        push_fast_hash_word_or_slow(h, card_extensions, c2, w2, &mut pending_buf, &mut pending_len);
-                        push_fast_hash_word_or_slow(h, card_extensions, c3, w3, &mut pending_buf, &mut pending_len);
+                        push_fast_hash_word_or_slow(h, state, c0, w0, &mut pending_buf, &mut pending_len);
+                        push_fast_hash_word_or_slow(h, state, c1, w1, &mut pending_buf, &mut pending_len);
+                        push_fast_hash_word_or_slow(h, state, c2, w2, &mut pending_buf, &mut pending_len);
+                        push_fast_hash_word_or_slow(h, state, c3, w3, &mut pending_buf, &mut pending_len);
                     }
                     i += 4;
                     continue;
@@ -6600,7 +6488,7 @@ fn hash_canonical_pile(
                     root_fast_hash,
                     dirty_words,
                 );
-                push_fast_hash_word_or_slow(h, card_extensions, card, w, &mut pending_buf, &mut pending_len);
+                push_fast_hash_word_or_slow(h, state, card, w, &mut pending_buf, &mut pending_len);
             } else {
                 flush_pending_fast_cards(h, &mut pending_buf, &mut pending_len);
                 h.mix_u64(1u64 << 15);
@@ -6625,8 +6513,7 @@ fn hash_canonical_pile(
         }
         hash_canonical_card(
             h,
-            cards_slice,
-            card_extensions,
+            state,
             pile[i],
             &mut pending_buf,
             &mut pending_len,
@@ -6706,7 +6593,6 @@ pub fn hash_canonical_key(state: &BattleState) -> crate::hash::StateHash {
     hash_player_counters(&mut h, &p.counters);
 
     let cards_slice = state.cards.as_slice();
-    let card_extensions = &state.card_extensions;
     let cards_contiguous = state.handle_layout.cards;
     let delta_len = if cards_contiguous
         && !state.deck_dirty.0
@@ -6730,9 +6616,7 @@ pub fn hash_canonical_key(state: &BattleState) -> crate::hash::StateHash {
         != 0;
     hash_canonical_pile(
         &mut h,
-        cards_slice,
-        card_extensions,
-        cards_contiguous,
+        state,
         delta_len,
         any_card_meta_dirty,
         root_fast_hash,
@@ -6741,9 +6625,7 @@ pub fn hash_canonical_key(state: &BattleState) -> crate::hash::StateHash {
     );
     hash_canonical_pile(
         &mut h,
-        cards_slice,
-        card_extensions,
-        cards_contiguous,
+        state,
         delta_len,
         any_card_meta_dirty,
         root_fast_hash,
@@ -6752,9 +6634,7 @@ pub fn hash_canonical_key(state: &BattleState) -> crate::hash::StateHash {
     );
     hash_canonical_pile(
         &mut h,
-        cards_slice,
-        card_extensions,
-        cards_contiguous,
+        state,
         delta_len,
         any_card_meta_dirty,
         root_fast_hash,
@@ -6763,9 +6643,7 @@ pub fn hash_canonical_key(state: &BattleState) -> crate::hash::StateHash {
     );
     hash_canonical_pile(
         &mut h,
-        cards_slice,
-        card_extensions,
-        cards_contiguous,
+        state,
         delta_len,
         any_card_meta_dirty,
         root_fast_hash,
@@ -6774,9 +6652,7 @@ pub fn hash_canonical_key(state: &BattleState) -> crate::hash::StateHash {
     );
     hash_canonical_pile(
         &mut h,
-        cards_slice,
-        card_extensions,
-        cards_contiguous,
+        state,
         delta_len,
         any_card_meta_dirty,
         root_fast_hash,
@@ -8018,7 +7894,8 @@ mod tests {
             let mut h_fast = WordHasher128::new();
             let mut pb = [0u64; 4];
             let mut pl = 0usize;
-            hash_canonical_card_slow(&mut h_fast, &s.card_extensions, &c, &mut pb, &mut pl);
+            write_card_key(&mut CardKeyHasher { hash: &mut h_fast, pending: &mut pb, pending_len: &mut pl },
+                &s, &c, ROOT_CARD_FAST_HASH_SLOW);
             flush_pending_fast_cards(&mut h_fast, &mut pb, &mut pl);
 
             let mut h_ref = WordHasher128::new();
@@ -8086,17 +7963,19 @@ mod tests {
         mummy.temp_cost_override_this_turn = OptI16::some(0);
 
         for card in [&mut afflicted, &mut mummy] {
-            let cards = [*card];
+            let mut state = s.clone();
+            state.cards = vec![*card];
             let mut h_fast = WordHasher128::new();
             let mut pb_fast = [0u64; 4];
             let mut pl_fast = 0usize;
-            hash_canonical_card(&mut h_fast, &cards, &s.card_extensions, card.handle, &mut pb_fast, &mut pl_fast);
+            hash_canonical_card(&mut h_fast, &state, card.handle, &mut pb_fast, &mut pl_fast);
             flush_pending_fast_cards(&mut h_fast, &mut pb_fast, &mut pl_fast);
 
             let mut h_slow = WordHasher128::new();
             let mut pb_slow = [0u64; 4];
             let mut pl_slow = 0usize;
-            hash_canonical_card_slow(&mut h_slow, &s.card_extensions, card, &mut pb_slow, &mut pl_slow);
+            write_card_key(&mut CardKeyHasher { hash: &mut h_slow, pending: &mut pb_slow, pending_len: &mut pl_slow },
+                &state, card, ROOT_CARD_FAST_HASH_SLOW);
             flush_pending_fast_cards(&mut h_slow, &mut pb_slow, &mut pl_slow);
 
             assert_eq!(h_fast.finish(), h_slow.finish());
