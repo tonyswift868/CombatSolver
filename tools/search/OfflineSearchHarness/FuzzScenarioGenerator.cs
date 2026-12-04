@@ -24,6 +24,7 @@ internal sealed record FuzzScenarioSpec
     public int? FirstEnemyHp { get; init; }
     public int FirstEnemyBlock { get; init; }
     public bool BattleAccounting { get; init; }
+    public bool CheckSingleChoiceTail { get; init; }
     public int? ExpectedPotionCostHp { get; init; }
     public ReplayPotionLedger? ExpectedPotionLedger { get; init; }
 }

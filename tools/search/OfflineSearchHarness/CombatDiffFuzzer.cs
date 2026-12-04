@@ -681,6 +681,7 @@ internal static class CombatDiffFuzzer
                 CombatHotState nextHot;
                 HotColdSidecar? nextCold;
                 string entityId;
+                HotChoiceSelection singleChoice = default;
 
                 if (replaySteps != null)
                 {
@@ -688,7 +689,7 @@ internal static class CombatDiffFuzzer
                     chosen = new HotAction(rec.Kind, (byte)rec.SlotOrHandIdx, (sbyte)rec.TargetEnemySlot);
                     entityId = rec.EntityId;
                     ResolveReplayChoices(in hot, hotCold, rules, scratch, chosen, rec.Choices, choiceOptBuf,
-                        out nextHot, out nextCold, out chosenSpecs, out autoSkippableChoices);
+                        out nextHot, out nextCold, out chosenSpecs, out autoSkippableChoices, out singleChoice);
                 }
                 else
                 {
@@ -722,7 +723,8 @@ internal static class CombatDiffFuzzer
 
                 // 同步在实机 sts2.dll 上执行同一个动作与相同选牌
                 HotCombatOutcome liveOutcome;
-                List<LockstepChoicePrompt>? nativePrompts = rustOracle is null ? null : [];
+                bool checkTail = spec.CheckSingleChoiceTail && step == 0;
+                List<LockstepChoicePrompt>? nativePrompts = rustOracle is not null || checkTail ? [] : null;
                 rustOracle?.Bind(combat, chosen, liveAction);
                 rustOracle?.RecordManagedAction(chosen, in hot, in nextHot);
                 LockstepCardSelector lockstepSelector = new(
@@ -732,6 +734,10 @@ internal static class CombatDiffFuzzer
                     liveOutcome = RealCombatDriver.RunRealCombatAction(
                         loop, combat, liveAction, externalErrorProbe: () => lockstepSelector.LastError);
                 }
+
+                if (checkTail)
+                    ChoiceSmokeTail.Assert(in hot, hotCold, rules, SolverDisplayNames.Capture(combat),
+                        chosen, singleChoice, nativePrompts!, lockstepSelector.ConsumedCount);
 
                 hot = nextHot;
                 hotCold = nextCold;
@@ -1045,7 +1051,8 @@ internal static class CombatDiffFuzzer
         out CombatHotState nextHot,
         out HotColdSidecar? nextCold,
         out RecordedFuzzChoice[] usedChoices,
-        out bool[] autoSkippableChoices)
+        out bool[] autoSkippableChoices,
+        out HotChoiceSelection singleChoice)
     {
         List<HotChoiceSelection> selections = [];
         List<RecordedFuzzChoice> usedSpecs = new(recordedChoices.Length);
@@ -1068,6 +1075,7 @@ internal static class CombatDiffFuzzer
                 nextHot = probe;
                 nextCold = probeCold;
                 usedChoices = usedSpecs.ToArray();
+                singleChoice = selections.Count == 1 ? selections[0] : default;
                 autoSkippableChoices = BuildAutoSkippableFlags(usedSpecs, windowMetas);
                 return;
             }

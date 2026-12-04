@@ -1,6 +1,7 @@
 {
   "Scenario": {
     "Tag": "fixed-root-explicit-choice",
+    "CheckSingleChoiceTail": true,
     "Setup": {
       "CharacterId": "IRONCLAD",
       "EncounterId": "FUZZY_WURM_CRAWLER_WEAK",
