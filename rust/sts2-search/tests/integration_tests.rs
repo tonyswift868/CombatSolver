@@ -3262,12 +3262,10 @@ fn audit_pocketwatch_next_turn_draw_changes_signature_retention() {
         state.player.discard.push(handle);
     }
     let mut arena = NodeArena::default();
-    let root = RootEvalBaseline {
-        initial_player_hp: 80,
-        initial_player_max_hp: 80,
-        ignore_long_term_rewards: true,
-        ..Default::default()
-    };
+    let mut root = RootEvalBaseline::default();
+    root.initial_player_hp = 80;
+    root.initial_player_max_hp = 80;
+    root.ignore_long_term_rewards = true;
     let mut candidates = Vec::new();
     let mut options = Vec::new();
     let enemy = state.enemy_handles[0];
