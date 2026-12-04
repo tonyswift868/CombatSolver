@@ -4823,6 +4823,10 @@ fn keep_early_beam_width(best: Option<&EvaluatedCandidate>, root: &RootEvalBasel
     })
 }
 
+fn has_turn_boundary_rollout_time(budget_ms: u64, elapsed_ms: u64) -> bool {
+    budget_ms == 0 || budget_ms.saturating_sub(elapsed_ms) >= 150
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_beam_pass(
     root: &BattleState,
@@ -6864,11 +6868,10 @@ fn run_beam_pass_with_resources_inner(
         let run_non_prune_rollout = best_victory
             .is_none_or(|victory| victory_has_theft_or_strategy_upside(victory, &root_baseline))
             || (options.prefer_potion_buckets && victory_has_upside);
-        let has_time_for_rollout = profile.soft_time_budget_ms == 0
-            || profile
-                .soft_time_budget_ms
-                .saturating_sub(started.elapsed().as_millis() as u64)
-                >= 150;
+        let has_time_for_rollout = has_turn_boundary_rollout_time(
+            profile.soft_time_budget_ms,
+            started.elapsed().as_millis() as u64,
+        );
         let ran_rollout = if options.rollout_horizon_turns > 0
             && !cancel.load(Ordering::Relaxed)
             && has_time_for_rollout
@@ -10011,91 +10014,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn early_width_stays_wide_until_the_current_win_is_clean() {
-        use crate::eval::{GrowthOpportunityTargets, RelicCounterId, RelicCounterTarget};
-
-        let mut root = RootEvalBaseline {
-            initial_player_hp: 10,
-            initial_player_max_hp: 10,
-            initial_cumulative_hp_lost: 3,
-            ..Default::default()
-        };
-        let mut fast_eval = StoredFastEval {
-            player_hp: 10,
-            projected_player_hp: 10,
-            player_max_hp: 10,
-            cumulative_hp_lost: 3,
-            ..Default::default()
-        };
-        fast_eval.set_won(true);
-        let mut arena = NodeArena::default();
-        let id = arena.push_node(SearchNode {
-            fast_eval,
-            action_count: 1,
-            ..Default::default()
-        });
-        let mut victories = FinalPlanTracker::new(&root, SolverPotionPolicy::Smart, None, 0);
-        victories.observe_node(&arena, id, &root);
-        let clean = victories.best_hard.unwrap();
-        assert!(keep_early_beam_width(None, &root));
-        assert!(!keep_early_beam_width(Some(&clean), &root));
-
-        let mut candidate = clean;
-        candidate.quality.won = false;
-        assert!(keep_early_beam_width(Some(&candidate), &root));
-        candidate = clean;
-        candidate.quality.projected_battle_hp_lost += 1;
-        assert!(keep_early_beam_width(Some(&candidate), &root));
-        root.prior_battle_hp_lost = 1;
-        assert!(keep_early_beam_width(Some(&clean), &root));
-        root.prior_battle_hp_lost = 0;
-        candidate = clean;
-        candidate.quality.strategic_hp_deficit = 1;
-        assert!(keep_early_beam_width(Some(&candidate), &root));
-        candidate = clean;
-        candidate.optional_paid_potion_count = 1;
-        assert!(keep_early_beam_width(Some(&candidate), &root));
-        candidate = clean;
-        candidate.quality.death_save_use_count = 1;
-        assert!(keep_early_beam_width(Some(&candidate), &root));
-
-        candidate = clean;
-        candidate.quality.outstanding_stolen_resource = 1;
-        assert!(!keep_early_beam_width(Some(&candidate), &root));
-        root.theft_policy = SolverTheftPolicy::PreserveResources;
-        assert!(keep_early_beam_width(Some(&candidate), &root));
-        candidate = clean;
-        candidate.quality.forfeits_encounter_gold = true;
-        assert!(keep_early_beam_width(Some(&candidate), &root));
-
-        candidate = clean;
-        root.effective_has_growth_targets = true;
-        root.growth_opportunity_targets = GrowthOpportunityTargets {
-            required_rewards: GrowthCounters {
-                feed: 1,
-                ..Default::default()
-            },
-            has_targets: true,
-            is_bounded: true,
-        };
-        assert!(keep_early_beam_width(Some(&candidate), &root));
-        candidate.rare.growth_rewards.feed = 1;
-        assert!(!keep_early_beam_width(Some(&candidate), &root));
-        root.active_relic_targets.push(RelicCounterTarget {
-            id: RelicCounterId::HappyFlower,
-            minimum: 1,
-            maximum: 1,
-            hp_allowance: 0,
-            period: 3,
-            priority: 1,
-        });
-        candidate.rare.relic_eval.target_mask = 1;
-        assert!(keep_early_beam_width(Some(&candidate), &root));
-        candidate.rare.relic_eval.satisfied_mask = 1;
-        assert!(!keep_early_beam_width(Some(&candidate), &root));
-    }
-
-    #[test]
     fn boss_progress_compares_turn_start_of_the_same_branch() {
         let mut arena = NodeArena::default();
         let mut add_node = |parent: Option<NodeId>, turn, hp| {
@@ -10337,6 +10255,91 @@ mod tests {
     }
 
     #[test]
+    fn early_width_stays_wide_until_the_current_win_is_clean() {
+        use crate::eval::{GrowthOpportunityTargets, RelicCounterId, RelicCounterTarget};
+
+        let mut root = RootEvalBaseline {
+            initial_player_hp: 10,
+            initial_player_max_hp: 10,
+            initial_cumulative_hp_lost: 3,
+            ..Default::default()
+        };
+        let mut fast_eval = StoredFastEval {
+            player_hp: 10,
+            projected_player_hp: 10,
+            player_max_hp: 10,
+            cumulative_hp_lost: 3,
+            ..Default::default()
+        };
+        fast_eval.set_won(true);
+        let mut arena = NodeArena::default();
+        let id = arena.push_node(SearchNode {
+            fast_eval,
+            action_count: 1,
+            ..Default::default()
+        });
+        let mut victories = FinalPlanTracker::new(&root, SolverPotionPolicy::Smart, None, 0);
+        victories.observe_node(&arena, id, &root);
+        let clean = victories.best_hard.unwrap();
+        assert!(keep_early_beam_width(None, &root));
+        assert!(!keep_early_beam_width(Some(&clean), &root));
+
+        let mut candidate = clean;
+        candidate.quality.won = false;
+        assert!(keep_early_beam_width(Some(&candidate), &root));
+        candidate = clean;
+        candidate.quality.projected_battle_hp_lost += 1;
+        assert!(keep_early_beam_width(Some(&candidate), &root));
+        root.prior_battle_hp_lost = 1;
+        assert!(keep_early_beam_width(Some(&clean), &root));
+        root.prior_battle_hp_lost = 0;
+        candidate = clean;
+        candidate.quality.strategic_hp_deficit = 1;
+        assert!(keep_early_beam_width(Some(&candidate), &root));
+        candidate = clean;
+        candidate.optional_paid_potion_count = 1;
+        assert!(keep_early_beam_width(Some(&candidate), &root));
+        candidate = clean;
+        candidate.quality.death_save_use_count = 1;
+        assert!(keep_early_beam_width(Some(&candidate), &root));
+
+        candidate = clean;
+        candidate.quality.outstanding_stolen_resource = 1;
+        assert!(!keep_early_beam_width(Some(&candidate), &root));
+        root.theft_policy = SolverTheftPolicy::PreserveResources;
+        assert!(keep_early_beam_width(Some(&candidate), &root));
+        candidate = clean;
+        candidate.quality.forfeits_encounter_gold = true;
+        assert!(keep_early_beam_width(Some(&candidate), &root));
+
+        candidate = clean;
+        root.effective_has_growth_targets = true;
+        root.growth_opportunity_targets = GrowthOpportunityTargets {
+            required_rewards: GrowthCounters {
+                feed: 1,
+                ..Default::default()
+            },
+            has_targets: true,
+            is_bounded: true,
+        };
+        assert!(keep_early_beam_width(Some(&candidate), &root));
+        candidate.rare.growth_rewards.feed = 1;
+        assert!(!keep_early_beam_width(Some(&candidate), &root));
+        root.active_relic_targets.push(RelicCounterTarget {
+            id: RelicCounterId::HappyFlower,
+            minimum: 1,
+            maximum: 1,
+            hp_allowance: 0,
+            period: 3,
+            priority: 1,
+        });
+        candidate.rare.relic_eval.target_mask = 1;
+        assert!(keep_early_beam_width(Some(&candidate), &root));
+        candidate.rare.relic_eval.satisfied_mask = 1;
+        assert!(!keep_early_beam_width(Some(&candidate), &root));
+    }
+
+    #[test]
     fn early_width_uses_the_cleaner_of_equally_valuable_wins() {
         let root = RootEvalBaseline {
             initial_player_hp: 10,
@@ -10377,5 +10380,14 @@ mod tests {
                 assert_eq!(winner.node_id, later_clean);
             }
         }
+    }
+
+    #[test]
+    fn turn_boundary_rollout_requires_at_least_150_ms_remaining() {
+        assert!(has_turn_boundary_rollout_time(500, 349));
+        assert!(has_turn_boundary_rollout_time(500, 350));
+        assert!(!has_turn_boundary_rollout_time(500, 351));
+        assert!(!has_turn_boundary_rollout_time(500, 501));
+        assert!(has_turn_boundary_rollout_time(0, 501));
     }
 }
