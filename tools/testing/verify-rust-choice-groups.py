@@ -26,6 +26,8 @@ class ChoiceGroups(unittest.TestCase):
         for name in ("wrong-card", "too-few", "too-many"):
             self.assertFalse(rows[name]["ok"], rows[name])
             self.assertEqual(rows[name]["code"], "replay_choice_mismatch")
+        self.assertIn("ran out of cards before HotKernel choice group", rows["too-few"]["detail"])
+        self.assertIn("unused Rust cards", rows["too-many"]["detail"])
         trace = self.read_rows("order-data-dredge/choice-order.jsonl")
         windows = [row for row in trace if row["type"] == "nativeBatch"]
         self.assertEqual(len(windows), 1)
@@ -55,4 +57,3 @@ if __name__ == "__main__":
     failed = len(result.errors) + len(result.failures)
     print(f"choice_groups passed={result.testsRun - failed} failed={failed}")
     raise SystemExit(int(not result.wasSuccessful()))
-
