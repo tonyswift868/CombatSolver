@@ -1563,7 +1563,7 @@ fn clone_detached_card_for_nightmare(state: &mut BattleState, source: CardHandle
     let ext_index = if let Some(mut ext) = src_ext {
         ext.strip_non_cloned_private_fields();
         ext.retain_energy_modifiers(|m| !m.kind.clears_at_end_of_turn());
-        ext.temporary_star_costs.retain(|m| !m.clears_when_turn_ends);
+        ext.retain_temporary_star_costs(|m| !m.clears_when_turn_ends);
         let idx = state.card_extensions.len() as u32;
         state.card_extensions.push(ext);
         Some(idx)

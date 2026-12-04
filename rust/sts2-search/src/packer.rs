@@ -3079,8 +3079,10 @@ pub fn pack_state(state: &BattleState, out: &mut Vec<u8>) {
             .is_none_or(|e| e.private_fields.is_empty());
         let cpf_empty = ext.private_fields.is_empty();
         let unmerged = &ext.unmerged_local_energy_modifiers;
-        let local_count = (ext.local_energy_modifiers.len() as u32) << 1
-            | u32::from(!unmerged.is_empty());
+        let structural = &ext.structural_star_cost_override;
+        let local_count = (ext.local_energy_modifiers.len() as u32) << 2
+            | u32::from(!unmerged.is_empty())
+            | (u32::from(structural.is_some()) << 1);
         w.ensure(10 + (ext.local_energy_modifiers.len() + unmerged.len()) * 6
             + 9 + usize::from(epf_empty && cpf_empty));
         unsafe {
@@ -3090,6 +3092,9 @@ pub fn pack_state(state: &BattleState, out: &mut Vec<u8>) {
                 w.var_u32_unchecked(unmerged.len() as u32);
                 write_energy_modifiers(&mut w, unmerged);
             }
+        }
+        if let Some(layers) = structural {
+            write_temporary_star_costs(&mut w, layers);
         }
         match &ext.enchantment {
             Some(e) => {
@@ -4679,23 +4684,18 @@ fn unpack_state_inner(
     let ext_len = r.var_u32()? as usize;
     out.card_extensions.resize_with(ext_len, CardExtension::default);
     for ext in &mut out.card_extensions {
-        let star_costs = r.var_u32()? as usize;
-        ext.temporary_star_costs.clear();
-        ext.temporary_star_costs.reserve(star_costs);
-        for _ in 0..star_costs {
-            let cost = r.i32()?;
-            let expires = r.u8()?;
-            ext.temporary_star_costs.push(sts2_kernel::TemporaryStarCost {
-                cost,
-                clears_when_turn_ends: expires & 1 != 0,
-                clears_when_card_is_played: expires & 2 != 0,
-            });
-        }
-
+        read_temporary_star_costs(r, &mut ext.temporary_star_costs)?;
         let local_count = r.var_u32()?;
-        read_energy_modifiers(r, &mut ext.local_energy_modifiers, (local_count >> 1) as usize)?;
+        read_energy_modifiers(r, &mut ext.local_energy_modifiers, (local_count >> 2) as usize)?;
         let unmerged_len = if local_count & 1 != 0 { r.var_u32()? as usize } else { 0 };
         read_energy_modifiers(r, &mut ext.unmerged_local_energy_modifiers, unmerged_len)?;
+        if local_count & 2 != 0 {
+            read_temporary_star_costs(
+                r, ext.structural_star_cost_override.get_or_insert_with(Vec::new),
+            )?;
+        } else {
+            ext.structural_star_cost_override = None;
+        }
         if r.u8()? == 0 {
             ext.enchantment = None;
         } else {
@@ -5801,6 +5801,24 @@ fn write_card_key(writer: &mut impl CardKeyWriter, state: &BattleState, card: &C
         }
         writer.fields(&ext.private_fields);
     }
+}
+
+fn read_temporary_star_costs(
+    r: &mut ByteReader<'_>,
+    layers: &mut Vec<sts2_kernel::TemporaryStarCost>,
+) -> Result<(), ()> {
+    let len = r.var_u32()?;
+    layers.clear();
+    for _ in 0..len {
+        let cost = r.i32()?;
+        let expires = r.u8()?;
+        layers.push(sts2_kernel::TemporaryStarCost {
+            cost,
+            clears_when_turn_ends: expires & 1 != 0,
+            clears_when_card_is_played: expires & 2 != 0,
+        });
+    }
+    Ok(())
 }
 
 fn write_temporary_star_costs(w: &mut ByteWriter<'_>, costs: &[sts2_kernel::TemporaryStarCost]) {

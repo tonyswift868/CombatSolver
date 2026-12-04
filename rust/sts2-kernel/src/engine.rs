@@ -89,7 +89,7 @@ impl CombatEngine {
                 ..deck_card
             };
             if let Some(mut ext) = state.card_ext(deck_card.ext_index).cloned() {
-                ext.temporary_star_costs.clear();
+                ext.retain_temporary_star_costs(|_| false);
                 let idx = state.card_extensions.len() as u32;
                 state.card_extensions.push(ext);
                 copy.ext_index = Some(idx);
@@ -1318,7 +1318,7 @@ impl CombatEngine {
             if let Some(ext_idx) = c.ext_index {
                 let ext = &mut state.card_extensions[ext_idx as usize];
                 ext.retain_energy_modifiers(|m| !m.kind.clears_after_play());
-                ext.temporary_star_costs.retain(|m| !m.clears_when_card_is_played);
+                ext.retain_temporary_star_costs(|m| !m.clears_when_card_is_played);
                 if !ext.has_cost_overflow() {
                     state.semantic_history.cost_overflow_order.retain(|&entry| entry != card_handle);
                 }
@@ -2713,7 +2713,7 @@ impl CombatEngine {
             let ext = &mut extensions[idx as usize];
             ext.retain_energy_modifiers(|m| !m.kind.clears_at_end_of_turn());
             let len = ext.temporary_star_costs.len();
-            ext.temporary_star_costs.retain(|m| !m.clears_when_turn_ends);
+            ext.retain_temporary_star_costs(|m| !m.clears_when_turn_ends);
             changed |= len != ext.temporary_star_costs.len();
         }
         changed

@@ -238,7 +238,7 @@ fn set_to_free_this_turn(
         });
     }
     state.edit_card_costs(handle, |ext| {
-        ext.temporary_star_costs.push(sts2_kernel::TemporaryStarCost::FREE_THIS_TURN);
+        ext.push_temporary_star_cost(sts2_kernel::TemporaryStarCost::FREE_THIS_TURN);
     });
     Ok(())
 }

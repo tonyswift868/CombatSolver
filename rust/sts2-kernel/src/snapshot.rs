@@ -110,6 +110,8 @@ pub struct CardDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temporary_star_costs: Option<Vec<crate::TemporaryStarCost>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structural_star_cost_override: Option<Vec<crate::TemporaryStarCost>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temporary_star_cost_override_this_turn: Option<i32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub temporary_free_this_turn: bool,
@@ -1074,11 +1076,12 @@ pub fn import_live_state(
 
         let mut ext = CardExtension::default();
         ext.temporary_star_costs = import_temporary_star_costs(c)?;
+        ext.structural_star_cost_override.clone_from(&c.structural_star_cost_override);
         ext.local_energy_modifiers = import_cost_modifiers(&c.local_energy_modifiers)?;
         ext.unmerged_local_energy_modifiers = import_cost_modifiers(&c.unmerged_local_energy_modifiers)?;
         ext.enchantment = enchantment;
         ext.private_fields = import_fields(&c.private_fields)?;
-        let ext_index = if ext.is_empty() && ext.unmerged_local_energy_modifiers.is_empty() {
+        let ext_index = if ext.is_empty() && ext.unmerged_local_energy_modifiers.is_empty() && ext.structural_star_cost_override.is_none() {
             None
         } else {
             let idx = card_extensions.len() as u32;
@@ -1676,6 +1679,7 @@ pub fn export_live_state(state: &BattleState) -> Result<LiveStateJson, KernelErr
                 temporary_star_costs: Some(
                     ext.map(|e| e.temporary_star_costs.clone()).unwrap_or_default(),
                 ),
+                structural_star_cost_override: ext.and_then(|e| e.structural_star_cost_override.clone()),
                 temporary_star_cost_override_this_turn: None,
                 temporary_free_this_turn: false,
                 temporary_free_until_played: false,

@@ -1812,6 +1812,7 @@ fn pack_unpack_roundtrip_preserves_compact_cards_and_counters() {
             cost: 1,
             ..sts2_kernel::TemporaryStarCost::FREE_THIS_TURN
         }],
+        structural_star_cost_override: None,
         unmerged_local_energy_modifiers: Vec::new(),
         local_energy_modifiers: vec![LocalEnergyModifier {
             kind: LocalEnergyModifierKind::AddThisTurn,
@@ -1856,6 +1857,7 @@ fn pack_unpack_roundtrip_preserves_compact_cards_and_counters() {
     // Seed an existing card_extension entry to verify in-place reuse does not leak stale fields.
     restored.card_extensions.push(CardExtension {
         temporary_star_costs: vec![sts2_kernel::TemporaryStarCost::FREE_THIS_COMBAT],
+        structural_star_cost_override: None,
         unmerged_local_energy_modifiers: Vec::new(),
         local_energy_modifiers: vec![LocalEnergyModifier {
             kind: LocalEnergyModifierKind::FreeThisCombat,
@@ -2738,6 +2740,7 @@ fn eval_features_sandpit_wuppy_sovereign_blade_and_fool() {
     pf.insert("SovereignBlade._damage", FieldValue::Int(25));
     s_blade.card_extensions.push(CardExtension {
         temporary_star_costs: Vec::new(),
+        structural_star_cost_override: None,
         unmerged_local_energy_modifiers: Vec::new(),
         local_energy_modifiers: Vec::new(),
         enchantment: None,

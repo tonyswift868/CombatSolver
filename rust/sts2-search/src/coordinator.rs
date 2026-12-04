@@ -1249,7 +1249,7 @@ pub(crate) fn clone_battle_state_into(src: &BattleState, dst: &mut BattleState) 
         {
             copy_vec_copy(&se.local_energy_modifiers, &mut de.local_energy_modifiers);
             copy_vec_copy(&se.unmerged_local_energy_modifiers, &mut de.unmerged_local_energy_modifiers);
-            copy_vec_copy(&se.temporary_star_costs, &mut de.temporary_star_costs);
+            de.copy_structural_star_costs_from(se);
             if se.enchantment.is_some() || de.enchantment.is_some() {
                 match (&mut de.enchantment, &se.enchantment) {
                     (Some(de_e), Some(se_e)) => {
@@ -9955,7 +9955,17 @@ mod tests {
 
         clone_battle_state_into(&source, &mut destination);
         assert_eq!(source.semantic_history, destination.semantic_history);
-        assert_eq!(source.card_extensions, destination.card_extensions);
+        assert!(destination.card_extensions[0].temporary_star_costs.is_empty());
+        assert_eq!(source.card_extensions[0].structural_star_costs(),
+                   destination.card_extensions[0].structural_star_costs());
+        assert_eq!(source.card_extensions[0].unmerged_local_energy_modifiers,
+                   destination.card_extensions[0].unmerged_local_energy_modifiers);
+        let mut packed = Vec::new();
+        pack_state(&destination, &mut packed);
+        let mut restored = empty_scratch_state(Arc::clone(&destination.static_ctx));
+        unsafe { unpack_state(&packed, &destination.static_ctx, &mut restored) }.unwrap();
+        assert_eq!(restored.card_extensions, destination.card_extensions);
+
         source.semantic_history = SemanticHistory::default();
         source.card_extensions[0] = sts2_kernel::CardExtension::default();
         clone_battle_state_into(&source, &mut destination);

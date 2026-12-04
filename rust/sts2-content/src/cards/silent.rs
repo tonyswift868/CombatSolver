@@ -405,7 +405,7 @@ pub fn on_play(
                         amount: 0,
                         is_reduce_only: false,
                     });
-                    ext.temporary_star_costs.push(sts2_kernel::TemporaryStarCost::FREE_THIS_TURN);
+                    ext.push_temporary_star_cost(sts2_kernel::TemporaryStarCost::FREE_THIS_TURN);
                 });
             }
             power::apply(state, content, PowerId::NoDrawPower, owner, Dec::ONE, Some(owner), src)?;

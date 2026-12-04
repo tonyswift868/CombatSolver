@@ -1108,6 +1108,7 @@ impl TemporaryStarCost {
 pub struct CardExtension {
     pub local_energy_modifiers: Vec<LocalEnergyModifier>,
     pub temporary_star_costs: Vec<TemporaryStarCost>,
+    pub structural_star_cost_override: Option<Vec<TemporaryStarCost>>,
     // The search cost path coalesces deltas, but the author's packed input keeps the original layers.
     pub unmerged_local_energy_modifiers: Vec<LocalEnergyModifier>,
     pub enchantment: Option<EnchantmentInst>,
@@ -1130,10 +1131,46 @@ impl CardExtension {
         }
     }
 
+    pub fn structural_star_costs(&self) -> &[TemporaryStarCost] {
+        self.structural_star_cost_override
+            .as_deref()
+            .unwrap_or(&self.temporary_star_costs)
+    }
+
+    // Keep the author input across pooled copies while preserving the existing search cost path.
+    pub fn copy_structural_star_costs_from(&mut self, source: &Self) {
+        let intended = source.structural_star_costs();
+        if self.temporary_star_costs == intended {
+            self.structural_star_cost_override = None;
+        } else {
+            let layers = self.structural_star_cost_override.get_or_insert_with(Vec::new);
+            layers.clear();
+            layers.extend_from_slice(intended);
+        }
+    }
+
+    pub fn push_temporary_star_cost(&mut self, cost: TemporaryStarCost) {
+        self.temporary_star_costs.push(cost);
+        if let Some(layers) = &mut self.structural_star_cost_override {
+            layers.push(cost);
+        }
+    }
+
+    pub fn retain_temporary_star_costs(&mut self, keep: impl Fn(&TemporaryStarCost) -> bool) {
+        self.temporary_star_costs.retain(&keep);
+        if let Some(layers) = &mut self.structural_star_cost_override {
+            layers.retain(keep);
+            if *layers == self.temporary_star_costs {
+                self.structural_star_cost_override = None;
+            }
+        }
+    }
+
     pub fn has_cost_overflow(&self) -> bool {
+        let stars = self.structural_star_costs();
         self.structural_energy_modifiers().len() > 4
-            || self.temporary_star_costs.len() > 1
-            || self.temporary_star_costs.first().is_some_and(|cost| cost.cost > 31)
+            || stars.len() > 1
+            || stars.first().is_some_and(|cost| cost.cost > 31)
     }
 
     pub fn retain_energy_modifiers(&mut self, keep: impl Fn(&LocalEnergyModifier) -> bool) {
@@ -3654,7 +3691,9 @@ impl BattleState {
                     .structural_energy_modifiers()
                     .iter()
                     .any(|m| m.kind.clears_at_end_of_turn())
-                    || ext.temporary_star_costs.iter().any(|m| m.clears_when_turn_ends)
+                    || ext.temporary_star_costs.iter().chain(
+                        ext.structural_star_cost_override.iter().flatten(),
+                    ).any(|m| m.clears_when_turn_ends)
                 {
                     return true;
                 }
