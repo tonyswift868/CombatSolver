@@ -9948,7 +9948,16 @@ mod tests {
                 amount: -1,
                 is_reduce_only: false,
             }],
-            temporary_star_costs: vec![sts2_kernel::TemporaryStarCost::FREE_THIS_TURN],
+            temporary_star_costs: vec![
+                sts2_kernel::TemporaryStarCost::FREE_THIS_TURN,
+                sts2_kernel::TemporaryStarCost::FREE_THIS_COMBAT,
+            ],
+            enchantment: Some(sts2_kernel::EnchantmentInst {
+                id: sts2_types::EnchantmentId::Glam,
+                amount: 1,
+                status: sts2_types::EnchantmentStatus::Normal,
+                private_fields: Default::default(),
+            }),
             ..Default::default()
         });
         destination.card_extensions.push(sts2_kernel::CardExtension::default());
@@ -9971,6 +9980,16 @@ mod tests {
         clone_battle_state_into(&source, &mut destination);
         assert_eq!(source.semantic_history, destination.semantic_history);
         assert_eq!(source.card_extensions, destination.card_extensions);
+
+        destination.card_extensions[0].push_temporary_star_cost(sts2_kernel::TemporaryStarCost::FREE_THIS_TURN);
+        clone_battle_state_into(&source, &mut destination);
+        assert_eq!(destination.card_extensions[0].structural_star_cost_override, Some(Vec::new()));
+        pack_state(&destination, &mut packed);
+        unsafe { unpack_state(&packed, &destination.static_ctx, &mut restored) }.unwrap();
+        assert_eq!(restored.card_extensions[0].structural_star_cost_override, Some(Vec::new()));
+        restored.card_extensions[0].push_temporary_star_cost(sts2_kernel::TemporaryStarCost::FREE_THIS_COMBAT);
+        restored.card_extensions[0].retain_temporary_star_costs(|cost| !cost.clears_when_turn_ends);
+        assert_eq!(restored.card_extensions[0].structural_star_cost_override, None);
     }
 
     #[test]

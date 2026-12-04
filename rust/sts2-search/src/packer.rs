@@ -3083,8 +3083,9 @@ pub fn pack_state(state: &BattleState, out: &mut Vec<u8>) {
         let local_count = (ext.local_energy_modifiers.len() as u32) << 2
             | u32::from(!unmerged.is_empty())
             | (u32::from(structural.is_some()) << 1);
+        let structural_bytes = structural.as_ref().map_or(0, |layers| 5 + layers.len() * 5);
         w.ensure(10 + (ext.local_energy_modifiers.len() + unmerged.len()) * 6
-            + 9 + usize::from(epf_empty && cpf_empty));
+            + structural_bytes + 9 + usize::from(epf_empty && cpf_empty));
         unsafe {
             w.var_u32_unchecked(local_count);
             write_energy_modifiers(&mut w, &ext.local_energy_modifiers);
