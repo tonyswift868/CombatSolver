@@ -2,6 +2,7 @@ use super::*;
 use sts2_kernel::commands::power;
 use sts2_types::{Dec, PowerId};
 mod beat_down;
+mod deep_brew;
 
 fn regent_potion_root(with_stratagem: bool) -> BattleState {
     let deck = [
