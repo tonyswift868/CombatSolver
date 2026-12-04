@@ -172,6 +172,27 @@ internal static class HotPotionPolicy
             ? PotionHpThresholds.DefaultStandard : 0;
     }
 
+    internal static int RewardMarginalHp(
+        in CombatHotState state, int emptySlots, int rewardHp, int[] carryHp, short[] rootCosts)
+    {
+        if (rewardHp == 0 || state.PotionSlotCount == 0)
+            return 0;
+        if (emptySlots > 0)
+            return rewardHp;
+
+        // A full belt can keep its contents or discard its cheapest potion to claim the drop.
+        int cheapest = rewardHp;
+        for (int slot = 0; slot < state.PotionSlotCount; slot++)
+        {
+            int carry = carryHp[state.Potions[slot]];
+            if ((state.CombatGeneratedPotionMask & (1 << slot)) == 0
+                && slot < rootCosts.Length && rootCosts[slot] >= 0)
+                carry = rootCosts[slot];
+            cheapest = Math.Min(cheapest, carry);
+        }
+        return rewardHp - cheapest;
+    }
+
     internal static int InventoryCreditHp(in CombatHotState state, int emptySlots, in HotSearchPolicy policy)
     {
         if (policy.EncounterBossHpRelief == BossHpRelief.RunEnding || policy.PotionCarryHp is null)
@@ -187,8 +208,8 @@ internal static class HotPotionPolicy
         }
 
         if (state.TerminalOutcome == HotCombatOutcome.Victory)
-            credit += ((emptySlots > 0 ? 1 : 0) - (policy.EmptyRootPotionSlots > 0 ? 1 : 0))
-                * policy.ReplacementHpCredit;
+            credit += RewardMarginalHp(in state, emptySlots, policy.ReplacementHpCredit, policy.PotionCarryHp, policy.RootPotionCosts)
+                - policy.RootRewardMarginalHp;
         return credit;
     }
 

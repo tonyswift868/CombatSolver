@@ -574,6 +574,7 @@ internal sealed class HotRolloutEvaluator : IDisposable
             out bool theftLostA,
             out bool ongoingIrrecoverableTheftA,
             out long vCentiA,
+            out int postCombatHpA,
             out int goalCreditA,
             out int goalCountA,
             out int endTurnA,
@@ -601,6 +602,7 @@ internal sealed class HotRolloutEvaluator : IDisposable
         bool theftLostB = false;
         bool ongoingIrrecoverableTheftB = false;
         long vCentiB = 0;
+        int postCombatHpB = 0;
         int goalCreditB = 0;
         int goalCountB = 0;
         int endTurnB = 0;
@@ -632,6 +634,7 @@ internal sealed class HotRolloutEvaluator : IDisposable
                 out theftLostB,
                 out ongoingIrrecoverableTheftB,
                 out vCentiB,
+                out postCombatHpB,
                 out goalCreditB,
                 out goalCountB,
                 out endTurnB,
@@ -663,8 +666,8 @@ internal sealed class HotRolloutEvaluator : IDisposable
             else if (victoryA && victoryB)
                 chooseB = IsBetterVictory(
                     preserveTheft,
-                    deathSavesB, stolenB, forfeitsB, vCentiB, goalCreditB, goalCountB, endTurnB, scoreB,
-                    deathSavesA, stolenA, forfeitsA, vCentiA, goalCreditA, goalCountA, endTurnA, scoreA);
+                    deathSavesB, stolenB, forfeitsB, vCentiB, postCombatHpB, goalCreditB, goalCountB, endTurnB, scoreB,
+                    deathSavesA, stolenA, forfeitsA, vCentiA, postCombatHpA, goalCreditA, goalCountA, endTurnA, scoreA);
             else
                 chooseB = scoreB > scoreA;
         }
@@ -681,12 +684,12 @@ internal sealed class HotRolloutEvaluator : IDisposable
         if (foundVictory && parentSatisfiesHardPotions)
         {
             // When both pilots win, rank strictly by (DeathSaveUseCount ASC, [PreserveResources: TheftLoss ASC],
-            // vCenti DESC, StrategyGoalHpCredit DESC, StrategyGoalCount DESC, Turn ASC).
+            // vCenti DESC, forecast victory HP DESC, StrategyGoalHpCredit DESC, StrategyGoalCount DESC, Turn ASC).
             bool promoteB = victoryB
                 && (!victoryA || IsBetterVictory(
                     preserveTheft,
-                    deathSavesB, stolenB, forfeitsB, vCentiB, goalCreditB, goalCountB, endTurnB, scoreB,
-                    deathSavesA, stolenA, forfeitsA, vCentiA, goalCreditA, goalCountA, endTurnA, scoreA));
+                    deathSavesB, stolenB, forfeitsB, vCentiB, postCombatHpB, goalCreditB, goalCountB, endTurnB, scoreB,
+                    deathSavesA, stolenA, forfeitsA, vCentiA, postCombatHpA, goalCreditA, goalCountA, endTurnA, scoreA));
             if (promoteB && traceLenB <= 0 && victoryA && traceLenA > 0)
                 promoteB = false;
             else if (!promoteB && traceLenA <= 0 && victoryB && traceLenB > 0)
@@ -739,6 +742,7 @@ internal sealed class HotRolloutEvaluator : IDisposable
         int stolenB,
         bool forfeitsB,
         long vCentiB,
+        int postCombatHpB,
         int goalCreditB,
         int goalCountB,
         int turnB,
@@ -747,6 +751,7 @@ internal sealed class HotRolloutEvaluator : IDisposable
         int stolenA,
         bool forfeitsA,
         long vCentiA,
+        int postCombatHpA,
         int goalCreditA,
         int goalCountA,
         int turnA,
@@ -763,6 +768,8 @@ internal sealed class HotRolloutEvaluator : IDisposable
         }
         if (vCentiB != vCentiA)
             return vCentiB > vCentiA;
+        if (postCombatHpB != postCombatHpA)
+            return postCombatHpB > postCombatHpA;
         if (goalCreditB != goalCreditA)
             return goalCreditB > goalCreditA;
         if (goalCountB != goalCountA)
@@ -873,6 +880,7 @@ internal sealed class HotRolloutEvaluator : IDisposable
         out bool theftLost,
         out bool ongoingIrrecoverableTheft,
         out long victoryVCenti,
+        out int postCombatHp,
         out int strategyGoalHpCredit,
         out int strategyGoalCount,
         out int endTurn,
@@ -949,6 +957,7 @@ internal sealed class HotRolloutEvaluator : IDisposable
             theftLost = false;
             ongoingIrrecoverableTheft = false;
             victoryVCenti = 0;
+            postCombatHp = 0;
             strategyGoalHpCredit = 0;
             strategyGoalCount = 0;
             endTurn = 0;
@@ -976,6 +985,7 @@ internal sealed class HotRolloutEvaluator : IDisposable
             && (summary.OutstandingStolen > 0 || summary.ForfeitsGold);
         ongoingIrrecoverableTheft = false;
         victoryVCenti = 0;
+        postCombatHp = 0;
         strategyGoalHpCredit = summary.StrategyGoalHpCredit;
         strategyGoalCount = summary.StrategyGoalCount;
         endTurn = ws.RolloutState.PlayerTurnNumber;
@@ -999,6 +1009,9 @@ internal sealed class HotRolloutEvaluator : IDisposable
         //   Defeat (player died):                              [-18_300M, -18_200M]
         if (isRealVictory)
         {
+            if (policy.ReplacementHpCredit > 0)
+                postCombatHp = summary.PlayerHp + policy.PostCombatRelicHeal.HealFor(summary.PlayerHp, summary.PlayerMaxHp);
+
             int postCombatHeal = HotRouteQuality.RankedPostCombatRelicHeal(
                 policy.PostCombatRelicHeal,
                 completeVictory: true,

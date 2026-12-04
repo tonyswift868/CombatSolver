@@ -33,6 +33,8 @@ internal static class Program
             return HotKernelChecks.RunParityChecks(rawArgs.Skip(1).ToArray());
         if (rawArgs.Length >= 1 && rawArgs[0] == "--verify-hot-import")
             return HotImportRegressionChecks.Run(rawArgs.Skip(1).ToArray());
+        if (rawArgs.Length >= 1 && rawArgs[0] == "--verify-potion-rewards")
+            return PotionRewardChecks.Run(rawArgs[1..]);
         if (rawArgs.Length >= 1 && rawArgs[0] == "--verify-strategy-policies")
             return StrategyPolicyVerifier.Run(rawArgs.Skip(1).ToArray());
         if (rawArgs.Length >= 1 && rawArgs[0] == "--verify-r5-harness")
@@ -392,6 +394,7 @@ internal sealed record HarnessOptions
           --backend hot          固定使用 HotKernel + HotSearch 后端
           --check-hot-layout     校验 HotKernel 布局、Pack/Unpack、全字节翻转突变、RNG 与牌堆操作
           --verify-hot-parity    校验 Gate A(19根捕获)、Gate B(多回合自洽+DOP1/8确定性)、Gate C(微基准)
+          --verify-potion-rewards <dop> <managed|rust> <output-directory> [--edges [case-id]]  校验两核战后药水估值及原生回放
           --verify-strategy-policies  校验全部 11 项局外成长、成长搜索/忽略开关、卡遗物/肉块及 BrightestFlame 上限端到端策略
           --audit-hot-coverage   Layer 1：枚举 0.114.0 全部单人实体与 HotKernel 覆盖及反射字段审计
           --dump-high-risk-pool  高风险池审计：打印三档分级（Tier 0 Excluded / Tier 1 Moderate / Tier 2 UltraHighRisk）统计、按角色分布、Tier 0 全清单及高风险遗物/遭遇统计

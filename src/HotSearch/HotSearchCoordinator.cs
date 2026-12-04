@@ -2556,7 +2556,7 @@ internal static class HotSearchCoordinator
                     int zTurn = incumbent.BestZeroPotionEndTurn;
                     bool oHas = incumbent.HasCertifiedOverallBound;
                     long oValue = incumbent.BestOverallValueCenti;
-                    int oHpDelta = incumbent.BestOverallHpDeltaCenti;
+                    int oHpTieBreak = incumbent.BestOverallHpTieBreak;
                     int oBattleHpLost = oHas ? incumbent.BestOverallBattleHpLost : int.MaxValue;
                     int oPotionCount = oHas ? incumbent.BestOverallPotionCount : int.MaxValue;
                     int oTurn = incumbent.BestOverallEndTurn;
@@ -2579,11 +2579,12 @@ internal static class HotSearchCoordinator
                     }
 
                     long vCenti = (long)key.NetPersistentHpDeltaCenti - key.NetPotionOpportunityCostCenti;
+                    int hpTieBreak = HotRouteQuality.VictoryHpTieBreak(in key, in hotPolicy);
                     if (!oHas
                         || vCenti > oValue
-                        || (vCenti == oValue && key.NetPersistentHpDeltaCenti > oHpDelta)
+                        || (vCenti == oValue && hpTieBreak > oHpTieBreak)
                         || (vCenti == oValue
-                            && key.NetPersistentHpDeltaCenti == oHpDelta
+                            && hpTieBreak == oHpTieBreak
                             && (key.ProjectedBattleHpLost < oBattleHpLost
                                 || (key.ProjectedBattleHpLost == oBattleHpLost
                                     && (key.ProjectedBattlePotionCount < oPotionCount
@@ -2591,7 +2592,7 @@ internal static class HotSearchCoordinator
                     {
                         oHas = true;
                         oValue = vCenti;
-                        oHpDelta = key.NetPersistentHpDeltaCenti;
+                        oHpTieBreak = hpTieBreak;
                         oBattleHpLost = key.ProjectedBattleHpLost;
                         oPotionCount = key.ProjectedBattlePotionCount;
                         oTurn = key.CombatEndedTurn;
@@ -2602,7 +2603,7 @@ internal static class HotSearchCoordinator
                     {
                         incumbent = new HotIncumbentBound(
                             zHas, zHpDelta, zTurn,
-                            oHas, oValue, oHpDelta, oTurn,
+                            oHas, oValue, oHpTieBreak, oTurn,
                             zBattleHpLost, oBattleHpLost, oPotionCount);
                         incumbentUpdates++;
                     }

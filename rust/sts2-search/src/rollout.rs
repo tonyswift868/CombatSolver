@@ -853,6 +853,7 @@ fn turn_rollout_cfg_hash(profile: &SolverSearchProfile, horizon_turns: usize) ->
 #[derive(Clone, Copy)]
 struct PilotVictoryTie {
     net_hp_delta_centi: i32,
+    post_combat_hp: i16,
     goal_credit: i32,
     goal_count: i32,
     end_turn: i32,
@@ -863,6 +864,7 @@ struct PilotVictoryTie {
 impl PilotVictoryTie {
     const EMPTY: Self = Self {
         net_hp_delta_centi: 0,
+        post_combat_hp: 0,
         goal_credit: 0,
         goal_count: 0,
         end_turn: 0,
@@ -930,6 +932,9 @@ impl TurnRolloutPilotEntry {
             victory_tie: if is_real_victory {
                 PilotVictoryTie {
                     net_hp_delta_centi: victory_net_hp_delta_centi(fast, root_baseline),
+                    post_combat_hp: root_baseline
+                        .terminal_hp_tiebreak(true, fast.player_hp, fast.player_max_hp, 0)
+                        .clamp(0, i32::from(i16::MAX)) as i16,
                     goal_credit: fast.strategy_goal_hp_credit,
                     goal_count: fast.strategy_goal_count,
                     end_turn: fast.combat_ended_turn.unwrap_or(root_baseline.start_turn_number),
@@ -956,6 +961,7 @@ impl TurnRolloutPilotEntry {
                 std::cmp::Ordering::Equal
             };
             let victory = theft.then_with(|| a.net_hp_delta_centi.cmp(&b.net_hp_delta_centi))
+                .then_with(|| a.post_combat_hp.cmp(&b.post_combat_hp))
                 .then_with(|| a.goal_credit.cmp(&b.goal_credit))
                 .then_with(|| a.goal_count.cmp(&b.goal_count))
                 .then_with(|| b.end_turn.cmp(&a.end_turn));
