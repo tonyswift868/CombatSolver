@@ -1233,3 +1233,98 @@ fn ffi_host_v1_rejects_unsatisfied_hard_potion_policy_and_propagates_unsupported
     );
     assert!(dc_resp.result.is_none());
 }
+
+#[test]
+fn temporary_star_cost_snapshots_preserve_order_and_legacy_shapes() {
+    use sts2_kernel::snapshot::{import_live_state, LiveStateJson};
+    use sts2_search::packer::{empty_scratch_state, hash_canonical_key, pack_state, unpack_state};
+
+    let mut json = serde_json::to_value(build_smoke_live_state_json()).unwrap();
+    json["player"]["stars"] = 2.into();
+    let handle = json["player"]["handHandles"][0].as_i64().unwrap();
+    let index = json["cards"].as_array().unwrap().iter()
+        .position(|card| card["handle"] == handle).unwrap();
+    json["cards"][index]["cardId"] = serde_json::json!(CardId::DefendRegent.model_id_str());
+    let turn = serde_json::json!({
+        "cost": 1, "clearsWhenTurnEnds": true, "clearsWhenCardIsPlayed": true,
+    });
+    let free = serde_json::json!({
+        "cost": 0, "clearsWhenTurnEnds": false, "clearsWhenCardIsPlayed": true,
+    });
+    let mut keys = Vec::new();
+    for (layers, stars_left) in [
+        (serde_json::json!([turn, free]), 2),
+        (serde_json::json!([free, turn]), 1),
+    ] {
+        json["cards"][index]["temporaryStarCosts"] = layers.clone();
+        let dto: LiveStateJson = serde_json::from_value(json.clone()).unwrap();
+        let state = import_live_state(&dto, &Sts2Content).unwrap();
+        keys.push(hash_canonical_key(&state));
+        let mut bytes = Vec::new();
+        pack_state(&state, &mut bytes);
+        let mut restored = empty_scratch_state(state.static_ctx.clone());
+        unsafe { unpack_state(&bytes, &state.static_ctx, &mut restored) }.unwrap();
+        let exported = serde_json::to_value(export_live_state(&restored).unwrap()).unwrap();
+        assert_eq!(exported["cards"][index]["temporaryStarCosts"], layers);
+        let request = serde_json::json!({
+            "state": exported,
+            "actions": [{"kind": "PlayCard", "cardHandle": handle}],
+        });
+        let response = sts2_combat_rs::step_oracle_json(&serde_json::to_vec(&request).unwrap());
+        assert_eq!(response.outcome, "Ok", "{:?}", response.error);
+        let after = serde_json::to_value(response.state.unwrap()).unwrap();
+        assert_eq!(after["player"]["stars"], stars_left);
+        assert_eq!(after["cards"][index]["temporaryStarCosts"], serde_json::json!([]));
+    }
+    assert_ne!(keys[0], keys[1]);
+
+    let card = json["cards"][index].as_object_mut().unwrap();
+    card.insert("temporaryStarCostOverrideThisTurn".into(), 0.into());
+    card.remove("temporaryStarCosts");
+    let round_trip = |value: &serde_json::Value| {
+        let dto = serde_json::from_value(value.clone()).unwrap();
+        let state = import_live_state(&dto, &Sts2Content)?;
+        Ok::<_, sts2_kernel::KernelError>(
+            serde_json::to_value(export_live_state(&state).unwrap()).unwrap(),
+        )
+    };
+    assert_eq!(round_trip(&json).unwrap()["cards"][index]["temporaryStarCosts"][0]["cost"], 0);
+    json["cards"][index]["temporaryFreeUntilPlayed"] = true.into();
+    assert!(round_trip(&json).is_err(), "legacy layers lost their order");
+    json["cards"][index]["temporaryStarCosts"] = serde_json::json!([]);
+    assert_eq!(round_trip(&json).unwrap()["cards"][index]["temporaryStarCosts"], serde_json::json!([]));
+}
+
+#[test]
+fn root_relative_accounting_round_trips_and_changes_exact_keys() {
+    use sts2_kernel::snapshot::import_live_state;
+    use sts2_search::packer::{empty_scratch_state, hash_canonical_key, pack_state, unpack_state};
+
+    let mut json = serde_json::to_value(build_smoke_live_state_json()).unwrap();
+    let unchanged = import_live_state(&serde_json::from_value(json.clone()).unwrap(), &Sts2Content).unwrap();
+    let mut restored = empty_scratch_state(unchanged.static_ctx.clone());
+    let mut bytes = Vec::new();
+    let mut keys = Vec::new();
+    for (relic, potion, reward, events) in [(24, 0, 2, 1), (0, 24, 2, 1), (0, 24, 2, 2), (0, 24, 3, 2), (0, 0, 0, 0)] {
+        let counters = &mut json["player"]["counters"];
+        for (name, value) in [
+            ("deathSaveHpRestored", relic + potion), ("deathSaveUseCount", i32::from(relic + potion > 0)),
+            ("deathSaveRelicHpRestored", relic), ("deathSavePotionHpRestored", potion),
+            ("showOffRewards", reward), ("showOffGrowthEvents", events),
+        ] {
+            counters[name] = value.into();
+        }
+        let state = import_live_state(&serde_json::from_value(json.clone()).unwrap(), &Sts2Content).unwrap();
+        let key = hash_canonical_key(&state);
+        assert!(!keys.contains(&key), "exact key conflated distinct accounting");
+        keys.push(key);
+        bytes.clear();
+        pack_state(&state, &mut bytes);
+        unsafe { unpack_state(&bytes, &state.static_ctx, &mut restored) }.unwrap();
+        assert_eq!(hash_canonical_key(&restored), key);
+        let exported = serde_json::to_value(export_live_state(&restored).unwrap()).unwrap();
+        assert_eq!(exported["player"]["counters"], json["player"]["counters"]);
+    }
+    assert_eq!(keys.last(), Some(&hash_canonical_key(&unchanged)));
+}
+
