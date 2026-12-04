@@ -999,13 +999,13 @@ impl Sts2Content {
                         card_pile::card_has_keyword(state, self, cp.card, CardKeywords::ETHEREAL)?
                     );
                     if is_eth {
-                        if let Some(ext) = state.card_ext_mut(card_h) {
+                        state.edit_card_costs(card_h, |ext| {
                             ext.push_local_energy_modifier(LocalEnergyModifier {
                                 kind: LocalEnergyModifierKind::AddThisCombat,
                                 amount: -2,
                                 is_reduce_only: false,
                             });
-                        }
+                        });
                     }
                     return Ok(());
                 }

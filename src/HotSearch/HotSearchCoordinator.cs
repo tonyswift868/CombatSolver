@@ -423,6 +423,21 @@ internal static class HotSearchCoordinator
                     return false;
                 }
 
+                const int w640MemberNodeCap = 520_000;
+                bool paidW640Rescue = survivalOnly && stageWidth == 640
+                    && stageEvalMode == HotEvalMode.Balanced
+                    && smartMode && hotPolicy.PaidOptionalPotionCount > 0;
+                SolverSearchProfile passProfile = profileOverride ?? policy.Profile;
+                if (paidW640Rescue)
+                {
+                    passProfile = passProfile with
+                    {
+                        MaxCardBranchesPerNode = 128,
+                        MaxPileChoiceBranchesPerAction = 36,
+                        MaxHandChoiceBranchesPerAction = 48,
+                    };
+                }
+
                 bool hasCleanSurvivalBestBeforePhaseA = hasBestPass
                     && bestPass.HasVictory
                     && bestPassKey.Survives
@@ -493,7 +508,7 @@ internal static class HotSearchCoordinator
                         : stageAvailableNodes;
 
                     HotSearchBudget phaseABudget = stageBudget;
-                    if (reserveForPaidPotions && stageBudget.RemainingMilliseconds >= 400L)
+                    if (!paidW640Rescue && reserveForPaidPotions && stageBudget.RemainingMilliseconds >= 400L)
                     {
                         long remMs = stageBudget.RemainingMilliseconds;
                         long phaseATimeCapMs = Math.Min(
@@ -511,7 +526,7 @@ internal static class HotSearchCoordinator
                         in hotPolicy,
                         in evalLookup,
                         rootPotionCosts,
-                        profileOverride ?? policy.Profile,
+                        passProfile,
                         phaseABudget,
                         resources.NodeArena,
                         ref resources.MainStateArena,
@@ -521,7 +536,9 @@ internal static class HotSearchCoordinator
                         resources.Expander,
                         resources.RolloutEvaluator,
                         beamWidth: stageWidth,
-                        maxNodesForPass: phaseANodes,
+                        maxNodesForPass: paidW640Rescue
+                            ? Math.Min(stageAvailableNodes, w640MemberNodeCap)
+                            : phaseANodes,
                         allowPaidOptionalPotions: phaseAAllowPaidOptional,
                         allowZeroCostOptionalPotions: phaseAAllowZeroCostOptional,
                         allowForcedPotions: allowForcedPotions,
@@ -590,7 +607,10 @@ internal static class HotSearchCoordinator
                 }
 
                 completedEscalationStage = stageNumber;
-                if (survivalOnly && (bestPass.HasVictory || exhaustedAllowedPotionSearch))
+                bool CleanRescueWin() => hasBestPass && bestPass.HasVictory && bestPassKey.Survives
+                    && bestPassKey.DeathSaveUseCount == 0 && IsCleanTheftRecovery(in bestPassKey, in hotPolicy);
+                if (survivalOnly && (exhaustedAllowedPotionSearch
+                    || (paidW640Rescue ? CleanRescueWin() : bestPass.HasVictory)))
                     return phaseAWasLosslesslyExhausted;
 
                 // Phase B: Smart Paid-Potion pass (exact sound upper-bound gate, reusing remaining stage nodes).
@@ -608,11 +628,7 @@ internal static class HotSearchCoordinator
                     && !bestPassUnimprovablePaidWin
                     && HotPotionPolicy.ShouldRunSmartPotionPass(in baselineKey, in hotPolicy, rootPotionCosts, in rootState, rootBundle.Rules);
 
-                bool hasCleanSurvivalBest = hasBestPass
-                    && bestPass.HasVictory
-                    && bestPassKey.Survives
-                    && bestPassKey.DeathSaveUseCount == 0
-                    && IsCleanTheftRecovery(in bestPassKey, in hotPolicy);
+                bool hasCleanSurvivalBest = CleanRescueWin();
 
                 // Avoid micro-fragmenting Stage 2B and Stage 3B into tiny slices when Stage 1B timed out
                 // or bestPass still takes heavy damage (>=20 HP) while a clean survival victory already exists
@@ -666,108 +682,124 @@ internal static class HotSearchCoordinator
                     return phaseAWasLosslesslyExhausted && !smartNeedsPhaseB;
                 }
 
-                EnsureBestMaterializedBeforeReset();
-                ResetSearchStateForNextPass(resources.NodeArena, resources.MainStateArena, resources.CompactStateArena, resources.Transposition, resources.Expander);
-
-                int phaseBNodes = (int)Math.Max(1, stageNodeCeiling - totalExpanded);
-                int potionWidth = ResolveStagePotionBeamWidth(stageWidth);
-
-                bool phaseAHasCleanWin = hasBaselineKey
-                    && baselineKey.Won
-                    && baselineKey.Survives
-                    && baselineKey.DeathSaveUseCount == 0
-                    && IsCleanTheftRecovery(in baselineKey, in hotPolicy);
-                resources.Retention.RelaxZeroPotionReserve = !phaseAHasCleanWin;
-                resources.Retention.MinZeroPotionReservePercent = phaseAHasCleanWin ? 0 : 25;
-                bool phaseBAllowDeathSaveRescue = allowDeathSaveRescue
-                    && !(bestPass.HasVictory && bestPassKey.Survives && bestPassKey.DeathSaveUseCount == 0);
-                resources.Retention.AllowDeathSaveRescue = phaseBAllowDeathSaveRescue;
-
-                HotPassOutcome phaseB = RunBeamPass(
-                    rootBundle,
-                    in hotPolicy,
-                    in evalLookup,
-                    rootPotionCosts,
-                    profileOverride ?? policy.Profile,
-                    phaseBBudget,
-                    resources.NodeArena,
-                    ref resources.MainStateArena,
-                    ref resources.CompactStateArena,
-                    resources.Transposition,
-                    resources.Retention,
-                    resources.Expander,
-                    resources.RolloutEvaluator,
-                    beamWidth: potionWidth,
-                    maxNodesForPass: phaseBNodes,
-                    allowPaidOptionalPotions: true,
-                    allowZeroCostOptionalPotions: true,
-                    allowForcedPotions: allowForcedPotions,
-                    maxPotionUses: -1,
-                    disableTt: disableTt,
-                    evalMode: stageEvalMode,
-                    preferPotionBuckets: true,
-                    ref sharedIncumbent,
-                    progressCallback: progressCallback,
-                    phaseLabel: potionPhaseLabel,
-                    reviewedOffset: totalExpanded,
-                    enableTurnBoundaryRollouts: policy.EnableTurnBoundaryRollouts,
-                    rolloutHorizonTurns: rolloutHorizonTurns,
-                    allowDeathSaveRescue: phaseBAllowDeathSaveRescue,
-                    preferDefeatFallback: survivalOnly,
-                    horizonDiagnostics: policy.MeasurePhasePerformance ? policy.Diagnostics : null);
-
-                resources.Retention.RelaxZeroPotionReserve = false;
-                resources.Retention.MinZeroPotionReservePercent = 0;
-                resources.Retention.AllowDeathSaveRescue = false;
-
-                AccumulatePassTotals(phaseB,
-                    ref totalExpanded, ref totalTransitions, ref totalChoices, ref totalAllocated,
-                    ref totalGen0, ref totalGen1, ref totalGen2, ref totalGcPause, ref passCount, ref totalRolloutStats);
-                exhaustedAllowedPotionSearch |= phaseB.ExhaustedAllowedPotionSearch;
-                if (survivalOnly)
-                    survivalTruncations |= phaseB.Truncations;
-
-                if (stageNumber == 1 && phaseB.BoundaryReason == SearchBoundaryReason.TimeLimit)
-                    stage1PhaseBTimedOut = true;
-
-                HotRouteKey phaseBKey = phaseB.BestKey;
-                if (!hasBestPass || IsBetterPassOutcome(in phaseB, in bestPass, in hotPolicy, survivalOnly))
+                bool phaseBWasLosslesslyExhausted = true;
+                for (int paidMember = 0; paidMember < (paidW640Rescue ? 2 : 1); paidMember++)
                 {
-                    potionHpSaved = phaseBKey.OptionalPaidPotionCount > 0
-                        ? HotPotionPolicy.HpSavedWholeHp(in baselineKey, in phaseBKey)
-                        : 0;
-                    hasBestPass = true;
-                    bestPass = phaseB;
-                    bestPassKey = phaseBKey;
-                    materializedBest = null;
-                    bestPassInArena = true;
-                    postBestBoundary = SearchBoundaryReason.None;
-                }
-                else
-                {
-                    if (phaseB.HasBest && phaseBKey.OptionalPaidPotionCount > 0)
-                    {
-                        potionBranchesRejected++;
-                    }
+                    bool structured = paidMember != 0;
+                    if (structured && (CleanRescueWin() || exhaustedAllowedPotionSearch
+                        || phaseBBudget.IsCanceled || phaseBBudget.IsTimeExpired || totalExpanded >= stageNodeCeiling))
+                        break;
 
-                    if (phaseB.BoundaryReason == SearchBoundaryReason.TimeLimit)
+                    EnsureBestMaterializedBeforeReset();
+                    ResetSearchStateForNextPass(resources.NodeArena, resources.MainStateArena, resources.CompactStateArena, resources.Transposition, resources.Expander);
+
+                    int phaseBNodes = (int)Math.Max(1, stageNodeCeiling - totalExpanded);
+                    if (paidW640Rescue)
+                        phaseBNodes = Math.Min(phaseBNodes, w640MemberNodeCap);
+                    int potionWidth = ResolveStagePotionBeamWidth(stageWidth);
+                    if (paidW640Rescue && policy.MeasurePhasePerformance)
+                        policy.Diagnostics.Info($"SURVIVAL_W640_PAID structured={structured} expanded={totalExpanded} cap={phaseBNodes}");
+
+                    bool phaseAHasCleanWin = hasBaselineKey
+                        && baselineKey.Won
+                        && baselineKey.Survives
+                        && baselineKey.DeathSaveUseCount == 0
+                        && IsCleanTheftRecovery(in baselineKey, in hotPolicy);
+                    resources.Retention.RelaxZeroPotionReserve = !phaseAHasCleanWin;
+                    resources.Retention.MinZeroPotionReservePercent = phaseAHasCleanWin ? 0 : 25;
+                    bool phaseBAllowDeathSaveRescue = allowDeathSaveRescue
+                        && !(bestPass.HasVictory && bestPassKey.Survives && bestPassKey.DeathSaveUseCount == 0);
+                    resources.Retention.AllowDeathSaveRescue = phaseBAllowDeathSaveRescue;
+
+                    HotPassOutcome phaseB = RunBeamPass(
+                        rootBundle,
+                        in hotPolicy,
+                        in evalLookup,
+                        rootPotionCosts,
+                        passProfile,
+                        phaseBBudget,
+                        resources.NodeArena,
+                        ref resources.MainStateArena,
+                        ref resources.CompactStateArena,
+                        resources.Transposition,
+                        resources.Retention,
+                        resources.Expander,
+                        resources.RolloutEvaluator,
+                        beamWidth: potionWidth,
+                        maxNodesForPass: phaseBNodes,
+                        allowPaidOptionalPotions: true,
+                        allowZeroCostOptionalPotions: true,
+                        allowForcedPotions: allowForcedPotions,
+                        maxPotionUses: -1,
+                        disableTt: disableTt,
+                        evalMode: stageEvalMode,
+                        preferPotionBuckets: true,
+                        ref sharedIncumbent,
+                        progressCallback: progressCallback,
+                        phaseLabel: potionPhaseLabel,
+                        reviewedOffset: totalExpanded,
+                        enableTurnBoundaryRollouts: policy.EnableTurnBoundaryRollouts,
+                        rolloutHorizonTurns: rolloutHorizonTurns,
+                        allowDeathSaveRescue: phaseBAllowDeathSaveRescue,
+                        preferDefeatFallback: survivalOnly,
+                        horizonDiagnostics: policy.MeasurePhasePerformance ? policy.Diagnostics : null,
+                        retainDistinctContinuations: structured);
+
+                    resources.Retention.RelaxZeroPotionReserve = false;
+                    resources.Retention.MinZeroPotionReservePercent = 0;
+                    resources.Retention.AllowDeathSaveRescue = false;
+
+                    AccumulatePassTotals(phaseB,
+                        ref totalExpanded, ref totalTransitions, ref totalChoices, ref totalAllocated,
+                        ref totalGen0, ref totalGen1, ref totalGen2, ref totalGcPause, ref passCount, ref totalRolloutStats);
+                    exhaustedAllowedPotionSearch |= phaseB.ExhaustedAllowedPotionSearch;
+                    if (survivalOnly)
+                        survivalTruncations |= phaseB.Truncations;
+
+                    if (stageNumber == 1 && phaseB.BoundaryReason == SearchBoundaryReason.TimeLimit)
+                        stage1PhaseBTimedOut = true;
+
+                    HotRouteKey phaseBKey = phaseB.BestKey;
+                    if (!hasBestPass || IsBetterPassOutcome(in phaseB, in bestPass, in hotPolicy, survivalOnly))
                     {
-                        postBestBoundary = SearchBoundaryReason.TimeLimit;
-                    }
-                    else if (phaseB.BoundaryReason == SearchBoundaryReason.NodeLimit
-                        && postBestBoundary != SearchBoundaryReason.TimeLimit)
-                    {
-                        postBestBoundary = SearchBoundaryReason.NodeLimit;
-                    }
-                    else if (stageNumber > 1
-                        && phaseABoundaryReason is not (SearchBoundaryReason.TimeLimit or SearchBoundaryReason.NodeLimit)
-                        && phaseB.BoundaryReason is not (SearchBoundaryReason.TimeLimit or SearchBoundaryReason.NodeLimit))
-                    {
+                        potionHpSaved = phaseBKey.OptionalPaidPotionCount > 0
+                            ? HotPotionPolicy.HpSavedWholeHp(in baselineKey, in phaseBKey)
+                            : 0;
+                        hasBestPass = true;
+                        bestPass = phaseB;
+                        bestPassKey = phaseBKey;
+                        materializedBest = null;
+                        bestPassInArena = true;
                         postBestBoundary = SearchBoundaryReason.None;
                     }
+                    else
+                    {
+                        if (phaseB.HasBest && phaseBKey.OptionalPaidPotionCount > 0)
+                        {
+                            potionBranchesRejected++;
+                        }
+
+                        if (phaseB.BoundaryReason == SearchBoundaryReason.TimeLimit)
+                        {
+                            postBestBoundary = SearchBoundaryReason.TimeLimit;
+                        }
+                        else if (phaseB.BoundaryReason == SearchBoundaryReason.NodeLimit
+                            && postBestBoundary != SearchBoundaryReason.TimeLimit)
+                        {
+                            postBestBoundary = SearchBoundaryReason.NodeLimit;
+                        }
+                        else if (stageNumber > 1
+                            && phaseABoundaryReason is not (SearchBoundaryReason.TimeLimit or SearchBoundaryReason.NodeLimit)
+                            && phaseB.BoundaryReason is not (SearchBoundaryReason.TimeLimit or SearchBoundaryReason.NodeLimit))
+                        {
+                            postBestBoundary = SearchBoundaryReason.None;
+                        }
+                    }
+
+                    phaseBWasLosslesslyExhausted &= phaseB.WasLosslesslyExhausted;
                 }
 
-                return phaseAWasLosslesslyExhausted && phaseB.WasLosslesslyExhausted;
+                return phaseAWasLosslesslyExhausted && phaseBWasLosslesslyExhausted;
             }
 
             // =========================================================================
@@ -1312,7 +1344,8 @@ internal static class HotSearchCoordinator
         int rolloutHorizonTurns = 4,
         bool allowDeathSaveRescue = false,
         bool preferDefeatFallback = false,
-        SearchDiagnosticsSink? horizonDiagnostics = null)
+        SearchDiagnosticsSink? horizonDiagnostics = null,
+        bool retainDistinctContinuations = false)
     {
         Stopwatch passClock = Stopwatch.StartNew();
         int gen0Start = GC.CollectionCount(0);
@@ -1592,7 +1625,8 @@ internal static class HotSearchCoordinator
                                 preferPotionBuckets: false,
                                 useRolloutScores: false,
                                 turnLayer: 0,
-                                allowDeathSaveRescue: allowDeathSaveRescue);
+                                allowDeathSaveRescue: allowDeathSaveRescue,
+                                continuationArena: retainDistinctContinuations ? mainStateArena : null);
                         }
                         else
                         {
@@ -1648,7 +1682,8 @@ internal static class HotSearchCoordinator
                             preferPotionBuckets: false,
                             useRolloutScores: useSetupRollout,
                             turnLayer: 0,
-                            allowDeathSaveRescue: allowDeathSaveRescue);
+                            allowDeathSaveRescue: allowDeathSaveRescue,
+                            continuationArena: retainDistinctContinuations ? mainStateArena : null);
                         passTruncations |= DroppedCandidates(nextStepCandidates.Count, setupKept, beamWidth);
                         for (int i = 0; i < setupKept; i++)
                             currentTurnFrontier.Add(pruneOutBuf[i]);
@@ -1823,7 +1858,8 @@ internal static class HotSearchCoordinator
                         preferPotionBuckets: preferPotionBuckets,
                         useRolloutScores: false,
                         turnLayer: turnLayer,
-                        allowDeathSaveRescue: allowDeathSaveRescue);
+                        allowDeathSaveRescue: allowDeathSaveRescue,
+                        continuationArena: retainDistinctContinuations ? mainStateArena : null);
                     passTruncations |= DroppedCandidates(nextStepCandidates.Count, kept, effectiveMidTurnWidth);
 
                     activeFrontier.Clear();
@@ -2024,7 +2060,8 @@ internal static class HotSearchCoordinator
                             preferPotionBuckets: preferPotionBuckets,
                             useRolloutScores: false,
                             turnLayer: turnLayer,
-                            allowDeathSaveRescue: allowDeathSaveRescue);
+                            allowDeathSaveRescue: allowDeathSaveRescue,
+                            continuationArena: retainDistinctContinuations ? mainStateArena : null);
                     }
                     else
                     {
@@ -2104,7 +2141,8 @@ internal static class HotSearchCoordinator
                     preferPotionBuckets: preferPotionBuckets,
                     useRolloutScores: ranTurnBoundaryRollout,
                     turnLayer: turnLayer,
-                    allowDeathSaveRescue: allowDeathSaveRescue);
+                    allowDeathSaveRescue: allowDeathSaveRescue,
+                    continuationArena: retainDistinctContinuations ? mainStateArena : null);
                 passTruncations |= DroppedCandidates(nextTurnCandidates.Count, nextKept, effectiveTurnBoundaryWidth);
 
                 currentTurnFrontier.Clear();

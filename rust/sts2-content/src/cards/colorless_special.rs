@@ -1185,13 +1185,13 @@ pub fn on_play(
                     )?;
                 }
             }
-            if let Some(ext) = state.card_ext_mut(ctx.card) {
+            state.edit_card_costs(ctx.card, |ext| {
                 ext.push_local_energy_modifier(LocalEnergyModifier {
                     kind: LocalEnergyModifierKind::AddThisCombat,
                     amount: 1,
                     is_reduce_only: false,
                 });
-            }
+            });
             Ok(CardPlayOutcome::default())
         }
         CardId::Fuel => {
@@ -3511,28 +3511,28 @@ fn set_to_free_this_turn(state: &mut BattleState, handle: CardHandle) {
             c.temp_cost_override_this_turn_or_until_played = OptI16::some(0);
             state.mark_eot_card_cleanup_dirty();
         }
-        if let Some(ext) = state.card_ext_mut(handle) {
+        state.edit_card_costs(handle, |ext| {
             ext.push_local_energy_modifier(LocalEnergyModifier {
                 kind: LocalEnergyModifierKind::SetThisTurnOrUntilPlayed,
                 amount: 0,
                 is_reduce_only: false,
             });
-        }
+        });
     }
-    if let Some(ext) = state.card_ext_mut(handle) {
-        ext.temporary_star_costs.push(sts2_kernel::TemporaryStarCost::FREE_THIS_TURN);
-    }
+    state.edit_card_costs(handle, |ext| {
+        ext.push_temporary_star_cost(sts2_kernel::TemporaryStarCost::FREE_THIS_TURN);
+    });
 }
 
 fn make_free_this_combat(state: &mut BattleState, handle: CardHandle) {
-    if let Some(ext) = state.card_ext_mut(handle) {
-        ext.temporary_star_costs.push(sts2_kernel::TemporaryStarCost::FREE_THIS_COMBAT);
+    state.edit_card_costs(handle, |ext| {
+        ext.push_temporary_star_cost(sts2_kernel::TemporaryStarCost::FREE_THIS_COMBAT);
         ext.push_local_energy_modifier(LocalEnergyModifier {
             kind: LocalEnergyModifierKind::FreeThisCombat,
             amount: 0,
             is_reduce_only: false,
         });
-    }
+    });
 }
 
 fn set_temporary_cost_override_this_turn_or_until_played(
@@ -3543,13 +3543,13 @@ fn set_temporary_cost_override_this_turn_or_until_played(
     if let Some(c) = state.card_mut(handle) {
         c.temp_cost_override_this_turn_or_until_played = OptI16::some_clamped(cost);
     }
-    if let Some(ext) = state.card_ext_mut(handle) {
+    state.edit_card_costs(handle, |ext| {
         ext.push_local_energy_modifier(LocalEnergyModifier {
             kind: LocalEnergyModifierKind::SetThisTurnOrUntilPlayed,
             amount: cost,
             is_reduce_only: false,
         });
-    }
+    });
 }
 
 fn set_temporary_cost_override_this_combat(
@@ -3560,13 +3560,13 @@ fn set_temporary_cost_override_this_combat(
     if let Some(c) = state.card_mut(handle) {
         c.temp_cost_override_this_combat = OptI16::some_clamped(cost);
     }
-    if let Some(ext) = state.card_ext_mut(handle) {
+    state.edit_card_costs(handle, |ext| {
         ext.push_local_energy_modifier(LocalEnergyModifier {
             kind: LocalEnergyModifierKind::SetThisCombat,
             amount: cost,
             is_reduce_only: false,
         });
-    }
+    });
 }
 
 fn generate_existing_card_into_hand(
@@ -3667,16 +3667,11 @@ fn finish_offer_choice(
 ) -> Result<(), KernelError> {
     let chosen = selected.first().copied();
     for &cand in all_candidates {
-        let mut removed_pile = PileType::None;
         if let Some(c) = state.card_mut(cand) {
             c.temp_flags.remove(marker_flag);
-            if Some(cand) != chosen {
-                removed_pile = c.pile;
-                c.removed_from_state = true;
-            }
         }
-        if removed_pile != PileType::None {
-            state.invalidate_pile_hooks(sts2_kernel::state::pile_dirty_bit(removed_pile));
+        if Some(cand) != chosen {
+            card_pile::remove(state, cand);
         }
     }
     if let Some(h) = chosen {

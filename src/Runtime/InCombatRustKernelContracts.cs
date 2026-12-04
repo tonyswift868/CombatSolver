@@ -94,6 +94,7 @@ internal sealed record RustKernelCardDto(
     int? DeckCardHandle,
     int? CloneOfHandle,
     bool IsDupe,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool RemovedFromState,
     bool ExhaustOnNextPlay,
     int BaseReplayCount,
     int CapturedEnergyXValue,

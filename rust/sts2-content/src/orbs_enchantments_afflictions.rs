@@ -774,13 +774,13 @@ pub fn dispatch_enchantment_hook(
                             c.temp_cost_override_this_combat =
                                 sts2_kernel::OptI16::some_clamped(cost);
                         }
-                        if let Some(ext) = state.card_ext_mut(card) {
+                        state.edit_card_costs(card, |ext| {
                             ext.push_local_energy_modifier(LocalEnergyModifier {
                                 kind: LocalEnergyModifierKind::SetThisCombat,
                                 amount: cost,
                                 is_reduce_only: false,
                             });
-                        }
+                        });
                     }
                 }
             }
@@ -790,13 +790,13 @@ pub fn dispatch_enchantment_hook(
             if slot == HookSlot::BeforeFlush
                 && state.card(card).is_some_and(|c| c.pile == PileType::Hand)
             {
-                if let Some(ext) = state.card_ext_mut(card) {
+                state.edit_card_costs(card, |ext| {
                     ext.push_local_energy_modifier(LocalEnergyModifier {
                         kind: LocalEnergyModifierKind::AddUntilPlayed,
                         amount: -1,
                         is_reduce_only: false,
                     });
-                }
+                });
             }
             Ok(HookResult::default())
         }

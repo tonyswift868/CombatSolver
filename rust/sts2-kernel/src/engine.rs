@@ -54,6 +54,11 @@ impl CombatEngine {
         state.player.counters.death_save_potion_hp_restored = 0;
         state.player.counters.show_off_rewards = 0;
         state.player.counters.show_off_growth_events = 0;
+        state.semantic_history.shuffle_event_count = 0;
+        state.semantic_history.player_recovered_hp = 0;
+        state.semantic_history.anger_copies_generated = 0;
+        state.semantic_history.cost_overflow_order.clear();
+        state.semantic_history.monster_log_overflow_order.clear();
         if let Some(pc) = state.player_creature_mut() {
             pc.cumulative_hp_lost = 0;
         }
@@ -84,7 +89,7 @@ impl CombatEngine {
                 ..deck_card
             };
             if let Some(mut ext) = state.card_ext(deck_card.ext_index).cloned() {
-                ext.temporary_star_costs.clear();
+                ext.retain_temporary_star_costs(|_| false);
                 let idx = state.card_extensions.len() as u32;
                 state.card_extensions.push(ext);
                 copy.ext_index = Some(idx);
@@ -198,7 +203,7 @@ impl CombatEngine {
                                             {
                                                 m.next_move_id = Some(f.clone());
                                                 m.next_move_can_transition_away = true;
-                                                m.state_log_ids.push(f);
+                                                state.append_monster_log(eh, f);
                                                 false
                                             } else {
                                                 m.next_move_id = None;
@@ -1312,8 +1317,11 @@ impl CombatEngine {
             c.temp_cost_override_this_turn_or_until_played = OptI16::NONE;
             if let Some(ext_idx) = c.ext_index {
                 let ext = &mut state.card_extensions[ext_idx as usize];
-                ext.local_energy_modifiers.retain(|m| !m.kind.clears_after_play());
-                ext.temporary_star_costs.retain(|m| !m.clears_when_card_is_played);
+                ext.retain_energy_modifiers(|m| !m.kind.clears_after_play());
+                ext.retain_temporary_star_costs(|m| !m.clears_when_card_is_played);
+                if !ext.has_cost_overflow() {
+                    state.semantic_history.cost_overflow_order.retain(|&entry| entry != card_handle);
+                }
             }
         }
     }
@@ -2679,6 +2687,12 @@ impl CombatEngine {
             }
         }
         state.eot_card_cleanup_dirty.0 = skipped_non_combat_dirty;
+        if !state.semantic_history.cost_overflow_order.is_empty() {
+            let mut order = std::mem::take(&mut state.semantic_history.cost_overflow_order);
+            order.retain(|&handle| state.card(handle).and_then(|card| state.card_ext(card.ext_index))
+                .is_some_and(crate::CardExtension::has_cost_overflow));
+            state.semantic_history.cost_overflow_order = order;
+        }
         Self::reset_turn_counters(state);
     }
 
@@ -2697,9 +2711,9 @@ impl CombatEngine {
         }
         if let Some(idx) = card.ext_index {
             let ext = &mut extensions[idx as usize];
-            ext.local_energy_modifiers.retain(|m| !m.kind.clears_at_end_of_turn());
+            ext.retain_energy_modifiers(|m| !m.kind.clears_at_end_of_turn());
             let len = ext.temporary_star_costs.len();
-            ext.temporary_star_costs.retain(|m| !m.clears_when_turn_ends);
+            ext.retain_temporary_star_costs(|m| !m.clears_when_turn_ends);
             changed |= len != ext.temporary_star_costs.len();
         }
         changed

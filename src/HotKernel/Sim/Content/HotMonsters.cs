@@ -2474,7 +2474,7 @@ internal static class HotMonsters
                 ReapplyEnchantmentOnDowngrade(ref card, rules);
             }
 
-            next[cursor++] = new HotDampenEntry(card.CardUid, origUpg, dampenIdx);
+            next[cursor++] = new HotDampenEntry(card.CardUid, origUpg);
         }
 
         cold = cold == null

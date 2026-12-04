@@ -1809,6 +1809,8 @@ fn pack_unpack_roundtrip_preserves_compact_cards_and_counters() {
             cost: 1,
             ..sts2_kernel::TemporaryStarCost::FREE_THIS_TURN
         }],
+        structural_star_cost_override: None,
+        unmerged_local_energy_modifiers: Vec::new(),
         local_energy_modifiers: vec![LocalEnergyModifier {
             kind: LocalEnergyModifierKind::AddThisTurn,
             amount: -1,
@@ -1852,6 +1854,8 @@ fn pack_unpack_roundtrip_preserves_compact_cards_and_counters() {
     // Seed an existing card_extension entry to verify in-place reuse does not leak stale fields.
     restored.card_extensions.push(CardExtension {
         temporary_star_costs: vec![sts2_kernel::TemporaryStarCost::FREE_THIS_COMBAT],
+        structural_star_cost_override: None,
+        unmerged_local_energy_modifiers: Vec::new(),
         local_energy_modifiers: vec![LocalEnergyModifier {
             kind: LocalEnergyModifierKind::FreeThisCombat,
             amount: 0,
@@ -2733,6 +2737,8 @@ fn eval_features_sandpit_wuppy_sovereign_blade_and_fool() {
     pf.insert("SovereignBlade._damage", FieldValue::Int(25));
     s_blade.card_extensions.push(CardExtension {
         temporary_star_costs: Vec::new(),
+        structural_star_cost_override: None,
+        unmerged_local_energy_modifiers: Vec::new(),
         local_energy_modifiers: Vec::new(),
         enchantment: None,
         private_fields: pf,
@@ -3303,4 +3309,480 @@ fn audit_pocketwatch_next_turn_draw_changes_signature_retention() {
         "3-card Pocketwatch route should keep its own signature seat"
     );
     assert_eq!(options[4] - options[3], 3);
+}
+
+#[test]
+fn packed_structure_input_distinguishes_reshuffle_from_random_insertion() {
+    use sts2_kernel::commands::card_pile;
+    use sts2_types::CardPilePosition;
+
+    let mut root = build_combat(
+        CharacterId::Ironclad, &[], &[], &[], &[(MonsterId::Nibbit, 40)],
+        RoomType::Monster, "PACK-SHUFFLE-INPUT",
+    );
+    let content = Sts2Content;
+    let card = card_pile::create_card_in_combat(&mut root, &content, CardId::StrikeIronclad, 0).unwrap();
+    let mut reshuffle = root.clone();
+    card_pile::add_sync(&mut reshuffle, card, PileType::Discard, CardPilePosition::Bottom);
+    card_pile::shuffle(&mut reshuffle, &content).unwrap();
+
+    let mut insertion = root;
+    card_pile::add_sync(&mut insertion, card, PileType::Draw, CardPilePosition::Random);
+    assert_eq!(reshuffle.player.draw, insertion.player.draw);
+    assert_eq!(reshuffle.run_rngs, insertion.run_rngs);
+
+    let mut scratch = empty_scratch_state(reshuffle.static_ctx.clone());
+    for (branch, expected) in [(&reshuffle, 1), (&insertion, 0)] {
+        let mut bytes = Vec::new();
+        pack_state(&branch.clone(), &mut bytes);
+        unsafe { unpack_state(&bytes, &branch.static_ctx, &mut scratch) }.unwrap();
+        let wire = serde_json::to_value(export_live_state(&scratch).unwrap()).unwrap();
+        assert_eq!(wire["semanticHistory"]["shuffleEventCount"], expected);
+    }
+}
+
+#[test]
+fn packed_structure_input_preserves_cross_card_cost_overflow_order() {
+    use sts2_kernel::{commands::card_pile, snapshot::import_live_state};
+    use sts2_types::CardPilePosition;
+
+    let mut root = build_combat(
+        CharacterId::Ironclad, &[], &[], &[], &[(MonsterId::Nibbit, 40)],
+        RoomType::Monster, "PACK-COST-INPUT",
+    );
+    let content = Sts2Content;
+    let cards = [CardId::StrikeIronclad, CardId::DefendIronclad].map(|id| {
+        let handle = card_pile::create_card_in_combat(&mut root, &content, id, 0).unwrap();
+        card_pile::add_sync(&mut root, handle, PileType::Hand, CardPilePosition::Bottom);
+        handle.0
+    });
+    let mut wire = serde_json::to_value(export_live_state(&root).unwrap()).unwrap();
+    for card in wire["cards"].as_array_mut().unwrap() {
+        card["temporaryStarCosts"] = serde_json::json!([
+            {"cost": 0, "clearsWhenTurnEnds": false, "clearsWhenCardIsPlayed": true},
+            {"cost": 0, "clearsWhenTurnEnds": false, "clearsWhenCardIsPlayed": false}
+        ]);
+    }
+
+    let mut scratch = empty_scratch_state(root.static_ctx.clone());
+    for order in [cards, [cards[1], cards[0]]] {
+        wire["semanticHistory"]["costOverflowOrder"] = serde_json::json!(order);
+        let branch = import_live_state(&serde_json::from_value(wire.clone()).unwrap(), &content).unwrap();
+        let mut bytes = Vec::new();
+        pack_state(&branch.clone(), &mut bytes);
+        unsafe { unpack_state(&bytes, &branch.static_ctx, &mut scratch) }.unwrap();
+        let actual = serde_json::to_value(export_live_state(&scratch).unwrap()).unwrap();
+        assert_eq!(actual["semanticHistory"]["costOverflowOrder"], serde_json::json!(order));
+    }
+}
+
+
+#[test]
+fn cost_mutations_keep_author_order_through_promotion_and_expiration() {
+    use sts2_kernel::{LocalEnergyModifier, TemporaryStarCost, commands::card_pile};
+    use sts2_types::{CardPilePosition, LocalEnergyModifierKind};
+
+    let mut root = build_combat(
+        CharacterId::Ironclad, &[], &[], &[], &[(MonsterId::Nibbit, 40)],
+        RoomType::Monster, "PACK-COST-LIFECYCLE",
+    );
+    let content = Sts2Content;
+    let [first, second] = [CardId::StrikeIronclad, CardId::DefendIronclad].map(|id| {
+        let h = card_pile::create_card_in_combat(&mut root, &content, id, 0).unwrap();
+        card_pile::add_sync(&mut root, h, PileType::Hand, CardPilePosition::Bottom);
+        h
+    });
+    let free_for_turn = TemporaryStarCost {
+        clears_when_card_is_played: true,
+        ..TemporaryStarCost::FREE_THIS_TURN
+    };
+    let promote = |state: &mut BattleState, card| {
+        state.edit_card_costs(card, |ext| {
+            ext.temporary_star_costs.push(TemporaryStarCost::FREE_THIS_COMBAT);
+            ext.temporary_star_costs.push(free_for_turn);
+        });
+    };
+    let mut forward = root.clone();
+    let mut reverse = root.clone();
+    for (state, order) in [(&mut forward, [first, second]), (&mut reverse, [second, first])] {
+        for card in order {
+            promote(state, card);
+        }
+        assert_eq!(state.semantic_history.cost_overflow_order, order);
+    }
+    assert_eq!(
+        sts2_search::packer::hash_canonical_key(&forward),
+        sts2_search::packer::hash_canonical_key(&reverse),
+    );
+
+    let mut repeat = root;
+    for _ in 0..5 {
+        repeat.edit_card_costs(first, |ext| ext.push_local_energy_modifier(LocalEnergyModifier {
+            kind: LocalEnergyModifierKind::AddThisTurn,
+            amount: 1,
+            is_reduce_only: false,
+        }));
+    }
+    let ext_index = repeat.card(first).unwrap().ext_index;
+    let expanded = repeat.card_ext(ext_index).unwrap();
+    assert_eq!(expanded.local_energy_modifiers[0].amount, 5);
+    assert_eq!(expanded.structural_energy_modifiers().len(), 5);
+    assert_eq!(repeat.semantic_history.cost_overflow_order, [first]);
+
+    let mut bytes = Vec::new();
+    pack_state(&repeat, &mut bytes);
+    let mut scratch = empty_scratch_state(repeat.static_ctx.clone());
+    unsafe { unpack_state(&bytes, &repeat.static_ctx, &mut scratch) }.unwrap();
+    assert_eq!(scratch.semantic_history.cost_overflow_order, [first]);
+    assert_eq!(scratch.card_ext(ext_index), Some(expanded));
+    CombatEngine::end_player_turn(&mut scratch, &content).unwrap();
+    assert!(scratch.semantic_history.cost_overflow_order.is_empty());
+    assert!(scratch.card_ext(ext_index).unwrap().structural_energy_modifiers().is_empty());
+}
+
+#[test]
+fn structural_recovery_and_anger_counters_are_root_local() {
+    use sts2_kernel::commands::{card_pile, creature};
+    use sts2_types::{CardPilePosition, Dec};
+
+    let mut state = build_combat(
+        CharacterId::Ironclad, &[], &[], &[], &[(MonsterId::Nibbit, 40)],
+        RoomType::Monster, "PACK-ACTUAL-COMBAT-EVENTS",
+    );
+    let content = Sts2Content;
+    let player = state.player.creature_handle;
+    let max_hp = state.player.max_hp;
+    creature::set_current_hp(&mut state, &content, player, Dec::from_i32(max_hp - 1)).unwrap();
+    creature::heal(&mut state, &content, player, Dec::TWO).unwrap();
+    creature::heal(&mut state, &content, player, Dec::TWO).unwrap();
+    let rage = card_pile::create_card_in_combat(&mut state, &content, CardId::Anger, 0).unwrap();
+    card_pile::add_sync(&mut state, rage, PileType::Hand, CardPilePosition::Bottom);
+    let target = state.enemy_handles[0];
+    CombatEngine::play_card(&mut state, &content, rage, Some(target), &mut Default::default()).unwrap();
+
+    let mut bytes = Vec::new();
+    pack_state(&state, &mut bytes);
+    let mut scratch = empty_scratch_state(state.static_ctx.clone());
+    unsafe { unpack_state(&bytes, &state.static_ctx, &mut scratch) }.unwrap();
+    assert_eq!(scratch.player.current_hp, max_hp);
+    assert_eq!(scratch.semantic_history.player_recovered_hp, 1);
+    assert_eq!(scratch.semantic_history.anger_copies_generated, 1);
+}
+
+#[test]
+fn monster_log_overflow_remembers_first_promotion_instead_of_enemy_order() {
+    use std::borrow::Cow;
+
+    let mut root = build_combat(
+        CharacterId::Ironclad, &[], &[], &[],
+        &[(MonsterId::FuzzyWurmCrawler, 40), (MonsterId::FuzzyWurmCrawler, 40)],
+        RoomType::Monster, "PACK-MONSTER-LOG-ORDER",
+    );
+    let content = Sts2Content;
+    let first = root.enemy_handles[0];
+    let second = root.enemy_handles[1];
+    for handle in [first, second] {
+        let m = root.creature_mut(handle).unwrap().monster.as_mut().unwrap();
+        m.current_state_id = Cow::Borrowed("INHALE");
+        m.next_move_id = Some(Cow::Borrowed("INHALE"));
+        m.next_move_can_transition_away = true;
+        m.performed_first_move = true;
+        m.state_log_ids = [
+            "FIRST_ACID_GOOP", "INHALE", "ACID_GOOP", "FIRST_ACID_GOOP",
+            "INHALE", "ACID_GOOP", "FIRST_ACID_GOOP", "INHALE",
+        ].into_iter().map(Cow::Borrowed).collect();
+    }
+
+    let mut scratch = empty_scratch_state(root.static_ctx.clone());
+    for order in [[first, second], [second, first]] {
+        let mut branch = root.clone();
+        for handle in order {
+            content.monster_roll_move(&mut branch, handle).unwrap();
+        }
+        let mut bytes = Vec::new();
+        pack_state(&branch, &mut bytes);
+        unsafe { unpack_state(&bytes, &branch.static_ctx, &mut scratch) }.unwrap();
+        for handle in order {
+            assert_eq!(scratch.creature(handle).unwrap().monster.as_ref().unwrap().state_log_ids.len(), 9);
+        }
+        assert_eq!(scratch.semantic_history.monster_log_overflow_order, order);
+    }
+}
+
+fn review_559d_make_card(state: &mut BattleState, id: CardId, pile: PileType) -> CardHandle {
+    use sts2_kernel::commands::card_pile;
+    let handle = card_pile::create_card_in_combat(state, &Sts2Content, id, 0).unwrap();
+    card_pile::add_sync(state, handle, pile, sts2_types::CardPilePosition::Bottom);
+    handle
+}
+
+fn review_559d_pack_restore(state: &BattleState) -> BattleState {
+    let mut bytes = Vec::new();
+    pack_state(state, &mut bytes);
+    let mut restored = empty_scratch_state(state.static_ctx.clone());
+    unsafe { unpack_state(&bytes, &state.static_ctx, &mut restored) }.unwrap();
+    restored
+}
+
+#[test]
+fn review_559d_removed_cost_overflow_snapshot_can_resume() {
+    use sts2_kernel::{commands::card_pile, snapshot::import_live_state};
+    use sts2_types::CardPilePosition;
+
+    let mut state = build_combat(
+        CharacterId::Ironclad,
+        &[CardId::Midnight, CardId::FiendFire, CardId::DefendIronclad, CardId::DefendIronclad,
+          CardId::DefendIronclad, CardId::DefendIronclad, CardId::DefendIronclad],
+        &[], &[], &[(MonsterId::ThievingHopper, 79)], RoomType::Monster, "REVIEW-559D-THEFT",
+    );
+    let content = Sts2Content;
+    let opening: Vec<_> = state.player.hand.iter().chain(&state.player.draw).copied().collect();
+    let mut victim = None;
+    let mut fire = None;
+    for handle in opening {
+        let id = state.card(handle).unwrap().id;
+        match id {
+            CardId::Midnight => {
+                victim = Some(handle);
+                card_pile::add_sync(&mut state, handle, PileType::Draw, CardPilePosition::Bottom);
+            },
+            CardId::FiendFire => {
+                fire = Some(handle);
+                card_pile::add_sync(&mut state, handle, PileType::Hand, CardPilePosition::Bottom);
+            },
+            _ => card_pile::add_sync(&mut state, handle, PileType::Hand, CardPilePosition::Bottom),
+        }
+    }
+    let victim = victim.unwrap();
+    let hopper = state.enemy_handles[0];
+    assert_eq!(
+        state.creature(hopper).unwrap().monster.as_ref().unwrap().next_move_id.as_deref(),
+        Some("THIEVERY_MOVE"),
+    );
+    CombatEngine::play_card(&mut state, &content, fire.unwrap(), Some(hopper), &mut Default::default()).unwrap();
+    let layers = state.card_ext(state.card(victim).unwrap().ext_index).unwrap().structural_energy_modifiers();
+    assert!(layers.len() > 4, "Fiend Fire must promote Midnight's real cost layers: {layers:?}");
+    assert_eq!(state.semantic_history.cost_overflow_order, [victim]);
+    eprintln!("Fiend Fire gave Midnight {} cost layers before Thievery", layers.len());
+     CombatEngine::end_player_turn(&mut state, &content).unwrap();
+    assert!(state.card(victim).unwrap().removed_from_state);
+    let restored = review_559d_pack_restore(&state);
+    let exported = export_live_state(&restored).unwrap();
+    assert!(exported.cards.iter().all(|card| card.handle != victim.0 as i32));
+    let imported = import_live_state(&exported, &content);
+    assert!(
+        imported.is_ok(),
+        "a snapshot of a live fight after Thievery must import: card={victim:?}, costOverflowOrder={:?}, import_error={:?}",
+        exported.semantic_history.cost_overflow_order,
+        imported.err().map(|error| error.to_string()),
+    );
+    assert!(!exported.semantic_history.cost_overflow_order.unwrap().contains(&victim.0));
+}
+
+
+#[test]
+fn card_removal_clears_overflow_but_exhaust_preserves_it() {
+    use sts2_kernel::{LocalEnergyModifier, commands::card_pile, snapshot::import_live_state};
+    use sts2_types::LocalEnergyModifierKind;
+
+    fn promote(state: &mut BattleState, handle: CardHandle) {
+        for _ in 0..5 {
+            state.edit_card_costs(handle, |ext| ext.push_local_energy_modifier(LocalEnergyModifier {
+                kind: LocalEnergyModifierKind::SetThisCombat,
+                amount: 0,
+                is_reduce_only: false,
+            }));
+        }
+        assert!(state.semantic_history.cost_overflow_order.contains(&handle));
+    }
+
+    fn round_trip(state: &BattleState, handle: CardHandle, retained: bool) {
+        let restored = review_559d_pack_restore(state);
+        assert_eq!(restored.semantic_history.cost_overflow_order.contains(&handle), retained);
+        let dto = export_live_state(&restored).unwrap();
+        let imported = import_live_state(&dto, &Sts2Content).unwrap();
+        assert_eq!(imported.semantic_history.cost_overflow_order.contains(&handle), retained);
+        assert_eq!(imported.card(handle).is_some(), retained);
+    }
+
+    let content = Sts2Content;
+    let mut state = build_combat(
+        CharacterId::Ironclad, &[], &[], &[PotionId::AttackPotion],
+        &[(MonsterId::Nibbit, 80)], RoomType::Monster, "CARD-REMOVAL-COST-ORDER",
+    );
+    let exhausted = review_559d_make_card(&mut state, CardId::DefendIronclad, PileType::Hand);
+    promote(&mut state, exhausted);
+    card_pile::exhaust(&mut state, &content, exhausted, false).unwrap();
+    assert!(state.player.exhaust.contains(&exhausted));
+    round_trip(&state, exhausted, true);
+
+    let dupe = review_559d_make_card(&mut state, CardId::StrikeIronclad, PileType::Hand);
+    state.card_mut(dupe).unwrap().temp_flags.insert(CardTempFlags::IS_DUPE);
+    promote(&mut state, dupe);
+    CombatEngine::move_to_result_pile_without_playing(&mut state, &content, dupe).unwrap();
+    assert!(state.card(dupe).unwrap().removed_from_state);
+    round_trip(&state, dupe, false);
+
+    let original = review_559d_make_card(&mut state, CardId::DefendIronclad, PileType::Hand);
+    promote(&mut state, original);
+    let replacement = sts2_kernel::commands::card::transform_with_upgrade(
+        &mut state, &content, original, CardId::Bash, 0,
+    ).unwrap().unwrap();
+    assert!(state.player.hand.contains(&replacement));
+    round_trip(&state, original, false);
+
+    let player = state.player.creature_handle;
+    let StepOutcome::NeedsChoice(offer) =
+        CombatEngine::use_potion(&mut state, &content, 0, Some(player), &mut Default::default()).unwrap()
+    else {
+        panic!("expected Attack Potion offers");
+    };
+    let offered = offer.candidates[0];
+    promote(&mut state, offered);
+    CombatEngine::resume_choice(&mut state, &content, &[]).unwrap();
+    assert!(state.card(offered).unwrap().removed_from_state);
+    round_trip(&state, offered, false);
+    round_trip(&state, exhausted, true);
+}
+
+#[test]
+fn dampen_key_uses_caster_set_and_pre_downgrade_level() {
+    use sts2_content::powers::batch_a_m::dampen_add_caster;
+    use sts2_kernel::{commands::{card_pile, power}, snapshot::import_live_state};
+    use sts2_search::packer::hash_canonical_key;
+    use sts2_types::{CardPilePosition, Dec, PowerId};
+
+    let content = Sts2Content;
+    let root = build_combat(
+        CharacterId::Necrobinder, &[], &[], &[],
+        &[(MonsterId::MagiKnight, 80), (MonsterId::MagiKnight, 80), (MonsterId::Nibbit, 80)],
+        RoomType::Elite, "DAMPEN-KEY-NATIVE-STATE",
+    );
+    let a = root.enemy_handles[0];
+    let b = root.enemy_handles[1];
+    let unrelated = root.enemy_handles[2];
+    let player = root.player.creature_handle;
+    let branch = |cas: &[CreatureHandle], orig: i32, remove_first| {
+        let mut state = root.clone();
+        let card = card_pile::create_card_in_combat(&mut state, &content, CardId::DingyDagger, orig).unwrap();
+        card_pile::add_sync(&mut state, card, PileType::Hand, CardPilePosition::Bottom);
+        assert_eq!(state.card(card).unwrap().upgrade_level, orig);
+        power::apply(&mut state, &content, PowerId::DexterityPower, unrelated, Dec::TWO, Some(unrelated), None).unwrap();
+        if remove_first {
+            power::remove_by_id(&mut state, &content, unrelated, PowerId::DexterityPower).unwrap();
+        }
+        let index = power::apply(&mut state, &content, PowerId::DampenPower, player, Dec::ONE, Some(a), None)
+            .unwrap().unwrap();
+        let handle = state.creature(player).unwrap().powers[index].handle;
+        for &caster in cas {
+            dampen_add_caster(&mut state, player, handle, caster);
+        }
+        if !remove_first {
+            power::remove_by_id(&mut state, &content, unrelated, PowerId::DexterityPower).unwrap();
+        }
+        let mut restored = review_559d_pack_restore(&state);
+        let key = hash_canonical_key(&state);
+        assert_eq!(hash_canonical_key(&restored), key);
+        assert_eq!(restored.card(card).unwrap().upgrade_level, 0);
+        let dto = export_live_state(&restored).unwrap();
+        let imported = import_live_state(&dto, &content).unwrap();
+        let private = |state: &BattleState| {
+            let power = state.creature(player).unwrap().powers.iter().find(|p| p.id == PowerId::DampenPower).unwrap();
+            state.power_extensions[power.ext_index.unwrap() as usize].private_fields.clone()
+        };
+        assert_eq!(private(&restored), private(&imported));
+        power::remove_by_id(&mut restored, &content, player, PowerId::DampenPower).unwrap();
+        assert_eq!(restored.card(card).unwrap().upgrade_level, orig);
+        key
+    };
+
+    let left = branch(&[a, b], 1, true);
+    let right = branch(&[b, a], 1, false);
+    let other_caster = branch(&[b], 1, true);
+    let other_level = branch(&[a, b], 2, true);
+    eprintln!("Dampen keys: same native state {left:?}/{right:?}, caster {other_caster:?}, level {other_level:?}");
+    assert_eq!(left, right, "the native caster set has no insertion order");
+    assert_ne!(left, other_caster);
+    assert_ne!(left, other_level);
+}
+
+#[test]
+fn removed_history_course_source_can_resume_from_a_live_snapshot() {
+    use sts2_kernel::{commands::{card_pile, power}, hooks, snapshot::import_live_state};
+    use sts2_types::{Dec, PowerId};
+
+    let content = Sts2Content;
+    let mut state = build_combat(
+        CharacterId::Ironclad, &[], &[RelicId::HistoryCourse], &[],
+        &[(MonsterId::Nibbit, 80)], RoomType::Monster, "HISTORY-COURSE-REMOVED",
+    );
+    let player = state.player.creature_handle;
+    let enemy = state.enemy_handles[0];
+    let thrash = review_559d_make_card(&mut state, CardId::Thrash, PileType::Hand);
+    let strike = review_559d_make_card(&mut state, CardId::StrikeIronclad, PileType::Hand);
+    power::apply(&mut state, &content, PowerId::WeakPower, player, Dec::ONE, Some(enemy), None).unwrap();
+    CombatEngine::play_card(&mut state, &content, thrash, Some(enemy), &mut Default::default()).unwrap();
+    assert_eq!(state.player.exhaust.as_slice(), &[strike]);
+    card_pile::remove(&mut state, thrash);
+    power::remove_by_id(&mut state, &content, player, PowerId::WeakPower).unwrap();
+    power::apply(&mut state, &content, PowerId::DoubleDamagePower, player, Dec::ONE, Some(player), None).unwrap();
+    state.player.turn_number += 1;
+
+    let packed = review_559d_pack_restore(&state);
+    let snapshot = export_live_state(&packed).unwrap();
+    let imported = import_live_state(&snapshot, &content).unwrap();
+    for (label, mut resumed) in [("packed", packed), ("snapshot", imported)] {
+        let before = resumed.creature(enemy).unwrap().current_hp;
+        let has_source = resumed.card(thrash).is_some_and(|c| c.removed_from_state && c.pile == PileType::None);
+        let outcome = hooks::after_auto_pre_play_phase_entered(&mut resumed, &content);
+        let lost = before - resumed.creature(enemy).unwrap().current_hp;
+        eprintln!("{label}: removed source retained={has_source}, outcome={outcome:?}, damage={lost}");
+        assert!(has_source && !outcome.unwrap());
+        assert_eq!(lost, 34);
+    }
+}
+
+#[test]
+fn consumed_nightmare_template_keeps_lineage_without_a_live_cost_record() {
+    use sts2_content::powers::batch_n_z::nightmare_set_selected_card;
+    use sts2_kernel::{LocalEnergyModifier, commands::power, hooks, snapshot::import_live_state};
+    use sts2_types::{Dec, LocalEnergyModifierKind, PowerId};
+
+    let content = Sts2Content;
+    let mut state = build_combat(
+        CharacterId::Silent, &[], &[], &[],
+        &[(MonsterId::Nibbit, 80)], RoomType::Monster, "CONSUMED-NIGHTMARE",
+    );
+    let original = review_559d_make_card(&mut state, CardId::DefendSilent, PileType::Hand);
+    for _ in 0..5 {
+        state.edit_card_costs(original, |ext| ext.push_local_energy_modifier(LocalEnergyModifier {
+            kind: LocalEnergyModifierKind::SetThisCombat,
+            amount: 0,
+            is_reduce_only: false,
+        }));
+    }
+    let player = state.player.creature_handle;
+    let index = power::apply(
+        &mut state, &content, PowerId::NightmarePower, player, Dec::TWO, Some(player), None,
+    ).unwrap().unwrap();
+    let handle = state.creature(player).unwrap().powers[index].handle;
+    let template = nightmare_set_selected_card(&mut state, player, handle, original).unwrap();
+    assert!(state.semantic_history.cost_overflow_order.contains(&template));
+
+    hooks::before_hand_draw(&mut state, &content).unwrap();
+    let packed = review_559d_pack_restore(&state);
+    let dto = export_live_state(&packed).unwrap();
+    let imported = import_live_state(&dto, &content).unwrap();
+    for resumed in [&packed, &imported] {
+        let copies: Vec<_> = resumed.player.hand.iter().copied().filter(|&h| h != original).collect();
+        let live_cost = resumed.semantic_history.cost_overflow_order.contains(&template);
+        let retired = resumed.card(template).is_some_and(|c| c.removed_from_state);
+        eprintln!("Nightmare copies={}, retired source={retired}, source still in cost order={live_cost}", copies.len());
+        assert!(!live_cost && retired);
+        assert_eq!(copies.len(), 2);
+        for card in copies {
+            assert_eq!(resumed.card(card).unwrap().clone_of_handle.get(), Some(template));
+            assert!(resumed.semantic_history.cost_overflow_order.contains(&card));
+        }
+    }
 }

@@ -1022,7 +1022,7 @@ pub fn monster_roll_move(
             m_mut.current_state_id = Cow::Borrowed(next_id);
             m_mut.next_move_id = Some(Cow::Borrowed(next_id));
             m_mut.next_move_can_transition_away = can_transition;
-            m_mut.state_log_ids.push(Cow::Borrowed(next_id));
+            state.append_monster_log(creature, Cow::Borrowed(next_id));
         }
     }
     Ok(())
@@ -1990,17 +1990,17 @@ pub fn monster_resume_move_choice(
         chosen_power = Some((chosen_handle, power_id, amt));
     }
 
-    for c in &mut state.cards {
-        if c.pile == PileType::None
+    let offers: Vec<CardHandle> = state.cards.iter()
+        .filter(|c| !c.removed_from_state && c.pile == PileType::None
             && matches!(
                 c.id,
                 CardId::Disintegration | CardId::MindRot | CardId::Sloth | CardId::WasteAway
-            )
-        {
-            c.removed_from_state = true;
-        }
+            ))
+        .map(|c| c.handle)
+        .collect();
+    for offer in offers {
+        card_pile::remove(state, offer);
     }
-    state.invalidate_hook_cache();
 
     if let Some((chosen_handle, power_id, amt)) = chosen_power {
         let pc = state.player.creature_handle;

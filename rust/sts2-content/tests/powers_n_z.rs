@@ -1639,6 +1639,8 @@ fn v0114_nz_powers_no_energy_gain_tune_stretch_unmovable_panache_and_deferred_pa
             private_fields: Default::default(),
         }),
         temporary_star_costs: Vec::new(),
+        structural_star_cost_override: None,
+        unmerged_local_energy_modifiers: Vec::new(),
         local_energy_modifiers: Vec::new(),
         private_fields: Default::default(),
     });
@@ -1666,6 +1668,8 @@ fn v0114_nz_powers_no_energy_gain_tune_stretch_unmovable_panache_and_deferred_pa
             private_fields: Default::default(),
         }),
         temporary_star_costs: Vec::new(),
+        structural_star_cost_override: None,
+        unmerged_local_energy_modifiers: Vec::new(),
         local_energy_modifiers: Vec::new(),
         private_fields: Default::default(),
     });

@@ -159,8 +159,60 @@ internal static class HotKernelChecks
         VerifyHotCostModifiers();
         Console.WriteLine("[PASS] 7. HotCostModifiers inline merge, >4 cold overflow, turn-end & after-play expiration");
 
+        VerifyContinuationBackfill();
+        Console.WriteLine("[PASS] 8. W640 continuation retention keeps RNG, pile order, and potion usage distinct");
+
         Console.WriteLine($"ALL --check-hot-layout CHECKS PASSED in {sw.ElapsedMilliseconds} ms");
         return 0;
+    }
+
+    private static void VerifyContinuationBackfill()
+    {
+        using PackedStateArena states = new();
+        using HotNodeArena nodes = new();
+        using HotBeamRetention retention = new();
+        CombatHotState root = BuildPopulated30CardState(uidOffset: 100, dirtyPadding: false);
+
+        int MakeNode(CombatHotState state, long score, ushort potionMask = 0)
+        {
+            HotColdSidecar? cold = null;
+            Span<byte> buffer = states.Reserve(HotStatePacker.ComputePackedSize(in state));
+            int length = HotStatePacker.Pack(ref state, ref cold, buffer, canonicalize: true);
+            HotStateHandle handle = states.CommitReserved(length);
+            return nodes.AddNode(new HotSearchNode
+            {
+                Score = score,
+                StateHandle = handle,
+                Hash = HotHash.ComputeHash(states.GetSpan(handle), cold),
+                Cold = cold,
+                PotionMask = potionMask,
+            });
+        }
+
+        int first = MakeNode(root, 60);
+        int same = MakeNode(root, 50);
+        CombatHotState advanced = root;
+        HotRng.Advance(ref advanced.Rng[(int)HotRngStream.Shuffle], 1);
+        int differentRng = MakeNode(advanced, 40);
+        CombatHotState reordered = root;
+        int discard = HotPiles.ZoneStart(in reordered, HotPileKind.Discard);
+        (reordered.Cards[discard], reordered.Cards[discard + 1]) =
+            (reordered.Cards[discard + 1], reordered.Cards[discard]);
+        int differentDiscard = MakeNode(reordered, 30);
+        int differentPotionMask = MakeNode(root, 20, potionMask: 1);
+        int[] candidates = [first, same, differentRng, differentDiscard, differentPotionMask];
+        int[] output = new int[4];
+        HotSearchPolicy policy = default;
+
+        int count = retention.PruneLayer(candidates, nodes, 4, output, in policy);
+        Check(count == 4 && output.Contains(same), "Unstructured retention should still keep the higher-ranked duplicate.");
+        count = retention.PruneLayer(candidates, nodes, 4, output, in policy, continuationArena: states);
+        Check(count == 4 && !output.Contains(same) && output.Contains(differentRng)
+            && output.Contains(differentDiscard) && output.Contains(differentPotionMask),
+            "W640 continuation retention lost a native difference or failed to backfill.");
+        count = retention.PruneLayer([first, same, MakeNode(root, 40)], nodes, 2, output, in policy, continuationArena: states);
+        Check(count == 2 && output[0] == first && output[1] == same,
+            "W640 continuation retention should fill all seats when every candidate shares a key.");
     }
 
     private static CombatHotState BuildPopulated30CardState(ushort uidOffset, bool dirtyPadding)

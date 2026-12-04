@@ -285,6 +285,8 @@ fn exhaustive_1563_vanilla_entities_zero_unsupported() {
                 private_fields: Default::default(),
             }),
             temporary_star_costs: Vec::new(),
+            structural_star_cost_override: None,
+            unmerged_local_energy_modifiers: Vec::new(),
             local_energy_modifiers: Vec::new(),
             private_fields: Default::default(),
         });

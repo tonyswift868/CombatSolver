@@ -207,13 +207,13 @@ fn add_local_energy_modifier(
     if amount == 0 {
         return;
     }
-    if let Some(ext) = state.card_ext_mut(card) {
+    state.edit_card_costs(card, |ext| {
         ext.push_local_energy_modifier(LocalEnergyModifier {
             kind,
             amount,
             is_reduce_only: false,
         });
-    }
+    });
 }
 
 fn apply_nightmare_to_selected(
@@ -399,14 +399,14 @@ pub fn on_play(
                     continue;
                 }
                 card.temp_cost_override_this_turn_or_until_played = sts2_kernel::OptI16::some(0);
-                if let Some(ext) = state.card_ext_mut(h) {
+                state.edit_card_costs(h, |ext| {
                     ext.push_local_energy_modifier(LocalEnergyModifier {
                         kind: LocalEnergyModifierKind::SetThisTurnOrUntilPlayed,
                         amount: 0,
                         is_reduce_only: false,
                     });
-                    ext.temporary_star_costs.push(sts2_kernel::TemporaryStarCost::FREE_THIS_TURN);
-                }
+                    ext.push_temporary_star_cost(sts2_kernel::TemporaryStarCost::FREE_THIS_TURN);
+                });
             }
             power::apply(state, content, PowerId::NoDrawPower, owner, Dec::ONE, Some(owner), src)?;
             Ok(CardPlayOutcome::default())

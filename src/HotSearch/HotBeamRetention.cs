@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using CombatSolver.HotKernel;
 
 namespace CombatSolver.HotSearch;
 
@@ -37,6 +38,9 @@ internal sealed class HotBeamRetention : IDisposable
     private ulong[] _heapSigKeys;
     private byte[] _heapSigCounts;
     private int[] _heapSigWorstIdx;
+    private ContinuationComparer? _continuationComparer;
+    private HashSet<int>? _retainedContinuations;
+    private HashSet<int>? _retainedNodes;
     private int _capacity;
     private int _sigCapacity;
     private bool _disposed;
@@ -126,7 +130,8 @@ internal sealed class HotBeamRetention : IDisposable
         bool preferPotionBuckets = false,
         bool useRolloutScores = false,
         int turnLayer = 0,
-        bool allowDeathSaveRescue = false)
+        bool allowDeathSaveRescue = false,
+        PackedStateArena? continuationArena = null)
     {
         int n = candidates.Length;
         if (n == 0 || beamWidth <= 0)
@@ -210,12 +215,81 @@ internal sealed class HotBeamRetention : IDisposable
                 useRolloutScores,
                 effectiveRescue,
                 output.Slice(totalSelected, limit - totalSelected));
+            if (continuationArena is not null && count > picked)
+            {
+                PreferDistinctContinuations(
+                    slice, output.Slice(totalSelected, picked), arena, continuationArena);
+            }
             totalSelected += picked;
         }
 
         // 4. Deterministic final sort so subsequent expansion wave order is invariant.
         SortByPrimaryScoreDeterministic(output[..totalSelected], arena, useRolloutScores, policy.TheftPolicy == SolverTheftPolicy.PreserveResources);
         return totalSelected;
+    }
+
+    private void PreferDistinctContinuations(
+        ReadOnlySpan<int> ranked, Span<int> selected, HotNodeArena nodes, PackedStateArena states)
+    {
+        ContinuationComparer comparer = _continuationComparer ??= new();
+        comparer.Nodes = nodes;
+        comparer.States = states;
+        HashSet<int> continuations = _retainedContinuations ??= new(comparer);
+        continuations.Clear();
+        int kept = 0;
+        for (int i = 0; i < selected.Length; i++)
+        {
+            int node = selected[i];
+            if (continuations.Add(node))
+                selected[kept++] = node;
+        }
+
+        if (kept != selected.Length)
+        {
+            foreach (int node in ranked)
+            {
+                if (continuations.Add(node))
+                {
+                    selected[kept++] = node;
+                    if (kept == selected.Length)
+                        break;
+                }
+            }
+        }
+
+        if (kept != selected.Length)
+        {
+            HashSet<int> retainedNodes = _retainedNodes ??= [];
+            retainedNodes.Clear();
+            foreach (int node in selected[..kept])
+                retainedNodes.Add(node);
+            foreach (int node in ranked)
+            {
+                if (retainedNodes.Add(node))
+                {
+                    selected[kept++] = node;
+                    if (kept == selected.Length)
+                        break;
+                }
+            }
+        }
+        continuations.Clear();
+    }
+
+    private sealed class ContinuationComparer : IEqualityComparer<int>
+    {
+        public HotNodeArena Nodes = null!;
+        public PackedStateArena States = null!;
+
+        public int GetHashCode(int node) => Nodes.GetRef(node).Hash.GetHashCode();
+
+        public bool Equals(int x, int y)
+        {
+            ref readonly HotSearchNode a = ref Nodes.GetRef(x);
+            ref readonly HotSearchNode b = ref Nodes.GetRef(y);
+            return a.PotionMask == b.PotionMask && a.Hash == b.Hash && HotHash.PackedEquals(
+                States.GetSpan(a.StateHandle), a.Cold, States.GetSpan(b.StateHandle), b.Cold);
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

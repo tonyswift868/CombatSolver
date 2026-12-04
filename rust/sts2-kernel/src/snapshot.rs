@@ -10,7 +10,7 @@ use crate::state::{
 };
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use sts2_types::{
     AfflictionId, ArrowStatus, CardId, CardKeywords, CardType, CharacterId, CombatSide, Dec,
@@ -96,6 +96,8 @@ pub struct CardDto {
     pub deck_card_handle: Option<i32>,
     pub clone_of_handle: Option<i32>,
     pub is_dupe: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removed_from_state: bool,
     pub exhaust_on_next_play: bool,
     pub base_replay_count: i32,
     pub captured_energy_x_value: i32,
@@ -105,8 +107,12 @@ pub struct CardDto {
     pub costs_x_energy: bool,
     #[serde(default)]
     pub local_energy_modifiers: Vec<LocalEnergyModifierDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unmerged_local_energy_modifiers: Vec<LocalEnergyModifierDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temporary_star_costs: Option<Vec<crate::TemporaryStarCost>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structural_star_cost_override: Option<Vec<crate::TemporaryStarCost>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temporary_star_cost_override_this_turn: Option<i32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -322,6 +328,16 @@ pub struct ActorEventHistoryDto {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SemanticHistoryDto {
+    #[serde(default)]
+    pub shuffle_event_count: u32,
+    #[serde(default)]
+    pub player_recovered_hp: u32,
+    #[serde(default)]
+    pub anger_copies_generated: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_overflow_order: Option<Vec<u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monster_log_overflow_order: Option<Vec<u32>>,
     #[serde(default)]
     pub exhausts: Vec<ExhaustHistoryDto>,
     #[serde(default)]
@@ -853,6 +869,22 @@ fn export_field_value(fv: &FieldValue) -> FieldValueDto {
     }
 }
 
+fn import_cost_modifiers(modifiers: &[LocalEnergyModifierDto]) -> Result<Vec<LocalEnergyModifier>, KernelError> {
+    modifiers.iter().map(|m| Ok(LocalEnergyModifier {
+        kind: parse_local_energy_mod_kind(&m.kind)?,
+        amount: m.amount,
+        is_reduce_only: m.is_reduce_only,
+    })).collect()
+}
+
+fn export_cost_modifiers(modifiers: &[LocalEnergyModifier]) -> Vec<LocalEnergyModifierDto> {
+    modifiers.iter().map(|m| LocalEnergyModifierDto {
+        kind: local_energy_mod_kind_to_str(m.kind).to_owned(),
+        amount: m.amount,
+        is_reduce_only: m.is_reduce_only,
+    }).collect()
+}
+
 fn import_temporary_star_costs(card: &CardDto) -> Result<Vec<crate::TemporaryStarCost>, KernelError> {
     use crate::TemporaryStarCost;
 
@@ -1046,16 +1078,12 @@ pub fn import_live_state(
 
         let mut ext = CardExtension::default();
         ext.temporary_star_costs = import_temporary_star_costs(c)?;
-        for m in &c.local_energy_modifiers {
-            ext.local_energy_modifiers.push(LocalEnergyModifier {
-                kind: parse_local_energy_mod_kind(&m.kind)?,
-                amount: m.amount,
-                is_reduce_only: m.is_reduce_only,
-            });
-        }
+        ext.structural_star_cost_override.clone_from(&c.structural_star_cost_override);
+        ext.local_energy_modifiers = import_cost_modifiers(&c.local_energy_modifiers)?;
+        ext.unmerged_local_energy_modifiers = import_cost_modifiers(&c.unmerged_local_energy_modifiers)?;
         ext.enchantment = enchantment;
         ext.private_fields = import_fields(&c.private_fields)?;
-        let ext_index = if ext.is_empty() {
+        let ext_index = if ext.is_empty() && ext.unmerged_local_energy_modifiers.is_empty() && ext.structural_star_cost_override.is_none() {
             None
         } else {
             let idx = card_extensions.len() as u32;
@@ -1064,6 +1092,13 @@ pub fn import_live_state(
         };
 
         let local_kw = parse_keywords(&c.local_keywords, "cards[].localKeywords")?;
+        let pile = handle_to_pile.get(&c.handle).copied().unwrap_or(PileType::None);
+        if c.removed_from_state && pile != PileType::None {
+            return Err(KernelError::snapshot_import(
+                "cards[].removedFromState".to_owned(),
+                format!("removed card is still in a pile: {handle_u}"),
+            ));
+        }
 
         cards.push(CardInst {
             handle: CardHandle(handle_u),
@@ -1107,8 +1142,8 @@ pub fn import_live_state(
             temp_flags: flags,
             affliction,
             ext_index,
-            pile: handle_to_pile.get(&c.handle).copied().unwrap_or(PileType::None),
-            removed_from_state: false,
+            pile,
+            removed_from_state: c.removed_from_state,
             transform_into_after_play: None,
         });
     }
@@ -1224,7 +1259,14 @@ pub fn import_live_state(
             let pid = PowerId::from_model_id_str(&p.power_id)
                 .ok_or_else(|| KernelError::unsupported("Power", p.power_id.clone()))?;
             let _ = content.power_meta(pid)?;
-            let pf = import_fields(&p.private_fields)?;
+            let mut pf = import_fields(&p.private_fields)?;
+            if pid == PowerId::DampenPower
+                && let Some(FieldValue::CreatureHandleArray(casters) | FieldValue::IntArray(casters)) =
+                    pf.get_mut("DampenPower._casters")
+            {
+                casters.sort_unstable();
+                casters.dedup();
+            }
             let ext_index = if pid == PowerId::ImpaledPower || !pf.is_empty() {
                 let idx = power_extensions.len() as u32;
                 let mut ext = PowerExtension {
@@ -1434,7 +1476,12 @@ pub fn import_live_state(
         })
     };
 
-    let mut semantic_history = SemanticHistory::default();
+    let mut semantic_history = SemanticHistory {
+        shuffle_event_count: dto.semantic_history.shuffle_event_count,
+        player_recovered_hp: dto.semantic_history.player_recovered_hp,
+        anger_copies_generated: dto.semantic_history.anger_copies_generated,
+        ..Default::default()
+    };
     for e in &dto.semantic_history.exhausts {
         semantic_history.exhausts.push((
             parse_turn_key(&e.turn, "semanticHistory.exhausts[].turn.side")?,
@@ -1540,6 +1587,50 @@ pub fn import_live_state(
     };
     let init_tk = out_state.current_turn_key();
     out_state.semantic_history.refresh_turn_cache(&init_tk);
+    // Match HotRootBuilder: import the combat piles first; the input card table
+    // also contains the permanent deck and pre-registered history references.
+    if let Some(order) = &dto.semantic_history.cost_overflow_order {
+        let mut validated = Vec::with_capacity(order.len());
+        for &id in order {
+            let handle = CardHandle(id);
+            let has_overflow = out_state.card(handle)
+                .filter(|card| !card.removed_from_state)
+                .and_then(|card| out_state.card_ext(card.ext_index))
+                .is_some_and(crate::CardExtension::has_cost_overflow);
+            if !has_overflow || validated.contains(&handle) {
+                return Err(KernelError::snapshot_import(
+                    "semanticHistory.costOverflowOrder".to_owned(),
+                    format!("invalid or duplicate overflow card handle {id}"),
+                ));
+            }
+            validated.push(handle);
+        }
+        out_state.semantic_history.cost_overflow_order = validated;
+    } else {
+        let p = &out_state.player;
+        let detached = out_state.creatures.iter()
+            .filter(|c| !c.is_detached)
+            .flat_map(|c| &c.powers)
+            .filter(|power| power.id == PowerId::NightmarePower && power.amount != 0)
+            .filter_map(|power| out_state.power_extensions.get(power.ext_index? as usize))
+            .filter_map(|ext| match ext.private_fields.get("NightmarePower._selectedCard") {
+                Some(FieldValue::CardHandle(handle)) => Some(CardHandle(*handle as u32)),
+                _ => None,
+            });
+        out_state.semantic_history.cost_overflow_order = p.hand.iter()
+            .chain(&p.draw).chain(&p.discard).chain(&p.exhaust).chain(&p.play)
+            .copied()
+            .chain(detached)
+            .filter(|&handle| out_state.card(handle).and_then(|card| out_state.card_ext(card.ext_index))
+                .is_some_and(crate::CardExtension::has_cost_overflow))
+            .collect();
+    }
+    out_state.semantic_history.monster_log_overflow_order = match &dto.semantic_history.monster_log_overflow_order {
+        Some(order) => order.iter().map(|&id| CreatureHandle(id)).collect(),
+        None => out_state.enemy_handles.iter().copied().filter(|&handle|
+            out_state.creature(handle).and_then(|enemy| enemy.monster.as_ref()).is_some_and(|monster|
+                monster.state_log_ids.len() > crate::state::AUTHOR_INLINE_MONSTER_LOG_SIZE)).collect(),
+    };
     out_state.recompute_handle_layout();
     Ok(out_state)
 }
@@ -1578,10 +1669,33 @@ pub fn export_live_state(state: &BattleState) -> Result<LiveStateJson, KernelErr
         );
     }
 
+    // A live clone or History Course can still refer to a card outside combat.
+    let history_sources = state.player.relics.iter()
+        .filter(|relic| relic.id == RelicId::HistoryCourse && !relic.is_melted)
+        .flat_map(|relic| ["HistoryCourse._lastAttack", "HistoryCourse._previousAttack"]
+            .into_iter()
+            .filter_map(|key| match relic.private_fields.get(key) {
+                Some(FieldValue::CardHandle(raw)) => u32::try_from(*raw).ok().map(CardHandle),
+                _ => None,
+            }));
+    let clone_sources = state.cards.iter()
+        .filter(|card| !card.removed_from_state)
+        .filter_map(|card| card.clone_of_handle.get());
+    let mut referenced_removed = HashSet::new();
+    for source in history_sources.chain(clone_sources) {
+        let mut cursor = Some(source);
+        while let Some(card) = cursor.and_then(|handle| state.card(handle)) {
+            if !card.removed_from_state || !referenced_removed.insert(card.handle) {
+                break;
+            }
+            cursor = card.clone_of_handle.get();
+        }
+    }
+
     let cards = state
         .cards
         .iter()
-        .filter(|c| !c.removed_from_state)
+        .filter(|c| !c.removed_from_state || referenced_removed.contains(&c.handle))
         .map(|c| {
             let ext = state.card_ext(c.ext_index);
             CardDto {
@@ -1591,6 +1705,7 @@ pub fn export_live_state(state: &BattleState) -> Result<LiveStateJson, KernelErr
                 deck_card_handle: c.deck_card_handle.get().map(|h| h.0 as i32),
                 clone_of_handle: c.clone_of_handle.get().map(|h| h.0 as i32),
                 is_dupe: c.temp_flags.contains(CardTempFlags::IS_DUPE),
+                removed_from_state: c.removed_from_state,
                 exhaust_on_next_play: c.temp_flags.contains(CardTempFlags::EXHAUST_ON_NEXT_PLAY),
                 base_replay_count: c.base_replay_count as i32,
                 captured_energy_x_value: c.captured_energy_x_value as i32,
@@ -1598,21 +1713,14 @@ pub fn export_live_state(state: &BattleState) -> Result<LiveStateJson, KernelErr
                 canonical_base_energy_cost: c.canonical_base_energy_cost as i32,
                 base_energy_cost: c.base_energy_cost as i32,
                 costs_x_energy: c.temp_flags.contains(CardTempFlags::COSTS_X_ENERGY),
-                local_energy_modifiers: ext
-                    .map(|e| {
-                        e.local_energy_modifiers
-                            .iter()
-                            .map(|m| LocalEnergyModifierDto {
-                                kind: local_energy_mod_kind_to_str(m.kind).to_owned(),
-                                amount: m.amount,
-                                is_reduce_only: m.is_reduce_only,
-                            })
-                            .collect()
-                    })
+                local_energy_modifiers: ext.map(|e| export_cost_modifiers(&e.local_energy_modifiers))
+                    .unwrap_or_default(),
+                unmerged_local_energy_modifiers: ext.map(|e| export_cost_modifiers(&e.unmerged_local_energy_modifiers))
                     .unwrap_or_default(),
                 temporary_star_costs: Some(
                     ext.map(|e| e.temporary_star_costs.clone()).unwrap_or_default(),
                 ),
+                structural_star_cost_override: ext.and_then(|e| e.structural_star_cost_override.clone()),
                 temporary_star_cost_override_this_turn: None,
                 temporary_free_this_turn: false,
                 temporary_free_until_played: false,
@@ -1885,6 +1993,13 @@ pub fn export_live_state(state: &BattleState) -> Result<LiveStateJson, KernelErr
             })
             .collect(),
         semantic_history: SemanticHistoryDto {
+            shuffle_event_count: state.semantic_history.shuffle_event_count,
+            player_recovered_hp: state.semantic_history.player_recovered_hp,
+            anger_copies_generated: state.semantic_history.anger_copies_generated,
+            cost_overflow_order: Some(state.semantic_history.cost_overflow_order.iter()
+                .map(|handle| handle.0).collect()),
+            monster_log_overflow_order: Some(state.semantic_history.monster_log_overflow_order.iter()
+                .map(|handle| handle.0).collect()),
             exhausts: state
                 .semantic_history
                 .exhausts

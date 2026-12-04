@@ -37,8 +37,9 @@ use crate::portfolio::{
     SolverSearchProfile,
 };
 use crate::pruning::{
-    BeamRetentionPolicy, ClosureCertificate, FrozenIncumbentBound, PrimaryIncumbentBucket,
-    PrimaryIncumbentTable, PrimarySearchIncumbent, PruneEvaluation, PruneKey, PruneScratch, potion_bucket_count, PruneSource,
+    BeamRetentionPolicy, ClosureCertificate, ContinuationKey, FrozenIncumbentBound, PackedContinuation,
+    PrimaryIncumbentBucket, PrimaryIncumbentTable, PrimarySearchIncumbent, PruneEvaluation,
+    PruneKey, PruneScratch, PruneSource, RetentionOptions, potion_bucket_count,
 };
 use crate::rollout::{
     encode_choice_probe_rank_score, evaluate_choice_probe_in_place,
@@ -161,6 +162,8 @@ struct ActionTask {
 struct PassSearchOptions {
     allow_paid_optional_potions: bool,
     prefer_potion_buckets: bool,
+    relax_potion_reserve: bool,
+    retain_distinct_continuations: bool,
     eval_mode: EvalMode,
     early_turn_scout_depth: i32,
     boss_tempo_scout_turns: i32,
@@ -172,10 +175,21 @@ impl Default for PassSearchOptions {
         Self {
             allow_paid_optional_potions: true,
             prefer_potion_buckets: false,
+            relax_potion_reserve: false,
+            retain_distinct_continuations: false,
             eval_mode: EvalMode::Balanced,
             early_turn_scout_depth: 0,
             boss_tempo_scout_turns: 0,
             rollout_horizon_turns: 0,
+        }
+    }
+}
+
+impl PassSearchOptions {
+    fn retention<'a>(&self, turn_layer: i32, key: &'a ContinuationKey<'a>) -> RetentionOptions<'a> {
+        RetentionOptions {
+            continuation_key: self.retain_distinct_continuations.then_some(key),
+            relaxed_potion_turn: self.relax_potion_reserve.then_some(turn_layer),
         }
     }
 }
@@ -471,6 +485,34 @@ struct PassResources {
 struct WorkerCandidateSource<'a> {
     scratches: &'a [WorkerScratch],
     accepted: &'a [AcceptedMidTurn],
+}
+
+impl WorkerCandidateSource<'_> {
+    fn continuation(&self, id: NodeId) -> PackedContinuation<'_> {
+        let accepted = &self.accepted[id.0 as usize];
+        let worker = &self.scratches[accepted.w_idx as usize];
+        let candidate = &worker.candidates[accepted.c_idx as usize];
+        PackedContinuation {
+            hash: candidate.state_hash,
+            bytes: worker.slab.get(candidate.state_slab_idx, candidate.state_off, candidate.state_len),
+            used_potion_slots: candidate.used_potion_slot_mask,
+            forced_uses: candidate.forced_used_mask,
+        }
+    }
+}
+
+fn node_continuation<'a>(
+    states: &'a MainStateArena,
+    arena: &NodeArena,
+    id: NodeId,
+) -> PackedContinuation<'a> {
+    let node = arena.get(id);
+    PackedContinuation {
+        hash: node.state_hash,
+        bytes: if node.state_handle.len == 0 { &[] } else { states.get(node.state_handle) },
+        used_potion_slots: node.used_potion_slot_mask,
+        forced_uses: node.forced_used_mask,
+    }
 }
 
 impl PruneSource for WorkerCandidateSource<'_> {
@@ -969,6 +1011,11 @@ fn clone_semantic_history_into(src: &SemanticHistory, dst: &mut SemanticHistory)
     dst.prior_player_unblocked_hits = src.prior_player_unblocked_hits;
     dst.prior_player_damaged_turn = src.prior_player_damaged_turn;
     dst.prior_exhaust_count = src.prior_exhaust_count;
+    dst.shuffle_event_count = src.shuffle_event_count;
+    dst.player_recovered_hp = src.player_recovered_hp;
+    dst.anger_copies_generated = src.anger_copies_generated;
+    copy_vec_copy(&src.cost_overflow_order, &mut dst.cost_overflow_order);
+    copy_vec_copy(&src.monster_log_overflow_order, &mut dst.monster_log_overflow_order);
     dst.turn_cache = src.turn_cache;
 }
 
@@ -1194,6 +1241,8 @@ pub(crate) fn clone_battle_state_into(src: &BattleState, dst: &mut BattleState) 
             .zip(src.card_extensions[..ext_keep].iter())
         {
             copy_vec_copy(&se.local_energy_modifiers, &mut de.local_energy_modifiers);
+            copy_vec_copy(&se.unmerged_local_energy_modifiers, &mut de.unmerged_local_energy_modifiers);
+            de.copy_structural_star_costs_from(se);
             if se.enchantment.is_some() || de.enchantment.is_some() {
                 match (&mut de.enchantment, &se.enchantment) {
                     (Some(de_e), Some(se_e)) => {
@@ -5982,7 +6031,7 @@ fn run_beam_pass_with_resources_inner(
             {
                 let shortlist_cap = next_step_candidates.len().min(beam_width * 2);
                 if next_step_candidates.len() > shortlist_cap {
-                    BeamRetentionPolicy::prune_wave_full_into(
+                    BeamRetentionPolicy::prune_with_source_into(
                         arena,
                         &next_step_candidates,
                         shortlist_cap,
@@ -5993,6 +6042,7 @@ fn run_beam_pass_with_resources_inner(
                         false,
                         false,
                         false,
+                        options.retention(0, &|id| node_continuation(step_arena, arena, id)),
                         active_pool,
                         &mut shortlist_buf,
                         prune_scratch,
@@ -6150,7 +6200,7 @@ fn run_beam_pass_with_resources_inner(
                 shortlist_buf.clear();
                 use_setup_rollout = true;
             }
-            BeamRetentionPolicy::prune_wave_full_into(
+            BeamRetentionPolicy::prune_with_source_into(
                 arena,
                 &next_step_candidates,
                 beam_width,
@@ -6161,6 +6211,7 @@ fn run_beam_pass_with_resources_inner(
                 false,
                 false,
                 use_setup_rollout,
+                options.retention(0, &|id| node_continuation(step_arena, arena, id)),
                 active_pool,
                 &mut current_turn_frontier,
                 prune_scratch,
@@ -6364,6 +6415,7 @@ fn run_beam_pass_with_resources_inner(
                     options.prefer_potion_buckets,
                     false,
                     false,
+                    options.retention(turn_layer, &|id| cand_source.continuation(id)),
                     active_pool,
                     surviving_ords,
                     prune_scratch,
@@ -6750,7 +6802,7 @@ fn run_beam_pass_with_resources_inner(
         {
             let shortlist_cap = (beam_width * 2).min(next_turn_candidates.len());
             if next_turn_candidates.len() > shortlist_cap {
-                BeamRetentionPolicy::prune_wave_with_rollout_into(
+                BeamRetentionPolicy::prune_with_source_into(
                     arena,
                     &next_turn_candidates,
                     shortlist_cap,
@@ -6759,7 +6811,11 @@ fn run_beam_pass_with_resources_inner(
                     &root_baseline,
                     profile.second_rank_band,
                     options.prefer_potion_buckets,
+                    true,
                     false,
+                    options.retention(turn_layer, &|id| {
+                        node_continuation(turn_staging_arena, arena, id)
+                    }),
                     active_pool,
                     &mut shortlist_buf,
                     prune_scratch,
@@ -6955,7 +7011,7 @@ fn run_beam_pass_with_resources_inner(
             }
         }
 
-        BeamRetentionPolicy::prune_wave_with_rollout_into(
+        BeamRetentionPolicy::prune_with_source_into(
             arena,
             &next_turn_candidates,
             beam_width,
@@ -6964,7 +7020,9 @@ fn run_beam_pass_with_resources_inner(
             &root_baseline,
             profile.second_rank_band,
             options.prefer_potion_buckets,
+            true,
             ran_rollout,
+            options.retention(turn_layer, &|id| node_continuation(turn_staging_arena, arena, id)),
             active_pool,
             &mut current_turn_frontier,
             prune_scratch,
@@ -8498,6 +8556,7 @@ fn run_adaptive_stage(
             early_turn_scout_depth: 0,
             boss_tempo_scout_turns: 0,
             rollout_horizon_turns,
+            ..Default::default()
         },
         None,
         resources,
@@ -8628,6 +8687,7 @@ fn run_adaptive_stage(
                     early_turn_scout_depth: 0,
                     boss_tempo_scout_turns: 0,
                     rollout_horizon_turns,
+                    ..Default::default()
                 },
                 None,
                 resources,
@@ -9043,7 +9103,102 @@ fn solve_beam_or_portfolio(
             }
         }
 
-        return Ok(selected_best.expect("adaptive stages produced no output"));
+        let mut selected = selected_best.expect("adaptive stages produced no output");
+        if !selected.won
+            && smart_mode
+            && root_baseline_info.paid_optional_potion_count > 0
+            && (profile.soft_time_budget_ms == 0
+                || profile.soft_time_budget_ms.saturating_sub(started.elapsed().as_millis() as u64) >= 400)
+        {
+            const RESCUE_NODES_PER_PASS: usize = 520_000;
+            let total_node_ceiling = if is_default_adaptive_profile {
+                usize::MAX
+            } else {
+                profile.max_expanded_nodes
+            };
+            let mut wide = profile.clone();
+            wide.beam_width = 640;
+            wide.max_card_branches_per_node = 128;
+            wide.max_pile_choice_branches_per_action = 36;
+            wide.max_hand_choice_branches_per_action = 48;
+            let mut needs_paid = false;
+            for (allow_paid, retain_distinct_continuations) in
+                [(false, false), (true, false), (true, true)]
+            {
+                if cancel.load(Ordering::Relaxed)
+                    || (selected.won
+                        && selected.survives
+                        && selected.death_save_use_count == 0
+                        && (!check_theft
+                            || (selected.outstanding_stolen == 0 && !selected.forfeits_gold)))
+                    || (allow_paid && !needs_paid)
+                {
+                    break;
+                }
+                wide.max_expanded_nodes = total_node_ceiling
+                    .saturating_sub(*total_expanded)
+                    .min(RESCUE_NODES_PER_PASS);
+                wide.soft_time_budget_ms = profile
+                    .soft_time_budget_ms
+                    .saturating_sub(started.elapsed().as_millis() as u64);
+                if wide.max_expanded_nodes == 0
+                    || (profile.soft_time_budget_ms != 0 && wide.soft_time_budget_ms == 0)
+                {
+                    break;
+                }
+                let mut incumbent = FrozenIncumbentBound::default();
+                let output = run_beam_pass_with_resources(
+                    root,
+                    content,
+                    policy,
+                    &wide,
+                    cert,
+                    incumbent_table,
+                    &mut incumbent,
+                    pool,
+                    cancel,
+                    abort,
+                    progress_cb,
+                    PassSearchOptions {
+                        allow_paid_optional_potions: allow_paid,
+                        prefer_potion_buckets: allow_paid,
+                        relax_potion_reserve: allow_paid,
+                        retain_distinct_continuations,
+                        rollout_horizon_turns: 6,
+                        ..Default::default()
+                    },
+                    None,
+                    resources,
+                )?;
+                *total_expanded += output.expanded_nodes;
+                *total_transitions += output.transition_count;
+                *total_choice_replays += output.choice_replay_attempts;
+                *total_tt_pruned += output.tt_pruned;
+                *total_incumbent_pruned += output.incumbent_pruned;
+                *total_por_pruned += output.por_pruned;
+                if !allow_paid {
+                    let baseline = baseline_zero_potion.as_ref();
+                    let use_w640_baseline = output.optional_paid_potion_count == 0
+                        && baseline.is_none_or(|current| {
+                            is_better_run_output_with_policy(&output, current, Some(policy), None)
+                        });
+                    needs_paid = should_run_smart_potion_pass(
+                        if use_w640_baseline { Some(&output) } else { baseline },
+                        &root_baseline_info,
+                        check_theft,
+                    );
+                }
+                if is_better_run_output_with_policy(
+                    &output,
+                    &selected,
+                    Some(policy),
+                    baseline_zero_potion.as_ref(),
+                ) {
+                    selected = output;
+                }
+            }
+        }
+        return Ok(selected);
     }
 
     let started = Instant::now();
@@ -9855,6 +10010,65 @@ impl CombatSearchCoordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pooled_clone_replaces_structure_inputs_and_cost_layers() {
+        let root = Arc::new(RootStaticContext::default());
+        let mut source = empty_scratch_state(Arc::clone(&root));
+        let mut destination = empty_scratch_state(root);
+        source.semantic_history.shuffle_event_count = 3;
+        source.semantic_history.player_recovered_hp = 5;
+        source.semantic_history.anger_copies_generated = 2;
+        source.semantic_history.cost_overflow_order = vec![CardHandle(7), CardHandle(3)];
+        source.card_extensions.push(sts2_kernel::CardExtension {
+            unmerged_local_energy_modifiers: vec![sts2_kernel::LocalEnergyModifier {
+                kind: sts2_types::LocalEnergyModifierKind::AddThisTurn,
+                amount: -1,
+                is_reduce_only: false,
+            }],
+            temporary_star_costs: vec![
+                sts2_kernel::TemporaryStarCost::FREE_THIS_TURN,
+                sts2_kernel::TemporaryStarCost::FREE_THIS_COMBAT,
+            ],
+            enchantment: Some(sts2_kernel::EnchantmentInst {
+                id: sts2_types::EnchantmentId::Glam,
+                amount: 1,
+                status: sts2_types::EnchantmentStatus::Normal,
+                private_fields: Default::default(),
+            }),
+            ..Default::default()
+        });
+        destination.card_extensions.push(sts2_kernel::CardExtension::default());
+
+        clone_battle_state_into(&source, &mut destination);
+        assert_eq!(source.semantic_history, destination.semantic_history);
+        assert!(destination.card_extensions[0].temporary_star_costs.is_empty());
+        assert_eq!(source.card_extensions[0].structural_star_costs(),
+                   destination.card_extensions[0].structural_star_costs());
+        assert_eq!(source.card_extensions[0].unmerged_local_energy_modifiers,
+                   destination.card_extensions[0].unmerged_local_energy_modifiers);
+        let mut packed = Vec::new();
+        pack_state(&destination, &mut packed);
+        let mut restored = empty_scratch_state(Arc::clone(&destination.static_ctx));
+        unsafe { unpack_state(&packed, &destination.static_ctx, &mut restored) }.unwrap();
+        assert_eq!(restored.card_extensions, destination.card_extensions);
+
+        source.semantic_history = SemanticHistory::default();
+        source.card_extensions[0] = sts2_kernel::CardExtension::default();
+        clone_battle_state_into(&source, &mut destination);
+        assert_eq!(source.semantic_history, destination.semantic_history);
+        assert_eq!(source.card_extensions, destination.card_extensions);
+
+        destination.card_extensions[0].push_temporary_star_cost(sts2_kernel::TemporaryStarCost::FREE_THIS_TURN);
+        clone_battle_state_into(&source, &mut destination);
+        assert_eq!(destination.card_extensions[0].structural_star_cost_override, Some(Vec::new()));
+        pack_state(&destination, &mut packed);
+        unsafe { unpack_state(&packed, &destination.static_ctx, &mut restored) }.unwrap();
+        assert_eq!(restored.card_extensions[0].structural_star_cost_override, Some(Vec::new()));
+        restored.card_extensions[0].push_temporary_star_cost(sts2_kernel::TemporaryStarCost::FREE_THIS_COMBAT);
+        restored.card_extensions[0].retain_temporary_star_costs(|cost| !cost.clears_when_turn_ends);
+        assert_eq!(restored.card_extensions[0].structural_star_cost_override, None);
+    }
 
     #[test]
     fn boss_progress_compares_turn_start_of_the_same_branch() {

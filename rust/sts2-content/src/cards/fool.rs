@@ -264,17 +264,17 @@ fn set_to_free_this_turn(state: &mut BattleState, handle: CardHandle) {
             c.temp_cost_override_this_turn_or_until_played = sts2_kernel::OptI16::some(0);
             state.mark_eot_card_cleanup_dirty();
         }
-        if let Some(ext) = state.card_ext_mut(handle) {
+        state.edit_card_costs(handle, |ext| {
             ext.push_local_energy_modifier(sts2_kernel::LocalEnergyModifier {
                 kind: sts2_types::LocalEnergyModifierKind::SetThisTurnOrUntilPlayed,
                 amount: 0,
                 is_reduce_only: false,
             });
-        }
+        });
     }
-    if let Some(ext) = state.card_ext_mut(handle) {
-        ext.temporary_star_costs.push(sts2_kernel::TemporaryStarCost::FREE_THIS_TURN);
-    }
+    state.edit_card_costs(handle, |ext| {
+        ext.push_temporary_star_cost(sts2_kernel::TemporaryStarCost::FREE_THIS_TURN);
+    });
 }
 
 fn set_power_card_handle_field(

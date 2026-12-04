@@ -3,9 +3,10 @@ use crate::eval::{
     ActEndingBossPolicy, BossHpRelief, PostCombatRelicHealProfile, RelicCounterId, RootEvalBaseline,
 };
 use crate::portfolio::BeamWidthPortfolio;
-use hashbrown::HashMap;
+use hashbrown::{HashMap, HashSet};
 use parking_lot::RwLock;
 use smallvec::SmallVec;
+use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicI32, Ordering};
 use sts2_kernel::ContentDispatcher;
 use sts2_kernel::state::BattleState;
@@ -463,6 +464,30 @@ pub struct PruneScratch {
     buckets: [BucketPruneScratch; 4],
     ranked: Vec<NodeId>,
     merged: Vec<(f64, NodeId)>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RetentionOptions<'a> {
+    pub continuation_key: Option<&'a ContinuationKey<'a>>,
+    pub relaxed_potion_turn: Option<i32>,
+}
+
+pub(crate) type ContinuationKey<'a> = dyn Fn(NodeId) -> PackedContinuation<'a> + Sync + 'a;
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) struct PackedContinuation<'a> {
+    pub hash: StateHash,
+    pub bytes: &'a [u8],
+    pub used_potion_slots: u16,
+    pub forced_uses: u64,
+}
+
+impl Hash for PackedContinuation<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.hash.hash(state);
+        self.used_potion_slots.hash(state);
+        self.forced_uses.hash(state);
+    }
 }
 
 /// Compile-time full-catalog healing/growth closure certification computed in `< 1 µs` from static metadata.
@@ -1130,6 +1155,7 @@ impl BeamRetentionPolicy {
             prefer_potion_buckets,
             is_turn_boundary,
             use_rollout_scores,
+            RetentionOptions::default(),
             pool,
             selected,
             scratch,
@@ -1148,6 +1174,7 @@ impl BeamRetentionPolicy {
         prefer_potion_buckets: bool,
         is_turn_boundary: bool,
         use_rollout_scores: bool,
+        options: RetentionOptions<'_>,
         pool: Option<&rayon::ThreadPool>,
         selected: &mut Vec<NodeId>,
         scratch: &mut PruneScratch,
@@ -1196,6 +1223,24 @@ impl BeamRetentionPolicy {
                     used_taken += 1;
                 }
             }
+            if let Some(key) = options.continuation_key {
+                let potion_group = |id| usize::from(source.explicit_potion_count(id) > 0);
+                let mut groups: [Vec<NodeId>; 2] = Default::default();
+                for id in selected.drain(..) {
+                    groups[potion_group(id)].push(id);
+                }
+                for (group_index, group) in groups.iter_mut().enumerate() {
+                    let order = ranked
+                        .iter()
+                        .copied()
+                        .filter(|&id| potion_group(id) == group_index);
+                    backfill_continuations(group, order, key);
+                    selected.append(group);
+                }
+                selected.sort_unstable_by(|&a, &b| {
+                    cmp_primary_desc(source, a, b, root, use_rollout_scores)
+                });
+            }
             return;
         }
 
@@ -1210,8 +1255,13 @@ impl BeamRetentionPolicy {
             counts[b] += 1;
             buckets[b].nodes.push(nid);
         }
-        let bucket_quotas =
-            allocate_potion_bucket_quotas(counts, beam_width, prefer_potion_buckets);
+        let bucket_quotas = allocate_potion_bucket_quotas(
+            counts,
+            beam_width,
+            prefer_potion_buckets,
+            options.relaxed_potion_turn,
+            root.all_forced_potion_mask != 0,
+        );
         let active_buckets = (0..4)
             .filter(|&b| !buckets[b].nodes.is_empty() && bucket_quotas[b] > 0)
             .count();
@@ -1243,6 +1293,7 @@ impl BeamRetentionPolicy {
                             prefer_potion_buckets,
                             is_turn_boundary,
                             use_rollout_scores,
+                            options.continuation_key,
                             Some(pool),
                         );
                     });
@@ -1258,6 +1309,7 @@ impl BeamRetentionPolicy {
                         prefer_potion_buckets,
                         is_turn_boundary,
                         use_rollout_scores,
+                        options.continuation_key,
                         Some(pool),
                     );
                 }
@@ -1279,6 +1331,7 @@ impl BeamRetentionPolicy {
                     prefer_potion_buckets,
                     is_turn_boundary,
                     use_rollout_scores,
+                    options.continuation_key,
                     single_pool,
                 );
             }
@@ -1406,6 +1459,8 @@ fn allocate_potion_bucket_quotas(
     counts: [usize; 4],
     total_quota: usize,
     prefer_potion_buckets: bool,
+    relaxed_potion_turn: Option<i32>,
+    has_forced_potions: bool,
 ) -> [usize; 4] {
     let mut quotas = [0usize; 4];
     let active_buckets = counts.iter().filter(|&&c| c > 0).count();
@@ -1423,8 +1478,20 @@ fn allocate_potion_bucket_quotas(
 
     let mut remaining = total_quota;
     if counts[0] > 0 {
-        let zero_pct = if prefer_potion_buckets { 35 } else { 60 };
-        let zero_target = ((total_quota * zero_pct) / 100).max(1);
+        let zero_target = if let (true, Some(turn)) = (prefer_potion_buckets, relaxed_potion_turn) {
+            if has_forced_potions {
+                // Match C# survival's forced-potion reserve, including rounding down.
+                let zero_pct = if turn <= 1 { 40 } else { 25 };
+                ((total_quota * zero_pct) / 100).max(1)
+            } else {
+                (total_quota * 25)
+                    .div_ceil(100)
+                    .clamp(1, total_quota.saturating_sub(1).max(1))
+            }
+        } else {
+            let zero_pct = if prefer_potion_buckets { 35 } else { 60 };
+            ((total_quota * zero_pct) / 100).max(1)
+        };
         let take0 = counts[0].min(zero_target);
         quotas[0] = take0;
         remaining -= take0;
@@ -1433,7 +1500,12 @@ fn allocate_potion_bucket_quotas(
     let mut other_buckets = counts[1..4].iter().filter(|&&c| c > 0).count();
     if other_buckets > 0 && remaining > 0 {
         if prefer_potion_buckets && counts[1] > 0 && other_buckets > 1 {
-            let one_target = ((remaining * 55) / 100).max(1);
+            let one_pct = if relaxed_potion_turn.is_some_and(|turn| turn <= 1) && counts[2] > 0 {
+                45
+            } else {
+                55
+            };
+            let one_target = ((remaining * one_pct) / 100).max(1);
             let take1 = counts[1].min(one_target);
             quotas[1] = take1;
             remaining -= take1;
@@ -1471,6 +1543,41 @@ fn allocate_potion_bucket_quotas(
         }
     }
     quotas
+}
+
+fn backfill_continuations<'a, T: Copy + Eq + Hash>(
+    selected: &mut Vec<T>,
+    ranked: impl Iterator<Item = T> + Clone,
+    key: impl Fn(T) -> PackedContinuation<'a>,
+) {
+    let quota = selected.len();
+    let mut seen_keys = HashSet::with_capacity(quota);
+    let mut insert_key = |id| {
+        let continuation = key(id);
+        continuation.bytes.is_empty() || seen_keys.insert(continuation)
+    };
+    selected.retain(|&id| insert_key(id));
+    if selected.len() == quota {
+        return;
+    }
+    let mut seen_ids: HashSet<_> = selected.iter().copied().collect();
+    for id in ranked.clone() {
+        if selected.len() == quota {
+            return;
+        }
+        if !seen_ids.contains(&id) && insert_key(id) {
+            seen_ids.insert(id);
+            selected.push(id);
+        }
+    }
+    for id in ranked {
+        if selected.len() == quota {
+            break;
+        }
+        if seen_ids.insert(id) {
+            selected.push(id);
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1749,6 +1856,7 @@ fn select_from_potion_bucket_scratch<S: PruneSource>(
     prefer_potion_buckets: bool,
     is_turn_boundary: bool,
     use_rollout_scores: bool,
+    continuation_key: Option<&ContinuationKey<'_>>,
     pool: Option<&rayon::ThreadPool>,
 ) {
     use rayon::prelude::*;
@@ -2034,6 +2142,11 @@ fn select_from_potion_bucket_scratch<S: PruneSource>(
             bucket.selected.push(i);
         }
     }
+    if let Some(key) = continuation_key {
+        backfill_continuations(&mut bucket.selected, bucket.order.iter().copied(), |i| {
+            key(bucket.keys[i].node_id)
+        });
+    }
     bucket.out.extend(bucket.selected.iter().map(|&i| {
         let k = &bucket.keys[i];
         (k.primary, k.node_id)
@@ -2047,6 +2160,40 @@ mod tests {
     use crate::arena::{PackedHandle, SearchNode};
     use crate::eval::{StoredFastEval, StoredNodeEval};
     use crate::hash::StateHash;
+
+    #[test]
+    fn continuation_backfill_trades_duplicates_for_distinct_states_first() {
+        let packed: [&[u8]; 5] = [
+            b"draw1/rng0", b"draw1/rng0", b"draw2/rng0", b"draw1/rng1", b"draw2/rng0",
+        ];
+        let key = |id: NodeId| PackedContinuation {
+            hash: StateHash(1), // A hash collision must still compare the packed state.
+            bytes: packed[id.0 as usize],
+            used_potion_slots: 1,
+            forced_uses: 0,
+        };
+        let mut selected = vec![NodeId(1), NodeId(0), NodeId(4)];
+        let primary = (0..5).map(NodeId);
+        backfill_continuations(&mut selected, primary.clone(), &key);
+        assert_eq!(selected, [NodeId(1), NodeId(4), NodeId(3)]);
+
+        let mut selected: Vec<_> = primary.clone().collect();
+        backfill_continuations(&mut selected, primary, &key);
+        assert_eq!(
+            selected,
+            [NodeId(0), NodeId(2), NodeId(3), NodeId(1), NodeId(4)]
+        );
+
+        let key = |id: NodeId| PackedContinuation {
+            used_potion_slots: u16::from(id == NodeId(1)),
+            forced_uses: u64::from(id == NodeId(2)),
+            bytes: packed[0],
+            ..key(id)
+        };
+        let mut selected = vec![NodeId(0), NodeId(1), NodeId(2)];
+        backfill_continuations(&mut selected, (0..5).map(NodeId), key);
+        assert_eq!(selected, [NodeId(0), NodeId(1), NodeId(2)]);
+    }
 
     fn make_tied_node(
         arena: &mut NodeArena,
@@ -2079,6 +2226,127 @@ mod tests {
         };
         node.set_full_eval(&full);
         arena.push_node(node)
+    }
+
+    #[test]
+    fn retention_backfills_continuations_inside_each_width_limit() {
+        let mut arena = NodeArena::default();
+        let candidates: Vec<_> = (0..3)
+            .map(|_| make_tied_node(&mut arena, 1, false, None))
+            .collect();
+        let key = |id: NodeId| PackedContinuation {
+            hash: arena.get(id).state_hash,
+            bytes: if id == candidates[2] { b"distinct" } else { b"same" },
+            used_potion_slots: 0,
+            forced_uses: 0,
+        };
+        let root = RootEvalBaseline::default();
+        let mut selected = Vec::new();
+        let mut scratch = PruneScratch::default();
+        let options = RetentionOptions { continuation_key: Some(&key), ..Default::default() };
+        for (width, explicit, boundary, expected) in [
+            (2, None, false, &[candidates[0], candidates[2]][..]),
+            (2, None, true, &[candidates[0], candidates[2]][..]),
+            (2, Some(2), false, &[candidates[0], candidates[2]][..]),
+            (3, None, false, &candidates[..]),
+        ] {
+            BeamRetentionPolicy::prune_with_source_into(
+                &arena, &candidates, width, explicit, None, &root,
+                false, false, false, boundary, false, options, None,
+                &mut selected, &mut scratch,
+            );
+            assert_eq!(selected, expected);
+        }
+    }
+
+    #[test]
+    fn w640_paid_rescue_matches_csharp_with_forced_potions() {
+        const BUCKET_SIZE: u32 = 400;
+        let keys: Vec<_> = (0..3 * BUCKET_SIZE)
+            .map(|id| {
+                let offset = id % BUCKET_SIZE;
+                (if offset == 1 { id - 1 } else { id }).to_le_bytes()
+            })
+            .collect();
+
+        for forced in [false, true] {
+            let root = RootEvalBaseline {
+                initial_player_max_hp: 80,
+                initial_player_hp: 70,
+                all_forced_potion_mask: u64::from(forced),
+                forced_directive_count: usize::from(forced),
+                ..Default::default()
+            };
+            let mut arena = NodeArena::default();
+            let mut candidates = Vec::new();
+            for (id, key) in keys.iter().enumerate() {
+                let bucket = (id as u32 / BUCKET_SIZE) as u8;
+                let forced_used = forced && bucket > 0;
+                let score = (5000 - id) as f64;
+                let mut node = SearchNode {
+                    state_hash: StateHash(u128::from(u32::from_le_bytes(*key))),
+                    beam_rank_score: score,
+                    turn: 1,
+                    potion_count: bucket,
+                    explicit_potion_count: bucket,
+                    optional_paid_potion_count: bucket - u8::from(forced_used),
+                    used_potion_slot_mask: [0, 1, 3][bucket as usize],
+                    forced_used_mask: u64::from(forced_used),
+                    ..Default::default()
+                };
+                node.fast_eval.player_hp = 70;
+                node.fast_eval.player_max_hp = 80;
+                node.fast_eval.enemy_hp = 100;
+                node.fast_eval.alive_enemy_count = 1;
+                node.set_full_eval(&StoredNodeEval {
+                    beam_rank_score: score,
+                    ..Default::default()
+                });
+                candidates.push(arena.push_node(node));
+            }
+            let key = |id: NodeId| {
+                let node = arena.get(id);
+                PackedContinuation {
+                    hash: node.state_hash,
+                    bytes: &keys[id.0 as usize],
+                    used_potion_slots: node.used_potion_slot_mask,
+                    forced_uses: node.forced_used_mask,
+                }
+            };
+
+            // The ordered results were captured from HotBeamRetention on this common pool.
+            let cases = if forced {
+                [(0, [256, 172, 212]), (1, [256, 172, 212]), (2, [160, 264, 216])]
+            } else {
+                [(0, [160, 216, 264]), (1, [160, 216, 264]), (2, [160, 264, 216])]
+            };
+            for (turn_layer, quotas) in cases {
+                for structured in [false, true] {
+                    let mut selected = Vec::new();
+                    BeamRetentionPolicy::prune_with_source_into(
+                        &arena, &candidates, 640, None, None, &root, false, false, true,
+                        false, false,
+                        RetentionOptions {
+                            continuation_key: structured.then_some(&key),
+                            relaxed_potion_turn: Some(turn_layer),
+                        },
+                        None, &mut selected, &mut PruneScratch::default(),
+                    );
+
+                    let actual_quotas = [0, 1, 2].map(|bucket| {
+                        selected.iter().filter(|id| id.0 / BUCKET_SIZE == bucket).count() as u32
+                    });
+                    assert_eq!(actual_quotas, quotas, "forced={forced} turn={turn_layer} structured={structured}");
+                    let expected: Vec<_> = quotas.into_iter().enumerate().flat_map(|(bucket, quota)| {
+                        let start = bucket as u32 * BUCKET_SIZE;
+                        (start..start + quota + u32::from(structured))
+                            .filter(move |&id| !structured || id != start + 1)
+                            .map(NodeId)
+                    }).collect();
+                    assert_eq!(selected, expected, "forced={forced} turn={turn_layer} structured={structured}");
+                }
+            }
+        }
     }
 
     #[test]

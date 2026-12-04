@@ -508,6 +508,7 @@ internal static partial class InCombatLiveStateCapturer
             DeckCardHandle: c.DeckVersion is not null ? cardHandles[c.DeckVersion] : null,
             CloneOfHandle: cloneOrigin is not null ? cardHandles[cloneOrigin] : null,
             IsDupe: c.IsDupe,
+            RemovedFromState: c.HasBeenRemovedFromState,
             ExhaustOnNextPlay: c.ExhaustOnNextPlay,
             BaseReplayCount: c.BaseReplayCount,
             CapturedEnergyXValue: energyCost.CostsX ? energyCost.CapturedXValue : 0,

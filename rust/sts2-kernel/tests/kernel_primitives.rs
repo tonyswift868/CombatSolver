@@ -2439,6 +2439,8 @@ fn stable_shuffle_matches_insertion_compare_cards_order() {
             let idx = state.card_extensions.len() as u32;
             state.card_extensions.push(CardExtension {
                 temporary_star_costs: Vec::new(),
+                structural_star_cost_override: None,
+                unmerged_local_energy_modifiers: Vec::new(),
                 local_energy_modifiers: Vec::new(),
                 enchantment: Some(EnchantmentInst {
                     id: eid,

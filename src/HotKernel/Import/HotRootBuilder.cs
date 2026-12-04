@@ -418,9 +418,8 @@ internal static partial class HotRootBuilder
                 if (powerCursor >= HotLimits.MaxPowers)
                     throw new HotCapacityExceededException($"Power count exceeds HotLimits.MaxPowers ({HotLimits.MaxPowers}).");
 
-                int powerIdx = powerCursor;
                 hot.Powers[powerCursor++] = BuildLivePower(
-                    ctx, state, power, powerIdx, ownerSlot, creatureToOwnerSlot, cardToUid, arrows, ref hot, ref nextCardUid, ref rootCold);
+                    ctx, state, power, ownerSlot, creatureToOwnerSlot, cardToUid, arrows, ref hot, ref nextCardUid, ref rootCold);
             }
         }
         hot.PowerCount = (byte)powerCursor;
@@ -547,7 +546,11 @@ internal static partial class HotRootBuilder
                     }
                 }
                 if (!foundExisting)
+                {
+                    if (existingUid == 0)
+                        existingUid = nextCardUid++;
                     hot.HistoryCourseCard = BuildCard(ctx, hcCard, dupeSource: null, cardUid: existingUid, ref nextCardUid, ref rootCold);
+                }
                 hot.HistoryCourseUid = existingUid;
                 hot.CombatFlags |= HotCombatFlags.HasHistoryCourseCard;
                 hot.NextCardUid = nextCardUid;
@@ -1288,7 +1291,6 @@ internal static partial class HotRootBuilder
         BuilderContext ctx,
         CombatState state,
         PowerModel power,
-        int powerIdx,
         byte ownerSlot,
         Dictionary<Creature, byte> creatureToOwnerSlot,
         Dictionary<CardModel, ushort> cardToUid,
@@ -1328,7 +1330,8 @@ internal static partial class HotRootBuilder
                 CardModel? selected = nightmare.GetInternalData<NightmarePower.Data>().selectedCard;
                 if (selected != null)
                 {
-                    HotCard detached = BuildCard(ctx, selected, dupeSource: null, cardUid: 0, ref nextCardUid, ref rootCold);
+                    ushort templateUid = nextCardUid++;
+                    HotCard detached = BuildCard(ctx, selected, dupeSource: null, cardUid: templateUid, ref nextCardUid, ref rootCold);
                     aux0 = ctx.AddDetachedCard(detached);
                 }
                 else
@@ -1413,7 +1416,7 @@ internal static partial class HotRootBuilder
                                 break;
                             }
                         }
-                        added.Add(new HotDampenEntry(uid, origUpg, powerIdx));
+                        added.Add(new HotDampenEntry(uid, origUpg));
                     }
 
                     if (added.Count > 0)

@@ -4115,23 +4115,28 @@ internal static partial class HotCombatEngine
     {
         ushort targetUid = s.Powers[powerIdx].AuxCardUid;
         int aux0 = s.Powers[powerIdx].Aux0;
+        ushort nightmareDefId = s.Powers[powerIdx].PowerDefId;
         RemovePowerAt(ref s, powerIdx);
         s.ActiveHookMask = RecomputeActiveHookMask(in s, rules);
 
-        if (targetUid == 0 && aux0 >= 0 && cold?.DetachedCards is { Length: > 0 } detached && aux0 < detached.Length)
+        if (targetUid == 0 && cold?.DetachedCards is { Length: > 0 } detached && (uint)aux0 < (uint)detached.Length)
         {
             HotCard template = detached[aux0];
-            for (int k = 0; k < amount && !IsOverOrEnding(in s) && !scratch.NeedsChoice; k++)
+            HotCard[]? remaining = detached.Length == 1
+                ? null
+                : [..detached.AsSpan(0, aux0), ..detached.AsSpan(aux0 + 1)];
+            cold = cold with { DetachedCards = remaining };
+            for (int i = 0; i < s.PowerCount; i++)
             {
-                HotCard copy = template;
-                copy.CardUid = s.NextCardUid++;
-                copy.Flags &= ~(HotCardFlags.HasDeckVersion | HotCardFlags.RemovedFromState | HotCardFlags.ExhaustOnNextPlay | HotCardFlags.IsDupe | HotCardFlags.FetchPlayedThisTurn);
-                copy.Flags |= HotCardFlags.IsClone;
-                ClearPerInstanceHistoryOnClone(ref copy, rules);
-                if ((copy.Flags & HotCardFlags.HasCostOverflow) != 0 && template.CardUid != 0)
-                    HotCostModifiers.CloneOverflow(ref cold, template.CardUid, copy.CardUid);
-                AddGeneratedCardInstance(ref s, ref cold, rules, scratch, in copy, HotPileKind.Hand, dstOffset: -1, createdByPlayer: true);
+                ref HotPower other = ref s.Powers[i];
+                if (other.PowerDefId == nightmareDefId && other.AuxCardUid == 0 && other.Aux0 > aux0)
+                    other.Aux0--;
             }
+
+            SpawnNightmareCopies(ref s, ref cold, rules, scratch, in template, amount);
+            HotColdSidecar.RemoveDecimalVar(ref cold, template.CardUid);
+            if ((template.Flags & HotCardFlags.HasCostOverflow) != 0)
+                HotCostModifiers.RemoveOverflowEntry(ref template, ref cold);
             return;
         }
 
@@ -4141,17 +4146,7 @@ internal static partial class HotCombatEngine
             if (srcIdx >= 0)
             {
                 HotCard template = s.Cards[srcIdx];
-                for (int k = 0; k < amount && !IsOverOrEnding(in s) && !scratch.NeedsChoice; k++)
-                {
-                    HotCard copy = template;
-                    copy.CardUid = s.NextCardUid++;
-                    copy.Flags &= ~(HotCardFlags.HasDeckVersion | HotCardFlags.RemovedFromState | HotCardFlags.ExhaustOnNextPlay | HotCardFlags.IsDupe | HotCardFlags.FetchPlayedThisTurn);
-                    copy.Flags |= HotCardFlags.IsClone;
-                    ClearPerInstanceHistoryOnClone(ref copy, rules);
-                    if ((copy.Flags & HotCardFlags.HasCostOverflow) != 0 && template.CardUid != 0)
-                        HotCostModifiers.CloneOverflow(ref cold, template.CardUid, copy.CardUid);
-                    AddGeneratedCardInstance(ref s, ref cold, rules, scratch, in copy, HotPileKind.Hand, dstOffset: -1, createdByPlayer: true);
-                }
+                SpawnNightmareCopies(ref s, ref cold, rules, scratch, in template, amount);
                 return;
             }
         }
@@ -4160,6 +4155,28 @@ internal static partial class HotCombatEngine
         {
             for (int k = 0; k < amount && !IsOverOrEnding(in s) && !scratch.NeedsChoice; k++)
                 AddGeneratedFixedCard(ref s, ref cold, rules, scratch, (ushort)aux0, HotPileKind.Hand, dstOffset: -1, upgraded: false, createdByPlayer: true);
+        }
+    }
+
+    private static void SpawnNightmareCopies(
+        ref CombatHotState s,
+        ref HotColdSidecar? cold,
+        HotRules rules,
+        HotExecScratch scratch,
+        in HotCard template,
+        int amount)
+    {
+        for (int k = 0; k < amount && !IsOverOrEnding(in s) && !scratch.NeedsChoice; k++)
+        {
+            HotCard copy = template;
+            copy.CardUid = s.NextCardUid++;
+            copy.Flags &= ~(HotCardFlags.HasDeckVersion | HotCardFlags.RemovedFromState | HotCardFlags.ExhaustOnNextPlay | HotCardFlags.IsDupe | HotCardFlags.FetchPlayedThisTurn);
+            copy.Flags |= HotCardFlags.IsClone;
+            ClearPerInstanceHistoryOnClone(ref copy, rules);
+            HotColdSidecar.CloneDecimalVar(ref cold, template.CardUid, copy.CardUid);
+            if ((copy.Flags & HotCardFlags.HasCostOverflow) != 0 && template.CardUid != 0)
+                HotCostModifiers.CloneOverflow(ref cold, template.CardUid, copy.CardUid);
+            AddGeneratedCardInstance(ref s, ref cold, rules, scratch, in copy, HotPileKind.Hand, dstOffset: -1, createdByPlayer: true);
         }
     }
 

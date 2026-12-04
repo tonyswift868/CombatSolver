@@ -602,12 +602,14 @@ pub fn resume_dominion_hook_choice(
     selected: &[CardHandle],
 ) -> Result<HookResult, KernelError> {
     if matches!(id, DominionId::KnowledgeDemonDominion) && slot == HookSlot::BeforeHandDraw {
-        for c in &mut state.cards {
-            if c.pile == PileType::None && matches!(c.id, CardId::Sloth | CardId::Amnesia) {
-                c.removed_from_state = true;
-            }
+        let offers: Vec<CardHandle> = state.cards.iter()
+            .filter(|c| !c.removed_from_state && c.pile == PileType::None
+                && matches!(c.id, CardId::Sloth | CardId::Amnesia))
+            .map(|c| c.handle)
+            .collect();
+        for offer in offers {
+            card_pile::remove(state, offer);
         }
-        state.invalidate_hook_cache();
         if let Some(&chosen_handle) = selected.first() {
             let chosen_id = state
                 .card(chosen_handle)

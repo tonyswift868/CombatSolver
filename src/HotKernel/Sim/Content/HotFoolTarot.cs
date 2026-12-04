@@ -3144,8 +3144,7 @@ internal static class HotFoolTarot
             return;
         }
 
-        ushort oldCardUid = s.Cards[cardIdx].CardUid;
-        HotColdSidecar.RemoveDecimalVar(ref cold, oldCardUid);
+        HotCombatEngine.KeepHistoryCourseSourceOnRemoval(ref s, ref cold, cardIdx);
         s.Cards[cardIdx] = replacement;
         HotPiles.MaybeGainArrowSlotOnPileEnter(ref s, replacement.CardDefId, rules);
 

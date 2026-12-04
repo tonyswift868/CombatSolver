@@ -1562,9 +1562,8 @@ fn clone_detached_card_for_nightmare(state: &mut BattleState, source: CardHandle
     state.next_card_handle += 1;
     let ext_index = if let Some(mut ext) = src_ext {
         ext.strip_non_cloned_private_fields();
-        ext.local_energy_modifiers
-            .retain(|m| !m.kind.clears_at_end_of_turn());
-        ext.temporary_star_costs.retain(|m| !m.clears_when_turn_ends);
+        ext.retain_energy_modifiers(|m| !m.kind.clears_at_end_of_turn());
+        ext.retain_temporary_star_costs(|m| !m.clears_when_turn_ends);
         let idx = state.card_extensions.len() as u32;
         state.card_extensions.push(ext);
         Some(idx)
@@ -4383,6 +4382,9 @@ fn dispatch_hook_cold(
                     hooks::after_card_generated_for_combat(state, content, copy, Some(creature))?;
                 }
                 let _ = power::remove_by_handle(state, content, creature, p.handle)?;
+                if state.card(selected).is_some_and(|card| card.pile == PileType::None) {
+                    card_pile::remove(state, selected);
+                }
             }
             Ok(HookResult::default())
         }
