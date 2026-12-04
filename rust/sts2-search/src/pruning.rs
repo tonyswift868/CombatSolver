@@ -3098,3 +3098,7 @@ mod tests {
         assert_eq!(actual_ids[0], expected_ids[0]);
     }
 }
+
+#[cfg(test)]
+#[path = "pruning_tactical_fixture_tests.rs"]
+mod tactical_fixture_tests;
