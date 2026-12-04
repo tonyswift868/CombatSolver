@@ -1006,7 +1006,7 @@ pub(crate) fn dispatch_hook_at(
         RelicId::NinjaScroll => {
             if slot == HookSlot::BeforeHandDraw && state.player.turn_number <= 1 {
                 for _ in 0..3 {
-                    if hooks::is_over_or_ending(state) {
+                    if hooks::is_over_or_ending_checked(state, content)? {
                         break;
                     }
                     let _ = card_pile::add_generated_card_to_combat(
@@ -2294,7 +2294,7 @@ pub(crate) fn dispatch_hook_at(
             if slot == HookSlot::AfterSideTurnStart {
                 if let HookArgs::SideTurn { participants, .. } = args {
                     if participants.contains(&pc) && state.player.turn_number == 1 {
-                        orb::add_slots(state, 3);
+                        orb::add_slots(state, content, 3)?;
                     }
                 }
             }

@@ -461,7 +461,7 @@ fn choice_potions_entropic_distilled_chaos_and_forge_end_to_end() {
     let mut choices = SmallVec::new();
 
     // 1. Ashwater pause & resume via CombatEngine
-    assert_eq!(ashwater_candidates(&state).len(), 5);
+    assert_eq!(ashwater_candidates(&mut state, &content).unwrap().len(), 5);
     let ash_res = CombatEngine::use_potion(&mut state, &content, 0, Some(pc), &mut choices).unwrap();
     assert!(matches!(ash_res, StepOutcome::NeedsChoice(_)));
     CombatEngine::resume_choice(&mut state, &content, &[0]).unwrap();
@@ -469,7 +469,7 @@ fn choice_potions_entropic_distilled_chaos_and_forge_end_to_end() {
     assert_eq!(state.player.exhaust.len(), 1);
 
     // 2. GamblersBrew pause & resume via CombatEngine
-    assert_eq!(gamblers_brew_candidates(&state).len(), 4);
+    assert_eq!(gamblers_brew_candidates(&mut state, &content).unwrap().len(), 4);
     let gam_res = CombatEngine::use_potion(&mut state, &content, 1, Some(pc), &mut choices).unwrap();
     assert!(matches!(gam_res, StepOutcome::NeedsChoice(_)));
     CombatEngine::resume_choice(&mut state, &content, &[0, 1]).unwrap();
@@ -489,7 +489,7 @@ fn choice_potions_entropic_distilled_chaos_and_forge_end_to_end() {
 
     // 4. LiquidMemories pause & resume
     state.player.potion_slots[0] = Some(PotionId::LiquidMemories);
-    assert_eq!(liquid_memories_candidates(&state).len(), 2);
+    assert_eq!(liquid_memories_candidates(&mut state, &content).unwrap().len(), 2);
     let lm_res = CombatEngine::use_potion(&mut state, &content, 0, Some(pc), &mut choices).unwrap();
     assert!(matches!(lm_res, StepOutcome::NeedsChoice(_)));
     let expected_lm_card = state.pending.as_ref().unwrap().request.candidates[0];

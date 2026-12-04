@@ -440,7 +440,7 @@ pub fn the_devil_play_top_of_draw_with_upgrade(
         return Ok(());
     }
     for _ in 0..count {
-        if hooks::is_over_or_ending(state) || state.player_creature().is_none_or(|c| c.is_dead()) {
+        if hooks::is_over_or_ending_checked(state, content)? || state.player_creature().is_none_or(|c| c.is_dead()) {
             break;
         }
         card_pile::shuffle_if_necessary(state, content)?;
@@ -755,7 +755,7 @@ pub fn on_play(
             *state.run_rngs.get_mut(RunRngType::CombatCardSelection) = sel_rng;
 
             for ch in candidates.into_iter().take(count) {
-                if hooks::is_over_or_ending(state) {
+                if hooks::is_over_or_ending_checked(state, content)? {
                     break;
                 }
                 let target_type = state
@@ -875,7 +875,7 @@ pub fn on_play(
                 let Some(picked_h) = picked else {
                     continue;
                 };
-                if hooks::is_over_or_ending(state)
+                if hooks::is_over_or_ending_checked(state, content)?
                     || state.player_creature().is_none_or(|c| c.is_dead())
                 {
                     continue;
@@ -992,7 +992,7 @@ pub fn on_play(
             Ok(CardPlayOutcome::default())
         }
         CardId::DualWield => {
-            if hooks::is_over_or_ending(state) || state.player_creature().is_none_or(|c| c.is_dead())
+            if hooks::is_over_or_ending_checked(state, content)? || state.player_creature().is_none_or(|c| c.is_dead())
             {
                 return Ok(CardPlayOutcome::default());
             }
@@ -1429,7 +1429,7 @@ pub fn on_play(
             let dmg = Dec::from_i32(if upg { 30 } else { 25 });
             AttackBuilder::from_card(owner, ctx.card, *ctx, dmg, AttackTargetSpec::Single(target))
                 .execute(state, content)?;
-            if !hooks::is_over_or_ending(state) {
+            if !hooks::is_over_or_ending_checked(state, content)? {
                 let pool: SmallVec<[CardId; 64]> = card_factory::character_combat_pool(state)
                     .into_iter()
                     .filter(|&cid| {
@@ -1451,7 +1451,7 @@ pub fn on_play(
                     }
                     let gen_upg = if upg { 1 } else { 0 };
                     for picked in rolled {
-                        if hooks::is_over_or_ending(state) {
+                        if hooks::is_over_or_ending_checked(state, content)? {
                             break;
                         }
                         let _ = card_pile::add_generated_card_to_combat(
@@ -1732,7 +1732,7 @@ pub fn on_play(
             let retrieve = if upg { 3 } else { 2 };
             let count = retrieve.min(card_pile::MAX_CARDS_IN_HAND.saturating_sub(state.player.hand.len()));
             if count == 0
-                || hooks::is_ending(state)
+                || hooks::is_ending_checked(state, content)?
                 || state.player_creature().is_none_or(|c| c.is_dead())
             {
                 return Ok(CardPlayOutcome::default());
@@ -1946,7 +1946,7 @@ pub fn on_play(
             Ok(CardPlayOutcome::default())
         }
         CardId::Purity => {
-            if hooks::is_over_or_ending(state) || state.player_creature().is_none_or(|c| c.is_dead())
+            if hooks::is_over_or_ending_checked(state, content)? || state.player_creature().is_none_or(|c| c.is_dead())
             {
                 return Ok(CardPlayOutcome::default());
             }
@@ -2135,7 +2135,7 @@ pub fn on_play(
             let dmg = Dec::from_i32(if upg { 12 } else { 9 });
             AttackBuilder::from_card(owner, ctx.card, *ctx, dmg, AttackTargetSpec::Single(target))
                 .execute(state, content)?;
-            if hooks::is_ending(state) || state.player_creature().is_none_or(|c| c.is_dead()) {
+            if hooks::is_ending_checked(state, content)? || state.player_creature().is_none_or(|c| c.is_dead()) {
                 return Ok(CardPlayOutcome::default());
             }
             let mut draw_shuffled: Vec<CardHandle> = state.player.draw.to_vec();
@@ -2499,7 +2499,7 @@ pub fn on_play(
                 ordering::stable_shuffle_cards(state, content, &mut candidates, &mut sel_rng)?;
                 *state.run_rngs.get_mut(RunRngType::CombatCardSelection) = sel_rng;
                 if let Some(&picked_h) = candidates.first() {
-                    if !hooks::is_over_or_ending(state)
+                    if !hooks::is_over_or_ending_checked(state, content)?
                         && state.player_creature().is_some_and(|c| c.is_alive())
                     {
                         let _ = autoplay::from_cards(state, content, &[picked_h], None, false)?;
@@ -2554,7 +2554,7 @@ pub fn on_play(
             Ok(CardPlayOutcome::default())
         }
         CardId::TheHermit => {
-            match card_select::from_hand_for_discard(state, 1, "CARD.THE_HERMIT", choice_queue)? {
+            match card_select::from_hand_for_discard(state, content, 1, "CARD.THE_HERMIT", choice_queue)? {
                 SelectResult::Selected(sel) => {
                     apply_the_hermit(content, state, &sel, upg)?;
                     Ok(CardPlayOutcome::default())
@@ -2616,7 +2616,7 @@ pub fn on_play(
         }
         CardId::TheMagician => {
             let repeat = if upg { 4 } else { 3 };
-            orb::add_slots(state, repeat);
+            orb::add_slots(state, content, repeat)?;
             const ORBS: [sts2_types::OrbId; 5] = [
                 sts2_types::OrbId::LightningOrb,
                 sts2_types::OrbId::FrostOrb,
@@ -2687,7 +2687,7 @@ pub fn on_play(
             let _ = card_pile::draw(state, content, amt, false)?;
             gold::gain_energy(state, content, Dec::from_i32(amt))?;
             for _ in 0..2 {
-                if hooks::is_over_or_ending(state) {
+                if hooks::is_over_or_ending_checked(state, content)? {
                     break;
                 }
                 let _ = card_pile::add_generated_card_to_combat(
@@ -2729,7 +2729,7 @@ pub fn on_play(
         }
         CardId::ThinkingAhead => {
             let _ = card_pile::draw(state, content, 2, false)?;
-            if hooks::is_over_or_ending(state) || state.player_creature().is_none_or(|c| c.is_dead())
+            if hooks::is_over_or_ending_checked(state, content)? || state.player_creature().is_none_or(|c| c.is_dead())
             {
                 return Ok(CardPlayOutcome::default());
             }
@@ -3114,7 +3114,7 @@ pub fn comparison_base_values(
 }
 
 pub fn dispatch_hook(
-    _content: &dyn ContentDispatcher,
+    content: &dyn ContentDispatcher,
     state: &mut BattleState,
     card: CardHandle,
     slot: HookSlot,
@@ -3199,7 +3199,7 @@ pub fn dispatch_hook(
             if slot == HookSlot::AfterCardDrawn {
                 if let HookArgs::CardDrawn { card: drawn, .. } = args {
                     if *drawn == card {
-                        gold::lose_energy(state, Dec::ONE)?;
+                        gold::lose_energy(state, content, Dec::ONE)?;
                     }
                 }
             }
@@ -3847,7 +3847,7 @@ fn sort_draw_candidates(
 
 fn select_from_draw_pile<F>(
     state: &mut BattleState,
-    _content: &dyn ContentDispatcher,
+    content: &dyn ContentDispatcher,
     source_id: &'static str,
     resume_step: u8,
     choice_queue: &mut SmallVec<[Vec<usize>; 2]>,
@@ -3856,7 +3856,7 @@ fn select_from_draw_pile<F>(
 where
     F: FnMut(&BattleState, &CardInst) -> bool,
 {
-    if hooks::is_ending(state) || state.player_creature().is_none_or(|c| c.is_dead()) {
+    if hooks::is_ending_checked(state, content)? || state.player_creature().is_none_or(|c| c.is_dead()) {
         return Ok(CardPlayOutcome::default());
     }
     let draw = &state.player.draw;
@@ -3975,7 +3975,7 @@ fn discard_and_draw(
     cards: &[CardHandle],
     draw_count: i32,
 ) -> Result<(), KernelError> {
-    if cards.is_empty() || hooks::is_over_or_ending(state) {
+    if cards.is_empty() || hooks::is_over_or_ending_checked(state, content)? {
         return Ok(());
     }
     let departed_hand = cards

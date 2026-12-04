@@ -1397,7 +1397,7 @@ fn remaining_nz_powers_and_wired_kernel_hooks() {
 
     // ThunderPower wired via orb::evoke_next(LightningOrb)
     state.player.orbs.clear();
-    orb::add_slots(&mut state, 1);
+    orb::add_slots(&mut state, &content, 1).unwrap();
     orb::channel(&mut state, &content, OrbId::LightningOrb).unwrap();
     power::apply(&mut state, &content, PowerId::ThunderPower, pc, Dec::from_i32(6), Some(pc), None).unwrap();
     let hp_before_thunder = state.creature(enemy).unwrap().current_hp;

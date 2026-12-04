@@ -1483,7 +1483,7 @@ pub(crate) fn dispatch_hook_at(
                 HookSlot::AfterSideTurnStart => {
                     if let HookArgs::SideTurn { participants, .. } = args {
                         if participants.contains(&pc) && state.player.turn_number == 1 {
-                            gold::lose_energy(state, Dec::TWO)?;
+                            gold::lose_energy(state, content, Dec::TWO)?;
                         }
                     }
                 }
@@ -3476,7 +3476,7 @@ pub fn resume_hook_choice(
 ) -> Result<HookResult, KernelError> {
     match (id, slot) {
         (RelicId::GamblingChip, HookSlot::AfterPlayerTurnStart) => {
-            if !selected.is_empty() && !hooks::is_over_or_ending(state) {
+            if !selected.is_empty() && !hooks::is_over_or_ending_checked(state, content)? {
                 card::discard_batch(state, content, selected)?;
                 let _ = card_pile::draw(state, content, selected.len() as i32, false)?;
             }

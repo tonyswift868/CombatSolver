@@ -440,13 +440,14 @@ fn card_generation_pool(state: &BattleState) -> SmallVec<[CardId; 128]> {
 }
 
 fn select_from_hand(
-    state: &BattleState,
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
     min_count: usize,
     max_count: usize,
     source_id: &'static str,
     choice_queue: &mut SmallVec<[Vec<usize>; 2]>,
 ) -> Result<SelectResult, KernelError> {
-    if hooks::is_over_or_ending(state) || state.player_creature().is_none_or(|c| c.is_dead()) {
+    if hooks::is_over_or_ending_checked(state, content)? || state.player_creature().is_none_or(|c| c.is_dead()) {
         return Ok(SelectResult::Selected(SmallVec::new()));
     }
     let candidates: SmallVec<[CardHandle; 16]> = state.player.hand.iter().copied().collect();
@@ -464,12 +465,12 @@ fn select_from_hand(
 }
 
 fn select_from_hand_for_upgrade(
-    state: &BattleState,
+    state: &mut BattleState,
     content: &dyn ContentDispatcher,
     source_id: &'static str,
     choice_queue: &mut SmallVec<[Vec<usize>; 2]>,
 ) -> Result<SelectResult, KernelError> {
-    if hooks::is_over_or_ending(state) {
+    if hooks::is_over_or_ending_checked(state, content)? {
         return Ok(SelectResult::Selected(SmallVec::new()));
     }
     let mut candidates: SmallVec<[CardHandle; 16]> = SmallVec::new();
@@ -494,13 +495,14 @@ fn select_from_hand_for_upgrade(
 }
 
 fn select_from_discard(
-    state: &BattleState,
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
     min_count: usize,
     max_count: usize,
     source_id: &'static str,
     choice_queue: &mut SmallVec<[Vec<usize>; 2]>,
 ) -> Result<SelectResult, KernelError> {
-    if hooks::is_ending(state) || state.player_creature().is_none_or(|c| c.is_dead()) {
+    if hooks::is_ending_checked(state, content)? || state.player_creature().is_none_or(|c| c.is_dead()) {
         return Ok(SelectResult::Selected(SmallVec::new()));
     }
     let candidates: SmallVec<[CardHandle; 32]> = state.player.discard.iter().copied().collect();
@@ -688,7 +690,7 @@ pub fn on_play(
         }
         CardId::Brand => {
             self_damage(state, content, owner, ctx, 1)?;
-            match select_from_hand(state, 1, 1, card.id.model_id_str(), choice_queue)? {
+            match select_from_hand(state, content, 1, 1, card.id.model_id_str(), choice_queue)? {
                 SelectResult::Selected(selected) => {
                     if let Some(&h) = selected.first() {
                         card_pile::exhaust(state, content, h, false)?;
@@ -723,7 +725,7 @@ pub fn on_play(
             Ok(CardPlayOutcome::default())
         }
         CardId::BurningPact => {
-            match select_from_hand(state, 1, 1, card.id.model_id_str(), choice_queue)? {
+            match select_from_hand(state, content, 1, 1, card.id.model_id_str(), choice_queue)? {
                 SelectResult::Selected(selected) => {
                     if let Some(&h) = selected.first() {
                         card_pile::exhaust(state, content, h, false)?;
@@ -958,7 +960,7 @@ pub fn on_play(
             let target = require_target(ctx, card.id)?;
             let dmg = Dec::from_i32(if upg { 12 } else { 9 });
             attack_single(state, content, owner, ctx, target, dmg, 1)?;
-            match select_from_discard(state, 1, 1, card.id.model_id_str(), choice_queue)? {
+            match select_from_discard(state, content, 1, 1, card.id.model_id_str(), choice_queue)? {
                 SelectResult::Selected(selected) => {
                     if let Some(&chosen) = selected.first() {
                         card_pile::add_sync(state, chosen, PileType::Draw, CardPilePosition::Top);
@@ -1379,7 +1381,7 @@ pub fn on_play(
             let blk = Dec::from_i32(if upg { 9 } else { 7 });
             gain_block(state, content, owner, ctx, blk)?;
             if upg {
-                match select_from_hand(state, 1, 1, card.id.model_id_str(), choice_queue)? {
+                match select_from_hand(state, content, 1, 1, card.id.model_id_str(), choice_queue)? {
                     SelectResult::Selected(selected) => {
                         if let Some(&h) = selected.first() {
                             card_pile::exhaust(state, content, h, false)?;

@@ -127,7 +127,7 @@ fn create_shivs_in_hand(
     upgrade_after: bool,
     enchant_inky: bool,
 ) -> Result<(), KernelError> {
-    if count == 0 || hooks::is_over_or_ending(state) {
+    if count == 0 || hooks::is_over_or_ending_checked(state, content)? {
         return Ok(());
     }
     let mut created = SmallVec::<[CardHandle; 8]>::new();
@@ -170,7 +170,7 @@ fn discard_and_draw(
     cards: &[CardHandle],
     draw_count: usize,
 ) -> Result<(), KernelError> {
-    if cards.is_empty() || hooks::is_over_or_ending(state) {
+    if cards.is_empty() || hooks::is_over_or_ending_checked(state, content)? {
         return Ok(());
     }
     let mut departed_hand = false;
@@ -287,7 +287,7 @@ fn discard_from_hand_select(
     count: usize,
     choice_queue: &mut SmallVec<[Vec<usize>; 2]>,
 ) -> Result<CardPlayOutcome, KernelError> {
-    match card_select::from_hand_for_discard(state, count, source_id, choice_queue)? {
+    match card_select::from_hand_for_discard(state, content, count, source_id, choice_queue)? {
         SelectResult::Selected(selected) => {
             if !selected.is_empty() {
                 card_cmd::discard_batch(state, content, &selected)?;
@@ -513,7 +513,7 @@ pub fn on_play(
         CardId::EchoingSlash => {
             let dmg = Dec::from_i32(if upg { 13 } else { 10 });
             let attacker_dead = state.creature(owner).is_none_or(|c| c.is_dead());
-            if hooks::is_over_or_ending(state) || attacker_dead {
+            if hooks::is_over_or_ending_checked(state, content)? || attacker_dead {
                 return Ok(CardPlayOutcome::default());
             }
             let attack_id = state.next_attack_id;
@@ -531,7 +531,7 @@ pub fn on_play(
             let mut attacks = 1i32;
             while attacks > 0 {
                 attacks -= 1;
-                if hooks::is_over_or_ending(state) || state.creature(owner).is_none_or(|c| c.is_dead()) {
+                if hooks::is_over_or_ending_checked(state, content)? || state.creature(owner).is_none_or(|c| c.is_dead()) {
                     break;
                 }
                 let targets = collect_hittable_enemies(state, content)?;
@@ -652,7 +652,7 @@ pub fn on_play(
         CardId::HandTrick => {
             let blk = Dec::from_i32(if upg { 10 } else { 7 });
             block::gain_block(state, content, owner, blk, ValueProp::MOVE, src, Some(*ctx))?;
-            if hooks::is_over_or_ending(state) || state.player_creature().is_none_or(|c| c.is_dead()) {
+            if hooks::is_over_or_ending_checked(state, content)? || state.player_creature().is_none_or(|c| c.is_dead()) {
                 return Ok(CardPlayOutcome::default());
             }
             let hand: SmallVec<[CardHandle; 16]> = SmallVec::from_slice(&state.player.hand);
@@ -702,7 +702,7 @@ pub fn on_play(
             Ok(CardPlayOutcome::default())
         }
         CardId::HiddenDaggers => {
-            match card_select::from_hand_for_discard(state, 2, card.id.model_id_str(), choice_queue)? {
+            match card_select::from_hand_for_discard(state, content, 2, card.id.model_id_str(), choice_queue)? {
                 SelectResult::Selected(selected) => {
                     if !selected.is_empty() {
                         card_cmd::discard_batch(state, content, &selected)?;
@@ -819,7 +819,7 @@ pub fn on_play(
             Ok(CardPlayOutcome::default())
         }
         CardId::Nightmare => {
-            if hooks::is_over_or_ending(state) || state.player_creature().is_none_or(|c| c.is_dead()) {
+            if hooks::is_over_or_ending_checked(state, content)? || state.player_creature().is_none_or(|c| c.is_dead()) {
                 return Ok(CardPlayOutcome::default());
             }
             let candidates: SmallVec<[CardHandle; 16]> = SmallVec::from_slice(&state.player.hand);

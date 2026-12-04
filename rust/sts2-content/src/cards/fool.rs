@@ -194,7 +194,7 @@ const fn csharp_rarity_rank(rarity: CardRarity) -> u8 {
 }
 
 fn from_combat_pile_select<F>(
-    state: &BattleState,
+    state: &mut BattleState,
     content: &dyn ContentDispatcher,
     pile: PileType,
     min_count: usize,
@@ -207,7 +207,7 @@ fn from_combat_pile_select<F>(
 where
     F: FnMut(&BattleState, CardHandle) -> bool,
 {
-    if hooks::is_ending(state) || state.player_creature().is_none_or(|c| c.is_dead()) {
+    if hooks::is_ending_checked(state, content)? || state.player_creature().is_none_or(|c| c.is_dead()) {
         return Ok(SelectResult::Selected(SmallVec::new()));
     }
     let source_cards: &[CardHandle] = match pile {
@@ -686,7 +686,7 @@ pub fn on_play(
             Ok(CardPlayOutcome::default())
         }
         CardId::Florescence => {
-            if !hooks::is_over_or_ending(state) && !state.player.hand.is_empty() {
+            if !hooks::is_over_or_ending_checked(state, content)? && !state.player.hand.is_empty() {
                 match from_combat_pile_select(
                     state,
                     content,
@@ -723,7 +723,7 @@ pub fn on_play(
         }
         CardId::Growth => {
             gain_player_block(state, content, ctx, owner, if upg { 11 } else { 8 })?;
-            if !hooks::is_over_or_ending(state) {
+            if !hooks::is_over_or_ending_checked(state, content)? {
                 let mut sadness_cards: Vec<CardHandle> = state
                     .player
                     .hand
@@ -1010,7 +1010,7 @@ pub fn on_play(
                 AttackTargetSpec::Single(target),
             )
             .execute(state, content)?;
-            if !hooks::is_over_or_ending(state) {
+            if !hooks::is_over_or_ending_checked(state, content)? {
                 let mut sadness_in_hand: Vec<CardHandle> = state
                     .player
                     .hand
@@ -1291,7 +1291,7 @@ pub fn on_play(
                 let mut all_results: SmallVec<[DamageResult; 16]> = SmallVec::new();
                 if state.creature(target).is_some_and(|c| c.is_alive())
                     && state.creature(owner).is_some_and(|c| c.is_alive())
-                    && !hooks::is_over_or_ending(state)
+                    && !hooks::is_over_or_ending_checked(state, content)?
                 {
                     let primary = damage::damage_targets(
                         state,
@@ -1308,7 +1308,7 @@ pub fn on_play(
                     all_results.extend(primary);
                     if killed
                         && state.creature(owner).is_some_and(|c| c.is_alive())
-                        && !hooks::is_over_or_ending(state)
+                        && !hooks::is_over_or_ending_checked(state, content)?
                     {
                         let side_handles: SmallVec<[CreatureHandle; 8]> =
                             SmallVec::from_slice(&state.enemy_handles);
@@ -1436,7 +1436,7 @@ pub fn on_play(
             )
             .with_hit_count(2)
             .execute(state, content)?;
-            if !hooks::is_over_or_ending(state) {
+            if !hooks::is_over_or_ending_checked(state, content)? {
                 match from_combat_pile_select(
                     state,
                     content,

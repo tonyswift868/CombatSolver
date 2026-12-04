@@ -511,11 +511,14 @@ fn collect_hittable_enemies(
     Ok(out)
 }
 
-pub fn ashwater_candidates(state: &BattleState) -> SmallVec<[CardHandle; 16]> {
-    if hooks::is_ending(state) || state.player_creature().is_none_or(|c| c.is_dead()) {
-        return SmallVec::new();
+pub fn ashwater_candidates(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+) -> Result<SmallVec<[CardHandle; 16]>, KernelError> {
+    if hooks::is_over_or_ending_checked(state, content)? || state.player_creature().is_none_or(|c| c.is_dead()) {
+        return Ok(SmallVec::new());
     }
-    state.player.hand.iter().copied().collect()
+    Ok(state.player.hand.iter().copied().collect())
 }
 
 pub fn ashwater_resume(
@@ -529,11 +532,14 @@ pub fn ashwater_resume(
     Ok(())
 }
 
-pub fn gamblers_brew_candidates(state: &BattleState) -> SmallVec<[CardHandle; 16]> {
-    if hooks::is_ending(state) || state.player_creature().is_none_or(|c| c.is_dead()) {
-        return SmallVec::new();
+pub fn gamblers_brew_candidates(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+) -> Result<SmallVec<[CardHandle; 16]>, KernelError> {
+    if hooks::is_over_or_ending_checked(state, content)? || state.player_creature().is_none_or(|c| c.is_dead()) {
+        return Ok(SmallVec::new());
     }
-    state.player.hand.iter().copied().collect()
+    Ok(state.player.hand.iter().copied().collect())
 }
 
 pub fn gamblers_brew_resume(
@@ -599,11 +605,14 @@ pub fn droplet_of_precognition_resume(
     Ok(())
 }
 
-pub fn liquid_memories_candidates(state: &BattleState) -> SmallVec<[CardHandle; 16]> {
-    if hooks::is_ending(state) || state.player_creature().is_none_or(|c| c.is_dead()) {
-        return SmallVec::new();
+pub fn liquid_memories_candidates(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+) -> Result<SmallVec<[CardHandle; 16]>, KernelError> {
+    if hooks::is_ending_checked(state, content)? || state.player_creature().is_none_or(|c| c.is_dead()) {
+        return Ok(SmallVec::new());
     }
-    state.player.discard.iter().copied().collect()
+    Ok(state.player.discard.iter().copied().collect())
 }
 
 pub fn liquid_memories_resume(
@@ -880,7 +889,7 @@ pub fn potion_on_use(
         }
         PotionId::Ashwater => {
             let _ = require_player_target(state, target, potion_id)?;
-            let cands = ashwater_candidates(state);
+            let cands = ashwater_candidates(state, content)?;
             match card_select::select_cards(
                 state,
                 &cands,
@@ -1338,7 +1347,7 @@ pub fn potion_on_use(
         }
         PotionId::GamblersBrew => {
             let _ = require_player_target(state, target, potion_id)?;
-            let cands = gamblers_brew_candidates(state);
+            let cands = gamblers_brew_candidates(state, content)?;
             match card_select::select_cards(
                 state,
                 &cands,
@@ -1427,7 +1436,7 @@ pub fn potion_on_use(
         }
         PotionId::LiquidMemories => {
             let _ = require_player_target(state, target, potion_id)?;
-            let cands = liquid_memories_candidates(state);
+            let cands = liquid_memories_candidates(state, content)?;
             match card_select::select_cards(
                 state,
                 &cands,
@@ -1543,7 +1552,7 @@ pub fn potion_on_use(
         }
         PotionId::PotionOfCapacity => {
             let _ = require_player_target(state, target, potion_id)?;
-            orb::add_slots(state, 2);
+            orb::add_slots(state, content, 2)?;
             Ok(CardPlayOutcome::default())
         }
         PotionId::PotionOfDoom => {

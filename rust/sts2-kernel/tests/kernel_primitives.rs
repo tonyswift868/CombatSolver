@@ -1637,7 +1637,7 @@ fn creature_card_factory_autoplay_and_hook_args_payloads_work() {
 
     // Afflict, downgrade, transform, transform_to_random
     let card0 = state.player.hand[0];
-    assert!(card::afflict(&mut state, card0, AfflictionId::Bound, 1));
+    assert!(card::afflict(&mut state, &content, card0, AfflictionId::Bound, 1).unwrap());
     assert_eq!(state.player.hand.len(), 5);
     card::upgrade(&mut state, &content, card0).unwrap();
     assert_eq!(state.card(card0).unwrap().upgrade_level, 1);
@@ -2290,7 +2290,7 @@ fn part_a_kernel_additions_verify() {
         status: sts2_types::EnchantmentStatus::Normal,
         private_fields: Default::default(),
     });
-    card::afflict(&mut state, ench_card, sts2_types::AfflictionId::Bound, 1);
+    card::afflict(&mut state, &content, ench_card, sts2_types::AfflictionId::Bound, 1).unwrap();
     assert!(sts2_kernel::hooks::is_eligible_hook_listener(
         &state,
         HookListener::Card(ench_card)

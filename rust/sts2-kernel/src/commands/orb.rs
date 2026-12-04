@@ -6,25 +6,35 @@ use sts2_types::OrbId;
 
 pub const MAX_ORB_CAPACITY: i32 = 10;
 
-pub fn add_slots(state: &mut BattleState, amount: i32) {
-    if hooks::is_over_or_ending(state) {
-        return;
+pub fn add_slots(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+    amount: i32,
+) -> Result<(), KernelError> {
+    if hooks::is_over_or_ending_checked(state, content)? {
+        return Ok(());
     }
     let add = amount.min(MAX_ORB_CAPACITY - state.player.orb_capacity);
     if add > 0 {
         state.player.orb_capacity += add;
     }
+    Ok(())
 }
 
-pub fn remove_slots(state: &mut BattleState, amount: i32) {
-    if hooks::is_over_or_ending(state) {
-        return;
+pub fn remove_slots(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+    amount: i32,
+) -> Result<(), KernelError> {
+    if hooks::is_over_or_ending_checked(state, content)? {
+        return Ok(());
     }
     state.player.orb_capacity = (state.player.orb_capacity - amount).max(0);
     while (state.player.orbs.len() as i32) > state.player.orb_capacity {
         state.player.orbs.pop();
         state.invalidate_orb_hooks();
     }
+    Ok(())
 }
 
 pub fn channel(
@@ -37,7 +47,7 @@ pub fn channel(
     }
     let _ = content.orb_meta(orb_id)?;
     if state.player.base_orb_slot_count == 0 && state.player.orb_capacity == 0 {
-        add_slots(state, 1);
+        add_slots(state, content, 1)?;
     }
     if (state.player.orbs.len() as i32) >= state.player.orb_capacity && state.player.orb_capacity > 0 {
         evoke_next(state, content, true)?;

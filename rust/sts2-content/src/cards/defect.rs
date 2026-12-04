@@ -351,7 +351,7 @@ pub fn on_play(
                 .execute(state, content)?;
             let clone_h = clone_card_in_combat(state, ctx.card)?;
             set_temp_cost_this_combat(state, clone_h, 0);
-            if !hooks::is_over_or_ending(state) {
+            if !hooks::is_over_or_ending_checked(state, content)? {
                 card_pile::enter_combat(
                     state,
                     content,
@@ -371,7 +371,7 @@ pub fn on_play(
             let dmg = Dec::from_i32(if upg { 14 } else { 10 });
             AttackBuilder::from_card(owner, ctx.card, *ctx, dmg, AttackTargetSpec::Single(target))
                 .execute(state, content)?;
-            if hooks::is_over_or_ending(state) {
+            if hooks::is_over_or_ending_checked(state, content)? {
                 return Ok(CardPlayOutcome::default());
             }
             let discard: SmallVec<[CardHandle; 32]> = SmallVec::from_slice(&state.player.discard);
@@ -502,7 +502,7 @@ pub fn on_play(
 
         CardId::BulkUp => {
             let stat = Dec::from_i32(if upg { 3 } else { 2 });
-            orb::remove_slots(state, 1);
+            orb::remove_slots(state, content, 1)?;
             power::apply(
                 state,
                 content,
@@ -525,7 +525,7 @@ pub fn on_play(
         }
 
         CardId::Capacitor => {
-            orb::add_slots(state, if upg { 3 } else { 2 });
+            orb::add_slots(state, content, if upg { 3 } else { 2 })?;
             Ok(CardPlayOutcome::default())
         }
 
@@ -1032,7 +1032,7 @@ pub fn on_play(
                 Some(ctx.card),
                 Some(*ctx),
             )?;
-            if hooks::is_ending(state) || state.player_creature().is_none_or(|c| c.is_dead()) {
+            if hooks::is_ending_checked(state, content)? || state.player_creature().is_none_or(|c| c.is_dead()) {
                 return Ok(CardPlayOutcome::default());
             }
             let candidates: SmallVec<[CardHandle; 16]> = state.player.discard.iter().copied().collect();
@@ -1136,7 +1136,7 @@ pub fn on_play(
                 })
             });
             if let Some(idx) = existing_idx {
-                if !hooks::is_ending(state)
+                if !hooks::is_ending_checked(state, content)?
                     && state
                         .creature(owner)
                         .is_some_and(|c| !c.is_detached && state.contains_creature(owner))
@@ -1152,7 +1152,7 @@ pub fn on_play(
                         Some(ctx.card),
                     )?;
                 }
-            } else if !hooks::is_ending(state)
+            } else if !hooks::is_ending_checked(state, content)?
                 && state
                     .creature(owner)
                     .is_some_and(|c| !c.is_detached && state.contains_creature(owner))
@@ -1267,7 +1267,7 @@ pub fn on_play(
         }
 
         CardId::Modded => {
-            orb::add_slots(state, 1);
+            orb::add_slots(state, content, 1)?;
             let _ = card_pile::draw(state, content, if upg { 2 } else { 1 }, false)?;
             add_energy_cost_this_combat(state, ctx.card, 1);
             Ok(CardPlayOutcome::default())
@@ -1387,7 +1387,7 @@ pub fn on_play(
 
         CardId::Scavenge => {
             let energy = Dec::from_i32(if upg { 3 } else { 2 });
-            if hooks::is_over_or_ending(state) || state.player_creature().is_none_or(|c| c.is_dead())
+            if hooks::is_over_or_ending_checked(state, content)? || state.player_creature().is_none_or(|c| c.is_dead())
             {
                 power::apply(
                     state,
