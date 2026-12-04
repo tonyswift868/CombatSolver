@@ -337,11 +337,11 @@ impl ChoiceArena {
         self.indices.clear();
     }
 
-    pub fn push_choices<T: AsRef<[usize]>>(&mut self, choices: &[T]) -> (u32, u8) {
+    pub fn push_choices<T: AsRef<[usize]>>(&mut self, choices: &[T]) -> (u32, u32) {
         if choices.is_empty() {
             return (0, 0);
         }
-        debug_assert!(choices.len() <= u8::MAX as usize);
+        let count = u32::try_from(choices.len()).expect("choice count exceeds arena offset range");
         let step_offset = self.steps_meta.len() as u32;
         for step in choices {
             let step_slice = step.as_ref();
@@ -351,15 +351,15 @@ impl ChoiceArena {
             }
             self.steps_meta.push((idx_offset, step_slice.len() as u16));
         }
-        (step_offset, choices.len().min(u8::MAX as usize) as u8)
+        (step_offset, count)
     }
 
     pub fn extend_from_arena_slice(
         &mut self,
         src: &ChoiceArena,
         offset: u32,
-        len: u8,
-    ) -> (u32, u8) {
+        len: u32,
+    ) -> (u32, u32) {
         if len == 0 {
             return (0, 0);
         }
@@ -399,15 +399,13 @@ impl ChoiceArena {
         src_meta: &[(u32, u16)],
         src_indices: &[u16],
         offset: u32,
-        len: u16,
-    ) -> (u32, u8) {
+        len: u32,
+    ) -> (u32, u32) {
         if len == 0 {
             return (0, 0);
         }
-        debug_assert!((len as usize) <= u8::MAX as usize);
-        let clamped_len = (len as usize).min(u8::MAX as usize);
         let start = offset as usize;
-        let end = start + clamped_len;
+        let end = start + len as usize;
         let slice_meta = &src_meta[start..end];
         let dst_step_offset = self.steps_meta.len() as u32;
         self.steps_meta.reserve(slice_meta.len());
@@ -422,7 +420,7 @@ impl ChoiceArena {
             self.steps_meta.push((cur_off, idx_len));
             cur_off += idx_len as u32;
         }
-        (dst_step_offset, clamped_len as u8)
+        (dst_step_offset, len)
     }
 
     #[inline]
@@ -442,7 +440,7 @@ impl ChoiceArena {
         }
     }
 
-    pub fn materialize(&self, offset: u32, len: u8) -> Option<Vec<Vec<usize>>> {
+    pub fn materialize(&self, offset: u32, len: u32) -> Option<Vec<Vec<usize>>> {
         if len == 0 {
             return None;
         }
@@ -474,6 +472,7 @@ pub struct SearchNode {
     pub action: CompactAction,
     pub parent_raw: u32,
     pub choices_offset: u32,
+    pub choices_len: u32,
     pub rare_eval_idx: u32,
     pub effective_defense: i16,
     pub board_investment: i16,
@@ -488,7 +487,6 @@ pub struct SearchNode {
     pub setup_score: i16,
     pub reachable_hand_value: i16,
     pub optionality_cards: i16,
-    pub choices_len: u8,
     pub potion_count: u8,
     pub explicit_potion_count: u8,
     pub optional_paid_potion_count: u8,
@@ -818,7 +816,7 @@ impl NodeArena {
         loop {
             let n = self.get(id);
             if n.has_extra_end_turn() {
-                chain.push((CompactActionKind::EndTurn, 0u32, 0u8));
+                chain.push((CompactActionKind::EndTurn, 0, 0));
             }
             if let Some(kind) = n.action.kind() {
                 chain.push((kind, n.choices_offset, n.choices_len));
@@ -879,7 +877,7 @@ mod tests {
             &staged.steps_meta,
             &staged.indices,
             0,
-            choices.len() as u16,
+            choices.len() as u32,
         );
         assert_eq!(promoted.materialize(offset, len), Some(choices));
     }

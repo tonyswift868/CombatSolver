@@ -187,7 +187,7 @@ struct WorkerCandidate {
     por_key: u64,
     has_extra_end_turn: bool,
     choices_offset: u32,
-    choices_len: u8,
+    choices_len: u32,
     state_slab_idx: u32,
     state_off: u32,
     state_len: u32,
@@ -216,7 +216,7 @@ struct WorkerCandidate {
 #[derive(Clone, Copy)]
 struct ResolvedChoiceCandidate {
     choices_offset: u32,
-    choices_len: u8,
+    choices_len: u32,
     action: CompactAction,
     por_key: u64,
     has_extra_end_turn: bool,
@@ -2101,7 +2101,7 @@ fn replay_deferred_choice_state_from_arena(
     dst: &mut BattleState,
     choice_arena: &ChoiceArena,
     choices_offset: u32,
-    choices_len: u8,
+    choices_len: u32,
     has_extra_end_turn: bool,
     content: &dyn ContentDispatcher,
 ) -> bool {
@@ -2112,6 +2112,9 @@ fn replay_deferred_choice_state_from_arena(
         if CombatEngine::resume_choice(dst, content, &sel_buf).is_err() {
             return false;
         }
+    }
+    if dst.pending.is_some() {
+        return false;
     }
     if has_extra_end_turn {
         match CombatEngine::end_player_turn(dst, content) {
@@ -5248,7 +5251,7 @@ fn run_beam_pass_with_resources_inner(
         cand: &WorkerCandidate,
         state_handle: PackedHandle,
         choices_offset: u32,
-        choices_len: u8,
+        choices_len: u32,
     ) -> NodeId {
         let mut node_flags = 0u8;
         if cand.has_extra_end_turn {
@@ -6088,7 +6091,7 @@ fn run_beam_pass_with_resources_inner(
                         let mut final_nid = pid;
                         for (step_idx, step) in pv.steps.iter().enumerate() {
                             let is_last = step_idx + 1 == total_acts;
-                            let (kind, step_turn) = if step.is_end_turn != 0 {
+                            let (kind, step_turn) = if step.is_end_turn() {
                                 let t = cur_turn;
                                 cur_turn += 1;
                                 (CompactActionKind::EndTurn, t)
@@ -6860,7 +6863,7 @@ fn run_beam_pass_with_resources_inner(
                     let mut final_nid = pid;
                     for (step_idx, step) in pv.steps.iter().enumerate() {
                         let is_last = step_idx + 1 == total_acts;
-                        let (kind, step_turn) = if step.is_end_turn != 0 {
+                        let (kind, step_turn) = if step.is_end_turn() {
                             let t = cur_turn;
                             cur_turn += 1;
                             (CompactActionKind::EndTurn, t)
