@@ -203,47 +203,65 @@ impl AttackBuilder {
                 if !state.creature(self.attacker).is_some_and(|c| c.is_alive()) {
                     break;
                 }
-                let mut targets = collect_valid_targets(state, self);
                 let mut damage = self.damage_per_hit;
                 if let Some(upgrade_bonus) = repeat_on_kill_upgrade_bonus {
                     if hooks::is_over_or_ending_checked(state, content)? {
                         break;
                     }
-                    let mut write = 0;
-                    for read in 0..targets.len() {
-                        let target = targets[read];
-                        if hooks::should_allow_hitting(state, content, target)? {
-                            targets[write] = target;
-                            write += 1;
-                        }
-                    }
-                    targets.truncate(write);
                     if self.card_source.and_then(|card| state.card(card)).is_some_and(|c| c.upgrade_level > 0) {
                         damage = damage.checked_add(Dec::from_i32(upgrade_bonus))?;
                     }
                 }
-                if targets.is_empty() {
-                    break;
-                }
-                if let AttackTargetSpec::RandomOpponents { allow_duplicates } = self.target_spec {
-                    if !allow_duplicates {
-                        targets.retain(|h| !all_results.iter().any(|r| r.receiver == *h));
-                        if targets.is_empty() {
-                            return Err(KernelError::InvalidAction(
-                                "No valid targets for attack with duplicates disallowed".to_owned(),
-                            ));
+                let single;
+                let mut pool;
+                let targets = match self.target_spec {
+                    AttackTargetSpec::Single(target) => {
+                        if !state.creature(target).is_some_and(|c| c.is_alive())
+                            || (repeat_on_kill_upgrade_bonus.is_some() && !hooks::should_allow_hitting(state, content, target)?)
+                        {
+                            break;
                         }
+                        single = [target];
+                        &single[..]
                     }
-                    let chosen = *state.run_rngs.get_mut(sts2_types::RunRngType::CombatTargets)
-                        .next_item(&targets).ok_or_else(|| KernelError::InvalidState("empty target pool".to_owned()))?;
-                    targets.clear();
-                    targets.push(chosen);
-                }
+                    AttackTargetSpec::AllOpponents | AttackTargetSpec::RandomOpponents { .. } => {
+                        pool = collect_opposing_targets(state, self);
+                        if repeat_on_kill_upgrade_bonus.is_some() {
+                            let mut write = 0;
+                            for read in 0..pool.len() {
+                                let target = pool[read];
+                                if hooks::should_allow_hitting(state, content, target)? {
+                                    pool[write] = target;
+                                    write += 1;
+                                }
+                            }
+                            pool.truncate(write);
+                        }
+                        if pool.is_empty() {
+                            break;
+                        }
+                        if let AttackTargetSpec::RandomOpponents { allow_duplicates } = self.target_spec {
+                            if !allow_duplicates {
+                                pool.retain(|h| !all_results.iter().any(|r| r.receiver == *h));
+                                if pool.is_empty() {
+                                    return Err(KernelError::InvalidState(
+                                        "No valid targets for attack with duplicates disallowed".to_owned(),
+                                    ));
+                                }
+                            }
+                            let chosen = *state.run_rngs.get_mut(sts2_types::RunRngType::CombatTargets)
+                                .next_item(&pool).ok_or_else(|| KernelError::InvalidState("empty target pool".to_owned()))?;
+                            pool.clear();
+                            pool.push(chosen);
+                        }
+                        &pool[..]
+                    }
+                };
 
                 remaining -= 1;
                 hit_results.clear();
                 damage_targets_with_hook_mode_into(
-                    state, content, &targets, damage, self.props, Some(self.attacker),
+                    state, content, targets, damage, self.props, Some(self.attacker),
                     self.card_source, self.card_play, self.hook_type, &mut hit_results,
                 )?;
                 if repeat_on_kill_upgrade_bonus.is_some() {
@@ -283,37 +301,26 @@ impl AttackBuilder {
     }
 }
 
-fn collect_valid_targets(state: &BattleState, builder: AttackBuilder) -> SmallVec<[CreatureHandle; 8]> {
+fn collect_opposing_targets(state: &BattleState, builder: AttackBuilder) -> SmallVec<[CreatureHandle; 8]> {
     let mut out = SmallVec::new();
-    match builder.target_spec {
-        AttackTargetSpec::Single(t) => {
-            if state.creature(t).is_some_and(|c| c.is_alive()) {
-                out.push(t);
+    if builder.is_monster_source {
+        for &h in &state.ally_handles {
+            if let Some(c) = state.creature(h) {
+                if (c.is_player || (!c.is_monster() && !c.is_pet())) && c.is_alive() {
+                    out.push(h);
+                }
             }
         }
-        AttackTargetSpec::AllOpponents | AttackTargetSpec::RandomOpponents { .. } => {
-            if builder.is_monster_source {
-                for &h in &state.ally_handles {
-                    if let Some(c) = state.creature(h) {
-                        if (c.is_player || (!c.is_monster() && !c.is_pet())) && c.is_alive() {
-                            out.push(h);
-                        }
-                    }
-                }
-            } else {
-                let attacker_side = state
-                    .creature(builder.attacker)
-                    .map_or(CombatSide::Player, |c| c.side);
-                let handles = if attacker_side == CombatSide::Player {
-                    &state.enemy_handles[..]
-                } else {
-                    &state.ally_handles[..]
-                };
-                for &h in handles {
-                    if state.creature(h).is_some_and(|c| c.is_alive()) {
-                        out.push(h);
-                    }
-                }
+    } else {
+        let attacker_side = state.creature(builder.attacker).map_or(CombatSide::Player, |c| c.side);
+        let handles = if attacker_side == CombatSide::Player {
+            &state.enemy_handles[..]
+        } else {
+            &state.ally_handles[..]
+        };
+        for &h in handles {
+            if state.creature(h).is_some_and(|c| c.is_alive()) {
+                out.push(h);
             }
         }
     }

@@ -298,7 +298,7 @@ pub fn on_play(
             let dmg = Dec::from_i32(if upg { 13 } else { 10 });
             AttackBuilder::from_card(owner, ctx.card, *ctx, dmg, AttackTargetSpec::Single(target))
                 .execute(state, content)?;
-            finish_attack_effect(content, state, ctx, upg)
+            finish_attack_effect(content, state, ctx, card.id, upg)
         }
         CardId::Backflip => {
             let blk = Dec::from_i32(if upg { 8 } else { 5 });
@@ -657,7 +657,7 @@ pub fn on_play(
             let dmg = Dec::from_i32(if upg { 6 } else { 3 });
             AttackBuilder::from_card(owner, ctx.card, *ctx, dmg, AttackTargetSpec::Single(target))
                 .execute(state, content)?;
-            finish_attack_effect(content, state, ctx, upg)
+            finish_attack_effect(content, state, ctx, card.id, upg)
         }
         CardId::LegSweep => {
             let target = require_target(ctx, "LegSweep")?;
@@ -723,7 +723,7 @@ pub fn on_play(
             let dmg = Dec::from_i32(if upg { 4 } else { 3 });
             AttackBuilder::from_card(owner, ctx.card, *ctx, dmg, AttackTargetSpec::Single(target))
                 .execute(state, content)?;
-            finish_attack_effect(content, state, ctx, upg)
+            finish_attack_effect(content, state, ctx, card.id, upg)
         }
         CardId::Nightmare => {
             if hooks::is_over_or_ending_checked(state, content)? || state.player_creature().is_none_or(|c| c.is_dead()) {
@@ -806,14 +806,14 @@ pub fn on_play(
             let dmg = Dec::from_i32(if upg { 8 } else { 6 });
             AttackBuilder::from_card(owner, ctx.card, *ctx, dmg, AttackTargetSpec::Single(target))
                 .execute(state, content)?;
-            finish_attack_effect(content, state, ctx, upg)
+            finish_attack_effect(content, state, ctx, card.id, upg)
         }
         CardId::Pounce => {
             let target = require_target(ctx, "Pounce")?;
             let dmg = Dec::from_i32(if upg { 20 } else { 14 });
             AttackBuilder::from_card(owner, ctx.card, *ctx, dmg, AttackTargetSpec::Single(target))
                 .execute(state, content)?;
-            finish_attack_effect(content, state, ctx, upg)
+            finish_attack_effect(content, state, ctx, card.id, upg)
         }
         CardId::PreciseCut => {
             let target = require_target(ctx, "PreciseCut")?;
@@ -828,7 +828,7 @@ pub fn on_play(
             let dmg = Dec::from_i32(if upg { 20 } else { 15 });
             AttackBuilder::from_card(owner, ctx.card, *ctx, dmg, AttackTargetSpec::Single(target))
                 .execute(state, content)?;
-            finish_attack_effect(content, state, ctx, upg)
+            finish_attack_effect(content, state, ctx, card.id, upg)
         }
         CardId::Prepared => {
             let count = if upg { 2 } else { 1 };
@@ -916,7 +916,7 @@ pub fn on_play(
             let dmg = Dec::from_i32(if upg { 10 } else { 8 });
             AttackBuilder::from_card(owner, ctx.card, *ctx, dmg, AttackTargetSpec::Single(target))
                 .execute(state, content)?;
-            finish_attack_effect(content, state, ctx, upg)
+            finish_attack_effect(content, state, ctx, card.id, upg)
         }
         CardId::StrikeSilent => {
             let target = require_target(ctx, "StrikeSilent")?;
@@ -930,14 +930,14 @@ pub fn on_play(
             let dmg = Dec::from_i32(if upg { 10 } else { 8 });
             AttackBuilder::from_card(owner, ctx.card, *ctx, dmg, AttackTargetSpec::Single(target))
                 .execute(state, content)?;
-            finish_attack_effect(content, state, ctx, upg)
+            finish_attack_effect(content, state, ctx, card.id, upg)
         }
         CardId::Suppress => {
             let target = require_target(ctx, "Suppress")?;
             let dmg = Dec::from_i32(if upg { 17 } else { 11 });
             AttackBuilder::from_card(owner, ctx.card, *ctx, dmg, AttackTargetSpec::Single(target))
                 .execute(state, content)?;
-            finish_attack_effect(content, state, ctx, upg)
+            finish_attack_effect(content, state, ctx, card.id, upg)
         }
         CardId::Survivor => {
             let blk = Dec::from_i32(if upg { 11 } else { 8 });
@@ -962,7 +962,7 @@ pub fn on_play(
             )
             .execute(state, content)?;
             if should_trigger_fatal && results.iter().any(|r| r.was_target_killed) {
-                return finish_attack_effect(content, state, ctx, upg);
+                return finish_attack_effect(content, state, ctx, card.id, upg);
             }
             Ok(CardPlayOutcome::default())
         }
@@ -1006,14 +1006,13 @@ fn finish_attack_effect(
     content: &dyn ContentDispatcher,
     state: &mut BattleState,
     ctx: &CardPlayContext,
+    id: CardId,
     upgraded: bool,
 ) -> Result<CardPlayOutcome, KernelError> {
     if state.pending.is_some() {
         let step = if upgraded { AFTER_ATTACK_UPGRADED } else { AFTER_ATTACK };
         return Ok(CardPlayOutcome::resume_after_child(step));
     }
-    let id = state.card(ctx.card)
-        .ok_or_else(|| KernelError::InvalidState("missing card".to_owned()))?.id;
     let owner = state.player.creature_handle;
     let src = Some(ctx.card);
     let (power_id, target, amount) = match id {
@@ -1063,12 +1062,12 @@ pub fn on_play_resume(
     selected: &[CardHandle],
     resume_step: u8,
 ) -> Result<CardPlayOutcome, KernelError> {
-    if matches!(resume_step, AFTER_ATTACK | AFTER_ATTACK_UPGRADED) {
-        return finish_attack_effect(content, state, ctx, resume_step == AFTER_ATTACK_UPGRADED);
-    }
     let card = *state
         .card(ctx.card)
         .ok_or_else(|| KernelError::InvalidState("missing card".to_owned()))?;
+    if matches!(resume_step, AFTER_ATTACK | AFTER_ATTACK_UPGRADED) {
+        return finish_attack_effect(content, state, ctx, card.id, resume_step == AFTER_ATTACK_UPGRADED);
+    }
     let owner = state.player.creature_handle;
     match card.id {
         CardId::EscapePlan => {
