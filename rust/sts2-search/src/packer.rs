@@ -2,10 +2,10 @@ use crate::hash::WordHasher128;
 use smallvec::SmallVec;
 use std::borrow::Cow;
 use std::sync::Arc;
-use sts2_kernel::content_dispatch::HookListener;
+use sts2_kernel::content_dispatch::{CardPlayContext, HookListener};
 use sts2_kernel::continuation::{
     CardPlayResources, CardSelectActionKind, ChoiceRequest, ChoiceTiming, ContinuationFrame,
-    DrawStage, PendingContinuation,
+    DrawStage, PendingContinuation, ResumableHook,
 };
 use sts2_kernel::state::{
     compute_card_fast_hash_word, intern_str, sym_str, AfflictionInst, ArrowSlotInst, BattleState, CardExtension,
@@ -1786,6 +1786,36 @@ fn read_choice_request(r: &mut ByteReader<'_>) -> Result<ChoiceRequest, ()> {
     })
 }
 
+fn write_card_play_context(w: &mut ByteWriter<'_>, ctx: &CardPlayContext) {
+    w.u32(ctx.card.0);
+    w.opt_u32(ctx.target.map(|h| h.0));
+    w.u8(ctx.result_pile as u8);
+    w.bool(ctx.is_auto_play);
+    w.i32(ctx.play_index);
+    w.i32(ctx.play_count);
+    w.i32(ctx.play_ordinal);
+    w.i32(ctx.energy_spent);
+    w.i32(ctx.energy_value);
+    w.i32(ctx.stars_spent);
+    w.i32(ctx.star_value);
+}
+
+fn read_card_play_context(r: &mut ByteReader<'_>) -> Result<CardPlayContext, ()> {
+    Ok(CardPlayContext {
+        card: CardHandle(r.u32()?),
+        target: r.opt_u32()?.map(CreatureHandle),
+        result_pile: decode_pile_type(r.u8()?)?,
+        is_auto_play: r.bool()?,
+        play_index: r.i32()?,
+        play_count: r.i32()?,
+        play_ordinal: r.i32()?,
+        energy_spent: r.i32()?,
+        energy_value: r.i32()?,
+        stars_spent: r.i32()?,
+        star_value: r.i32()?,
+    })
+}
+
 fn write_pending(w: &mut ByteWriter<'_>, pending: &Option<PendingContinuation>) {
     let Some(p) = pending else {
         w.u8(0);
@@ -1802,11 +1832,13 @@ fn write_pending(w: &mut ByteWriter<'_>, pending: &Option<PendingContinuation>) 
                 target,
                 play_index,
                 play_count,
+                play_ordinal,
                 is_auto_play,
                 result_pile,
                 result_position,
                 resources,
                 on_play_resume_step,
+                resume_cards,
             } => {
                 w.u8(0);
                 w.u32(card.0);
@@ -1814,6 +1846,7 @@ fn write_pending(w: &mut ByteWriter<'_>, pending: &Option<PendingContinuation>) 
                 w.opt_u32(target.map(|h| h.0));
                 w.i32(*play_index);
                 w.i32(*play_count);
+                w.i32(*play_ordinal);
                 w.bool(*is_auto_play);
                 w.u8(*result_pile as u8);
                 w.u8(*result_position as u8);
@@ -1824,6 +1857,7 @@ fn write_pending(w: &mut ByteWriter<'_>, pending: &Option<PendingContinuation>) 
                 w.opt_i32(resources.captured_energy_x);
                 w.opt_i32(resources.captured_star_x);
                 w.u8(*on_play_resume_step);
+                write_card_handles(w, resume_cards);
             }
             ContinuationFrame::PotionUseResume {
                 potion_slot,
@@ -2007,6 +2041,62 @@ fn write_pending(w: &mut ByteWriter<'_>, pending: &Option<PendingContinuation>) 
                     write_hook_listener(w, l);
                 }
             }
+            ContinuationFrame::DiscardResume {
+                remaining_cards,
+                draw_count,
+                departed_hand,
+                sly_cards,
+            } => {
+                w.u8(16);
+                write_card_handles(w, remaining_cards);
+                w.i32(*draw_count);
+                w.bool(*departed_hand);
+                write_card_handles(w, sly_cards);
+            }
+            ContinuationFrame::AutoPlayFromTopResume {
+                preloaded,
+                remaining,
+                force_exhaust,
+                upgrade_drawn,
+            } => {
+                w.u8(17);
+                write_card_handles(w, preloaded);
+                w.var_u32(*remaining as u32);
+                w.bool(*force_exhaust);
+                w.bool(*upgrade_drawn);
+            }
+            ContinuationFrame::HookResume { hook, remaining_listeners } => {
+                w.u8(18);
+                match hook {
+                    ResumableHook::AfterCardPlayed { ctx, run_late } => {
+                        w.u8(0);
+                        write_card_play_context(w, ctx);
+                        w.bool(*run_late);
+                    }
+                    ResumableHook::AfterCardPlayedLate(ctx) => {
+                        w.u8(1);
+                        write_card_play_context(w, ctx);
+                    }
+                    ResumableHook::AfterCardDiscarded(card) => {
+                        w.u8(2);
+                        w.u32(card.0);
+                    }
+                    ResumableHook::AfterCardExhausted { card, caused_by_ethereal } => {
+                        w.u8(3);
+                        w.u32(card.0);
+                        w.bool(*caused_by_ethereal);
+                    }
+                }
+                w.var_u32(remaining_listeners.len() as u32);
+                for &listener in remaining_listeners {
+                    write_hook_listener(w, listener);
+                }
+            }
+            ContinuationFrame::CardPlayFinish { card, check_empty_hand } => {
+                w.u8(19);
+                w.u32(card.0);
+                w.bool(*check_empty_hand);
+            }
         }
     }
 }
@@ -2026,6 +2116,7 @@ fn read_pending(r: &mut ByteReader<'_>) -> Result<Option<PendingContinuation>, (
                 target: r.opt_u32()?.map(CreatureHandle),
                 play_index: r.i32()?,
                 play_count: r.i32()?,
+                play_ordinal: r.i32()?,
                 is_auto_play: r.bool()?,
                 result_pile: decode_pile_type(r.u8()?)?,
                 result_position: decode_pile_pos(r.u8()?)?,
@@ -2038,6 +2129,11 @@ fn read_pending(r: &mut ByteReader<'_>) -> Result<Option<PendingContinuation>, (
                     captured_star_x: r.opt_i32()?,
                 },
                 on_play_resume_step: r.u8()?,
+                resume_cards: {
+                    let mut handles = Vec::new();
+                    read_card_handles_vec(r, &mut handles)?;
+                    handles
+                },
             },
             1 => ContinuationFrame::PotionUseResume {
                 potion_slot: r.var_u32()? as usize,
@@ -2221,6 +2317,50 @@ fn read_pending(r: &mut ByteReader<'_>) -> Result<Option<PendingContinuation>, (
                     remaining_listeners,
                 }
             }
+            16 => {
+                let mut remaining_cards = Vec::new();
+                read_card_handles_vec(r, &mut remaining_cards)?;
+                let draw_count = r.i32()?;
+                let departed_hand = r.bool()?;
+                let mut sly_cards = SmallVec::new();
+                read_card_handles(r, &mut sly_cards)?;
+                ContinuationFrame::DiscardResume { remaining_cards, draw_count, departed_hand, sly_cards }
+            }
+            17 => {
+                let mut preloaded = SmallVec::new();
+                read_card_handles(r, &mut preloaded)?;
+                ContinuationFrame::AutoPlayFromTopResume {
+                    preloaded,
+                    remaining: r.var_u32()? as usize,
+                    force_exhaust: r.bool()?,
+                    upgrade_drawn: r.bool()?,
+                }
+            }
+            18 => {
+                let hook = match r.u8()? {
+                    0 => ResumableHook::AfterCardPlayed {
+                        ctx: read_card_play_context(r)?,
+                        run_late: r.bool()?,
+                    },
+                    1 => ResumableHook::AfterCardPlayedLate(read_card_play_context(r)?),
+                    2 => ResumableHook::AfterCardDiscarded(CardHandle(r.u32()?)),
+                    3 => ResumableHook::AfterCardExhausted {
+                        card: CardHandle(r.u32()?),
+                        caused_by_ethereal: r.bool()?,
+                    },
+                    _ => return Err(()),
+                };
+                let len = r.var_u32()? as usize;
+                let mut remaining_listeners = Vec::with_capacity(len);
+                for _ in 0..len {
+                    remaining_listeners.push(read_hook_listener(r)?);
+                }
+                ContinuationFrame::HookResume { hook, remaining_listeners }
+            }
+            19 => ContinuationFrame::CardPlayFinish {
+                card: CardHandle(r.u32()?),
+                check_empty_hand: r.bool()?,
+            },
             _ => return Err(()),
         };
         frames.push(frame);
@@ -8070,5 +8210,100 @@ mod tests {
             let pending = unpacked.pending.expect("pending round-trip");
             assert_eq!(pending.frames, frames);
         }
+    }
+
+    #[test]
+    fn pack_unpack_suspended_card_discard_autoplay_hook_and_potion() {
+        let ctx = CardPlayContext {
+            card: CardHandle(1),
+            target: Some(CreatureHandle(2)),
+            result_pile: PileType::Discard,
+            is_auto_play: true,
+            play_index: 1,
+            play_count: 3,
+            play_ordinal: 11,
+            energy_spent: 2,
+            energy_value: 4,
+            stars_spent: 3,
+            star_value: 5,
+        };
+        let mut state = empty_scratch_state(dummy_ctx());
+        state.pending = Some(PendingContinuation {
+            request: ChoiceRequest {
+                timing: ChoiceTiming::Action,
+                source_id: "CARD.HEADBUTT".into(),
+                source_pile: PileType::Discard,
+                min_count: 1,
+                max_count: 2,
+                candidates: smallvec::smallvec![CardHandle(4), CardHandle(5)],
+                can_skip: true,
+            },
+            frames: smallvec::smallvec![
+                ContinuationFrame::PotionUseResume {
+                    potion_slot: 3,
+                    potion_id: PotionId::GamblersBrew,
+                    target: Some(CreatureHandle(3)),
+                    resume_step: u8::MAX,
+                },
+                ContinuationFrame::DiscardResume {
+                    remaining_cards: vec![CardHandle(5), CardHandle(4)],
+                    draw_count: 7,
+                    departed_hand: true,
+                    sly_cards: smallvec::smallvec![CardHandle(6), CardHandle(7)],
+                },
+                ContinuationFrame::CardPlayResume {
+                    card: ctx.card,
+                    original_owner_creature: CreatureHandle(1),
+                    target: ctx.target,
+                    play_index: ctx.play_index,
+                    play_count: ctx.play_count,
+                    play_ordinal: ctx.play_ordinal,
+                    is_auto_play: ctx.is_auto_play,
+                    result_pile: ctx.result_pile,
+                    result_position: CardPilePosition::Top,
+                    resources: CardPlayResources {
+                        energy_spent: ctx.energy_spent,
+                        energy_value: ctx.energy_value,
+                        stars_spent: ctx.stars_spent,
+                        star_value: ctx.star_value,
+                        captured_energy_x: Some(6),
+                        captured_star_x: None,
+                    },
+                    on_play_resume_step: 2,
+                    resume_cards: vec![CardHandle(8), CardHandle(9)],
+                },
+                ContinuationFrame::HookResume {
+                    hook: ResumableHook::AfterCardPlayed { ctx, run_late: true },
+                    remaining_listeners: vec![HookListener::Relic(3)],
+                },
+                ContinuationFrame::HookResume {
+                    hook: ResumableHook::AfterCardPlayedLate(ctx),
+                    remaining_listeners: vec![HookListener::Card(CardHandle(10))],
+                },
+                ContinuationFrame::HookResume {
+                    hook: ResumableHook::AfterCardDiscarded(CardHandle(9)),
+                    remaining_listeners: vec![],
+                },
+                ContinuationFrame::CardPlayFinish { card: CardHandle(4), check_empty_hand: true },
+                ContinuationFrame::HookResume {
+                    hook: ResumableHook::AfterCardExhausted {
+                        card: CardHandle(4),
+                        caused_by_ethereal: true,
+                    },
+                    remaining_listeners: vec![],
+                },
+                ContinuationFrame::AutoPlayFromTopResume {
+                    preloaded: smallvec::smallvec![CardHandle(12), CardHandle(11)],
+                    remaining: 3,
+                    force_exhaust: true,
+                    upgrade_drawn: true,
+                },
+            ],
+        });
+        let mut packed = Vec::new();
+        pack_state(&state, &mut packed);
+        let mut unpacked = empty_scratch_state(Arc::clone(&state.static_ctx));
+        unsafe { unpack_state(&packed, &state.static_ctx, &mut unpacked) }.unwrap();
+        assert_eq!(unpacked.pending, state.pending);
     }
 }

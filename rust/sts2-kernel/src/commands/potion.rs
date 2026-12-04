@@ -79,6 +79,8 @@ pub fn use_automatic(
     use_internal(state, content, potion_slot, target, true, &mut empty)
 }
 
+const FINISH_POTION_USE: u8 = u8::MAX;
+
 fn use_internal(
     state: &mut BattleState,
     content: &dyn ContentDispatcher,
@@ -107,21 +109,11 @@ fn use_internal(
 
     state.player.card_or_potion_effect_depth += 1;
     let outcome = content.potion_on_use(state, potion_id, target, choices, 0)?;
-    if let Some(req) = outcome.needs_choice {
-        let next_step = outcome.needs_choice_step;
-        state.pending = Some(PendingContinuation {
-            request: (*req).clone(),
-            frames: smallvec::smallvec![ContinuationFrame::PotionUseResume {
-                potion_slot,
-                potion_id,
-                target,
-                resume_step: next_step,
-            }],
-        });
+    if let Some(pending) = continue_potion_use(state, content, potion_slot, potion_id, target, outcome)? {
+        let req = Box::new(pending.request.clone());
+        state.pending = Some(pending);
         return Ok(StepOutcome::NeedsChoice(req));
     }
-
-    finish_potion_use(state, content, potion_id)?;
     Ok(StepOutcome::Completed)
 }
 
@@ -134,21 +126,38 @@ pub fn resume_potion_use(
     selected: &[CardHandle],
     resume_step: u8,
 ) -> Result<Option<PendingContinuation>, KernelError> {
-    let outcome =
-        content.potion_on_use_resume_after_select(state, potion_id, target, selected, resume_step)?;
+    let outcome = if resume_step == FINISH_POTION_USE {
+        Default::default()
+    } else {
+        content.potion_on_use_resume_after_select(state, potion_id, target, selected, resume_step)?
+    };
+    continue_potion_use(state, content, potion_slot, potion_id, target, outcome)
+}
+
+fn continue_potion_use(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+    potion_slot: usize,
+    potion_id: PotionId,
+    target: Option<CreatureHandle>,
+    outcome: crate::content_dispatch::CardPlayOutcome,
+) -> Result<Option<PendingContinuation>, KernelError> {
+    let frame = |resume_step| ContinuationFrame::PotionUseResume {
+        potion_slot, potion_id, target, resume_step,
+    };
     if let Some(next_req) = outcome.needs_choice {
         return Ok(Some(PendingContinuation {
             request: *next_req,
-            frames: smallvec::smallvec![ContinuationFrame::PotionUseResume {
-                potion_slot,
-                potion_id,
-                target,
-                resume_step: outcome.needs_choice_step,
-            }],
+            frames: smallvec::smallvec![frame(outcome.needs_choice_step)],
         }));
     }
+    if let Some(mut pending) = state.pending.take() {
+        let step = outcome.needs_choice_step;
+        pending.frames.insert(0, frame(if step == 0 { FINISH_POTION_USE } else { step }));
+        return Ok(Some(pending));
+    }
     finish_potion_use(state, content, potion_id)?;
-    Ok(None)
+    Ok(state.pending.take())
 }
 
 fn finish_potion_use(

@@ -464,6 +464,7 @@ pub struct CardPlayOutcome {
     pub needs_choice: Option<Box<ChoiceRequest>>,
     pub needs_choice_step: u8,
     pub transform_into: Option<CardId>,
+    pub resume_cards: Vec<CardHandle>,
 }
 
 impl CardPlayOutcome {
@@ -472,12 +473,20 @@ impl CardPlayOutcome {
         Self {
             needs_choice: Some(req),
             needs_choice_step: step,
-            transform_into: None,
+            ..Self::default()
         }
+    }
+
+    pub fn resume_after_child(step: u8) -> Self {
+        Self::resume_after_child_with_cards(step, Vec::new())
+    }
+
+    pub fn resume_after_child_with_cards(step: u8, cards: Vec<CardHandle>) -> Self {
+        Self { needs_choice_step: step, resume_cards: cards, ..Self::default() }
     }
 }
 
-const _: () = assert!(std::mem::size_of::<CardPlayOutcome>() == 16);
+const _: () = assert!(std::mem::size_of::<CardPlayOutcome>() <= 40);
 
 /// Authoritative bridge from `sts2-kernel` into `sts2-content` (or any custom test dispatcher).
 pub trait ContentDispatcher {

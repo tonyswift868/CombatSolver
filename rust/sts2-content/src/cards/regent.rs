@@ -24,6 +24,11 @@ const QUASAR_OFFER_MARKER: &str = "__quasar_offer";
 const KINGLY_PUNCH_DAMAGE_KEY: &str = "KinglyPunch._damage";
 const MONOLOGUE_STRENGTH_KEY: &str = "MonologuePower._strength";
 
+const STEP_DECISIONS_SELECT: u8 = 1;
+const STEP_DECISIONS_AFTER_DRAW: u8 = 2;
+const STEP_DECISIONS_REPEAT_ONE: u8 = 3;
+const STEP_DECISIONS_REPEAT_TWO: u8 = STEP_DECISIONS_REPEAT_ONE + 1;
+
 #[inline]
 const fn regent_index(id: CardId) -> Option<usize> {
     match id {
@@ -853,25 +858,10 @@ pub fn on_play(
         }
         CardId::DecisionsDecisions => {
             let _ = card_pile::draw(state, content, if upg { 5 } else { 3 }, false)?;
-            let hand: SmallVec<[CardHandle; 16]> = SmallVec::from_slice(&state.player.hand);
-            let mut cands: SmallVec<[CardHandle; 16]> = SmallVec::new();
-            for h in hand {
-                if h == ctx.card {
-                    continue;
-                }
-                if content.card_resolved_type(state, h)? == CardType::Skill
-                    && !card_pile::card_has_keyword(state, content, h, CardKeywords::UNPLAYABLE)?
-                {
-                    cands.push(h);
-                }
+            if state.pending.is_some() {
+                return Ok(CardPlayOutcome::resume_after_child(STEP_DECISIONS_AFTER_DRAW));
             }
-            match select_from_hand(state, content, &cands, 1, 1, source_id, choice_queue)? {
-                SelectResult::Selected(sel) => {
-                    on_play_resume(content, state, ctx, &sel, 1)?;
-                    Ok(CardPlayOutcome::default())
-                }
-                SelectResult::NeedsChoice(req) => Ok(CardPlayOutcome::with_choice(req, 1)),
-            }
+            select_skill_for_decisions(state, content, ctx.card, choice_queue)
         }
         CardId::DefendRegent => {
             let blk = Dec::from_i32(if upg { 8 } else { 5 });
@@ -1599,6 +1589,83 @@ pub fn on_play(
     }
 }
 
+fn select_skill_for_decisions(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+    parent: CardHandle,
+    choice_queue: &mut SmallVec<[Vec<usize>; 2]>,
+) -> Result<CardPlayOutcome, KernelError> {
+    let hand: SmallVec<[CardHandle; 16]> = SmallVec::from_slice(&state.player.hand);
+    let mut candidates: SmallVec<[CardHandle; 16]> = SmallVec::new();
+    for h in hand {
+        if h != parent
+            && content.card_resolved_type(state, h)? == CardType::Skill
+            && !card_pile::card_has_keyword(state, content, h, CardKeywords::UNPLAYABLE)?
+        {
+            candidates.push(h);
+        }
+    }
+    match select_from_hand(
+        state,
+        content,
+        &candidates,
+        1,
+        1,
+        CardId::DecisionsDecisions.model_id_str(),
+        choice_queue,
+    )? {
+        SelectResult::Selected(selected) => repeat_skill_for_decisions(state, content, &selected, 3),
+        SelectResult::NeedsChoice(req) => {
+            Ok(CardPlayOutcome::with_choice(req, STEP_DECISIONS_SELECT))
+        }
+    }
+}
+
+fn repeat_skill_for_decisions(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+    selected: &[CardHandle],
+    count: u8,
+) -> Result<CardPlayOutcome, KernelError> {
+    let Some(&sel) = selected.first() else {
+        return Ok(CardPlayOutcome::default());
+    };
+    for remaining in (0..count).rev() {
+        if hooks::is_over_or_ending_checked(state, content)?
+            || state.player_creature().is_none_or(|c| c.is_dead())
+        {
+            continue;
+        }
+        let unplayable =
+            card_pile::card_has_keyword(state, content, sel, CardKeywords::UNPLAYABLE)?;
+        let target_type = state
+            .card(sel)
+            .ok_or_else(|| KernelError::InvalidState("missing selected card".to_owned()))
+            .and_then(|c| Ok(content.card_meta(c.id)?.target_type))?;
+        if !unplayable
+            && matches!(target_type, TargetType::AnyEnemy | TargetType::RandomEnemy)
+            && hooks::should_play(state, content, sel)?
+            && hittable_enemies(state, content)?.is_empty()
+        {
+            break;
+        }
+        if matches!(
+            autoplay::from_cards(state, content, &[sel], None, false)?,
+            StepOutcome::NeedsChoice(_)
+        ) {
+            return Ok(if remaining == 0 {
+                CardPlayOutcome::default()
+            } else {
+                CardPlayOutcome::resume_after_child_with_cards(
+                    STEP_DECISIONS_REPEAT_ONE + remaining - 1,
+                    vec![sel],
+                )
+            });
+        }
+    }
+    Ok(CardPlayOutcome::default())
+}
+
 pub fn on_play_resume(
     content: &dyn ContentDispatcher,
     state: &mut BattleState,
@@ -1609,6 +1676,24 @@ pub fn on_play_resume(
     let card = *state
         .card(ctx.card)
         .ok_or_else(|| KernelError::InvalidState("missing card".to_owned()))?;
+    if card.id == CardId::DecisionsDecisions {
+        return match resume_step {
+            STEP_DECISIONS_SELECT => repeat_skill_for_decisions(state, content, selected, 3),
+            STEP_DECISIONS_AFTER_DRAW => {
+                select_skill_for_decisions(state, content, ctx.card, &mut SmallVec::new())
+            }
+            STEP_DECISIONS_REPEAT_ONE..=STEP_DECISIONS_REPEAT_TWO => repeat_skill_for_decisions(
+                state,
+                content,
+                selected,
+                resume_step - STEP_DECISIONS_REPEAT_ONE + 1,
+            ),
+            _ => Err(KernelError::unsupported(
+                "CardResume",
+                card.id.model_id_str().to_owned(),
+            )),
+        };
+    }
     let upg = card.upgrade_level > 0;
     if resume_step != 1 {
         return Err(KernelError::unsupported(
@@ -1641,38 +1726,6 @@ pub fn on_play_resume(
         CardId::CosmicIndifference | CardId::Glimmer | CardId::PhotonCut => {
             if let Some(&sel) = selected.first() {
                 card_pile::add_sync(state, sel, PileType::Draw, CardPilePosition::Top);
-            }
-            Ok(CardPlayOutcome::default())
-        }
-        CardId::DecisionsDecisions => {
-            if let Some(&sel) = selected.first() {
-                for _ in 0..3 {
-                    if hooks::is_over_or_ending_checked(state, content)?
-                        || state.player_creature().is_none_or(|c| c.is_dead())
-                    {
-                        continue;
-                    }
-                    let unplayable =
-                        card_pile::card_has_keyword(state, content, sel, CardKeywords::UNPLAYABLE)?;
-                    let target_type = state
-                        .card(sel)
-                        .ok_or_else(|| KernelError::InvalidState("missing selected card".to_owned()))
-                        .and_then(|c| Ok(content.card_meta(c.id)?.target_type))?;
-                    if !unplayable
-                        && matches!(target_type, TargetType::AnyEnemy | TargetType::RandomEnemy)
-                        && hooks::should_play(state, content, sel)?
-                        && hittable_enemies(state, content)?.is_empty()
-                    {
-                        break;
-                    }
-                    let outcome = autoplay::from_cards(state, content, &[sel], None, false)?;
-                    if let StepOutcome::NeedsChoice(req) = outcome {
-                        return Err(KernelError::unsupported(
-                            "CardAutoplayChoice",
-                            req.source_id.into_owned(),
-                        ));
-                    }
-                }
             }
             Ok(CardPlayOutcome::default())
         }
@@ -1805,13 +1858,7 @@ pub fn dispatch_hook(
     match ci.id {
         CardId::Bombardment => {
             if slot == HookSlot::AfterAutoPrePlayPhaseEnteredEarly && ci.pile == PileType::Exhaust {
-                let outcome = autoplay::from_cards(state, content, &[card], None, false)?;
-                if let StepOutcome::NeedsChoice(req) = outcome {
-                    return Err(KernelError::unsupported(
-                        "CardHookChoice",
-                        req.source_id.into_owned(),
-                    ));
-                }
+                let _ = autoplay::from_cards(state, content, &[card], None, false)?;
             }
             Ok(HookResult::default())
         }

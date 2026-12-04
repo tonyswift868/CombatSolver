@@ -2011,6 +2011,98 @@ fn surrounded_power_facing_encoding_and_after_death_parity() {
 }
 
 #[test]
+fn tools_of_the_trade_resumes_sly_survivor_before_tyranny() {
+    let content = Sts2Content;
+    let (mut state, _) = build_battle(
+        CharacterId::Silent,
+        &[CardId::Survivor, CardId::DefendSilent, CardId::DefendSilent, CardId::DefendSilent],
+        80,
+    );
+    let player = state.player.creature_handle;
+    let survivor = state.player.hand[0];
+    state.card_mut(survivor).unwrap().local_keywords.insert(CardKeywords::SLY);
+    for card in state.player.hand.clone() {
+        card_pile::add_sync(&mut state, card, PileType::Draw, CardPilePosition::Bottom);
+    }
+    for id in [PowerId::ToolsOfTheTradePower, PowerId::TyrannyPower] {
+        power::apply(&mut state, &content, id, player, Dec::ONE, Some(player), None).unwrap();
+    }
+
+    let outcome = CombatEngine::start_turn(&mut state, &content, false).unwrap();
+    let StepOutcome::NeedsChoice(tools) = outcome else {
+        panic!("expected Tools of the Trade choice, got {outcome:?}");
+    };
+    assert_eq!(tools.source_id, "POWER.TOOLS_OF_THE_TRADE_POWER");
+    let selected = tools.candidates.iter().position(|&h| h == survivor).unwrap();
+
+    let outcome = CombatEngine::resume_choice(&mut state, &content, &[selected]).unwrap();
+    let StepOutcome::NeedsChoice(discard) = outcome else {
+        panic!("expected Sly Survivor choice, got {outcome:?}");
+    };
+    assert_eq!(discard.source_id, "CARD.SURVIVOR");
+    assert_eq!(state.card(survivor).unwrap().pile, PileType::Play);
+    let discarded = discard.candidates[0];
+
+    let outcome = CombatEngine::resume_choice(&mut state, &content, &[0]).unwrap();
+    let StepOutcome::NeedsChoice(tyranny) = outcome else {
+        panic!("expected Tyranny choice after Survivor, got {outcome:?}");
+    };
+    assert_eq!(tyranny.source_id, "POWER.TYRANNY_POWER");
+    assert_eq!(state.card(discarded).unwrap().pile, PileType::Discard);
+    assert_eq!(state.card(survivor).unwrap().pile, PileType::Discard);
+    assert_eq!(
+        CombatEngine::resume_choice(&mut state, &content, &[0]).unwrap(),
+        StepOutcome::Completed,
+    );
+    assert_eq!(state.card(tyranny.candidates[0]).unwrap().pile, PileType::Exhaust);
+    assert_eq!(state.player.phase, PlayerTurnPhase::Play);
+}
+
+#[test]
+fn tools_of_the_trade_auto_discard_preserves_nested_sly_choice() {
+    let content = Sts2Content;
+    let cards = [
+        CardId::Reflex,
+        CardId::Survivor,
+        CardId::DefendSilent,
+        CardId::DefendSilent,
+        CardId::DefendSilent,
+    ];
+    let (mut state, _) = build_battle(CharacterId::Silent, &cards, 80);
+    let player = state.player.creature_handle;
+    let reflex = state.player.hand[0];
+    let survivor = state.player.hand[1];
+    state.card_mut(reflex).unwrap().upgrade_level = 1;
+    state.card_mut(survivor).unwrap().local_keywords.insert(CardKeywords::SLY);
+    for card in state.player.hand.clone() {
+        card_pile::add_sync(&mut state, card, PileType::Draw, CardPilePosition::Bottom);
+    }
+    power::apply(
+        &mut state,
+        &content,
+        PowerId::ToolsOfTheTradePower,
+        player,
+        Dec::from_i32(cards.len() as i32),
+        Some(player),
+        None,
+    )
+    .unwrap();
+
+    let outcome = CombatEngine::start_turn(&mut state, &content, false).unwrap();
+    let StepOutcome::NeedsChoice(discard) = outcome else {
+        panic!("expected Sly Survivor choice after automatic discard, got {outcome:?}");
+    };
+    assert_eq!(discard.source_id, "CARD.SURVIVOR");
+    assert_eq!(state.card(survivor).unwrap().pile, PileType::Play);
+    assert_eq!(
+        CombatEngine::resume_choice(&mut state, &content, &[0]).unwrap(),
+        StepOutcome::Completed,
+    );
+    assert_eq!(state.card(discard.candidates[0]).unwrap().pile, PileType::Discard);
+    assert_eq!(state.player.phase, PlayerTurnPhase::Play);
+}
+
+#[test]
 fn tools_of_the_trade_sly_tactician_interleaves_after_side_turn_start_before_resume() {
     let content = Sts2Content;
     let (mut state, enemy) = build_battle(

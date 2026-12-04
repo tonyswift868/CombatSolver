@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use sts2_content::relics::batch_n_z;
 use sts2_content::Sts2Content;
-use sts2_kernel::commands::{arrow, block, card_pile, creature as creature_cmd, potion, power};
+use sts2_kernel::commands::{arrow, block, card, card_pile, creature as creature_cmd, potion, power};
 use sts2_kernel::content_dispatch::{CardPlayContext, CardPlayOutcome};
 use sts2_kernel::continuation::StepOutcome;
 use sts2_kernel::{
@@ -217,6 +217,48 @@ fn push_draw_card(state: &mut BattleState, id: CardId) -> CardHandle {
     state.cards.push(make_card(h.0, id, PileType::Draw));
     state.player.draw.push(h);
     h
+}
+
+#[test]
+fn tough_bandages_waits_for_tingsha_kill_and_gremlin_horn_draw() {
+    let content = Sts2Content;
+    let mut state = make_state(
+        [RelicId::Tingsha, RelicId::ToughBandages, RelicId::GremlinHorn]
+            .map(make_relic)
+            .into(),
+        vec![],
+    );
+    let player = state.player.creature_handle;
+    let first_enemy = state.enemy_handles[0];
+    let second_enemy = creature_cmd::create_and_add_monster(
+        &mut state,
+        &content,
+        MonsterId::FuzzyWurmCrawler,
+        CombatSide::Enemy,
+        None,
+    )
+    .unwrap();
+    for enemy in [first_enemy, second_enemy] {
+        state.creature_mut(enemy).unwrap().current_hp = 3;
+    }
+    power::apply(&mut state, &content, PowerId::StratagemPower, player, Dec::ONE, Some(player), None)
+        .unwrap();
+    let discarded = push_hand_card(&mut state, CardId::StrikeIronclad);
+    let other = push_hand_card(&mut state, CardId::DefendIronclad);
+    card_pile::add_sync(&mut state, other, PileType::Discard, sts2_types::CardPilePosition::Bottom);
+
+    let outcome = card::discard_single(&mut state, &content, discarded).unwrap();
+    let StepOutcome::NeedsChoice(request) = outcome else {
+        panic!("expected Gremlin Horn draw to pause for Stratagem, got {outcome:?}");
+    };
+    assert_eq!(request.source_id, "POWER.STRATAGEM_POWER");
+    assert_eq!(state.player.block, 0);
+
+    assert_eq!(CombatEngine::resume_choice(&mut state, &content, &[0]).unwrap(), StepOutcome::Completed);
+    assert!(state.player.hand.contains(&other));
+    assert!(state.player.hand.contains(&discarded));
+    assert_eq!(state.player.counters.cards_discarded_this_turn, 1);
+    assert_eq!(state.player.block, 3);
 }
 
 fn power_amt(state: &BattleState, creature: CreatureHandle, pid: PowerId) -> i32 {

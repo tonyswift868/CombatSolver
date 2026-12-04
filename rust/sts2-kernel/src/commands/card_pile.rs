@@ -590,7 +590,8 @@ fn discard_nonzero_cost_draws(
             to_discard.push(handle);
         }
     }
-    card::discard_batch(state, content, &to_discard)
+    card::discard_batch(state, content, &to_discard)?;
+    Ok(())
 }
 
 pub fn draw(

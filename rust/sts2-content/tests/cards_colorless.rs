@@ -1221,3 +1221,303 @@ fn mad_science_decodes_int_type_and_rider_private_fields() {
     assert_eq!(improvement, 1);
     assert!(state.card(ms_pwr).unwrap().removed_from_state || state.card(ms_pwr).unwrap().pile == PileType::None);
 }
+
+#[test]
+fn beat_down_pauses_between_discard_attacks() {
+    let (mut state, enemies) = build_battle(
+        CharacterId::Ironclad,
+        &[CardId::BeatDown],
+        &[],
+        &[
+            CardId::Headbutt,
+            CardId::Headbutt,
+            CardId::DefendIronclad,
+            CardId::DefendIronclad,
+            CardId::DefendIronclad,
+        ],
+        &[(MonsterId::FuzzyWurmCrawler, 100)],
+    );
+    let attacks = [state.player.discard[0], state.player.discard[1]];
+    let follow_up = state.player.discard[2];
+    let parent = state.player.hand[0];
+    let first = play_hand_card(&mut state, 0, None, vec![]).unwrap();
+    let StepOutcome::NeedsChoice(first_choice) = first else {
+        panic!("first Headbutt must suspend Beat Down, got {first:?}");
+    };
+    assert_eq!(first_choice.source_id, "CARD.HEADBUTT");
+    assert_eq!(state.card(parent).unwrap().pile, PileType::Play);
+    assert_eq!(
+        attacks
+            .iter()
+            .filter(|&&h| state.card(h).unwrap().pile == PileType::Discard)
+            .count(),
+        1
+    );
+    assert_eq!(state.creature(enemies[0]).unwrap().current_hp, 91);
+
+    let picked = first_choice
+        .candidates
+        .iter()
+        .position(|&h| h == follow_up)
+        .unwrap();
+    let second = CombatEngine::resume_choice(&mut state, &Sts2Content, &[picked]).unwrap();
+    let StepOutcome::NeedsChoice(second_choice) = second else {
+        panic!("second Headbutt must also suspend Beat Down, got {second:?}");
+    };
+    assert_eq!(second_choice.source_id, "CARD.HEADBUTT");
+    assert_eq!(state.card(parent).unwrap().pile, PileType::Play);
+    assert_eq!(state.creature(enemies[0]).unwrap().current_hp, 82);
+    assert_eq!(
+        CombatEngine::resume_choice(&mut state, &Sts2Content, &[0]).unwrap(),
+        StepOutcome::Completed
+    );
+    assert!(state.pending.is_none());
+    assert_ne!(state.card(parent).unwrap().pile, PileType::Play);
+    assert!(attacks.iter().all(|&h| state.card(h).unwrap().pile != PileType::Play));
+}
+
+#[test]
+fn catastrophe_uses_draw_pile_after_headbutt_selection() {
+    let (mut state, _) = build_battle(
+        CharacterId::Ironclad,
+        &[CardId::Catastrophe],
+        &[CardId::Headbutt],
+        &[CardId::DefendIronclad, CardId::StrikeIronclad],
+        &[(MonsterId::FuzzyWurmCrawler, 100)],
+    );
+    let parent = state.player.hand[0];
+    let defend = state.player.discard[0];
+    let first = play_hand_card(&mut state, 0, None, vec![]).unwrap();
+    let StepOutcome::NeedsChoice(choice) = first else {
+        panic!("Headbutt must suspend Catastrophe, got {first:?}");
+    };
+    assert_eq!(choice.source_id, "CARD.HEADBUTT");
+    assert_eq!(state.card(parent).unwrap().pile, PileType::Play);
+    assert!(state.player.draw.is_empty());
+
+    let picked = choice
+        .candidates
+        .iter()
+        .position(|&h| h == defend)
+        .unwrap();
+    assert_eq!(
+        CombatEngine::resume_choice(&mut state, &Sts2Content, &[picked]).unwrap(),
+        StepOutcome::Completed
+    );
+    assert!(state.pending.is_none());
+    assert!(state.player.draw.is_empty());
+    assert_eq!(state.card(defend).unwrap().pile, PileType::Discard);
+    assert_eq!(state.player.block, 5);
+}
+
+#[test]
+fn the_fool_pauses_before_autoplaying_its_next_hand_card() {
+    let (mut state, enemies) = build_battle(
+        CharacterId::Fool,
+        &[CardId::TheFool, CardId::WahKi, CardId::WahKi],
+        &[],
+        &[CardId::DefendFool, CardId::DefendFool, CardId::DefendFool],
+        &[(MonsterId::FuzzyWurmCrawler, 100)],
+    );
+    let parent = state.player.hand[0];
+    let first = play_hand_card(&mut state, 0, None, vec![]).unwrap();
+    let StepOutcome::NeedsChoice(first_choice) = first else {
+        panic!("first Wah Ki must suspend The Fool, got {first:?}");
+    };
+    assert_eq!(first_choice.source_id, "CARD.WAH_KI");
+    assert_eq!(state.creature(enemies[0]).unwrap().current_hp, 94);
+    assert_eq!(state.player.hand.len(), 1);
+
+    let second = CombatEngine::resume_choice(&mut state, &Sts2Content, &[0]).unwrap();
+    let StepOutcome::NeedsChoice(second_choice) = second else {
+        panic!("second Wah Ki must also suspend The Fool, got {second:?}");
+    };
+    assert_eq!(second_choice.source_id, "CARD.WAH_KI");
+    assert_eq!(state.card(parent).unwrap().pile, PileType::Play);
+    assert_eq!(state.creature(enemies[0]).unwrap().current_hp, 88);
+    assert_eq!(
+        CombatEngine::resume_choice(&mut state, &Sts2Content, &[0]).unwrap(),
+        StepOutcome::Completed
+    );
+    assert!(state.pending.is_none());
+}
+
+#[test]
+fn the_hermit_draws_after_the_discarded_sly_card_finishes() {
+    let (mut state, _) = build_battle(
+        CharacterId::Silent,
+        &[
+            CardId::TheHermit,
+            CardId::Survivor,
+            CardId::DefendSilent,
+            CardId::StrikeSilent,
+        ],
+        &[CardId::DefendSilent; 5],
+        &[],
+        &[(MonsterId::FuzzyWurmCrawler, 100)],
+    );
+    let parent = state.player.hand[0];
+    let survivor = state.player.hand[1];
+    card_cmd::apply_single_turn_sly(&mut state, survivor);
+
+    let first = play_hand_card(&mut state, 0, None, vec![]).unwrap();
+    let StepOutcome::NeedsChoice(hermit_choice) = first else {
+        panic!("The Hermit must ask what to discard, got {first:?}");
+    };
+    let picked = hermit_choice
+        .candidates
+        .iter()
+        .position(|&h| h == survivor)
+        .unwrap();
+    let second = CombatEngine::resume_choice(&mut state, &Sts2Content, &[picked]).unwrap();
+    let StepOutcome::NeedsChoice(survivor_choice) = second else {
+        panic!("discarded Survivor must ask what to discard, got {second:?}");
+    };
+    assert_eq!(survivor_choice.source_id, "CARD.SURVIVOR");
+    assert_eq!(state.card(parent).unwrap().pile, PileType::Play);
+    assert_eq!(state.player.draw.len(), 5);
+
+    assert_eq!(
+        CombatEngine::resume_choice(&mut state, &Sts2Content, &[0]).unwrap(),
+        StepOutcome::Completed
+    );
+    assert!(state.pending.is_none());
+    assert_eq!(state.player.draw.len(), 2);
+    assert_ne!(state.card(parent).unwrap().pile, PileType::Play);
+}
+
+#[test]
+fn wheel_of_fortune_draw_finishes_before_sly_autoplay() {
+    let (mut state, _) = build_battle(
+        CharacterId::Silent,
+        &[
+            CardId::WheelOfFortune,
+            CardId::Survivor,
+            CardId::DefendSilent,
+            CardId::StrikeSilent,
+        ],
+        &[],
+        &[CardId::DefendSilent; 8],
+        &[(MonsterId::FuzzyWurmCrawler, 100)],
+    );
+    let player = state.player.creature_handle;
+    let parent = state.player.hand[0];
+    let survivor = state.player.hand[1];
+    card_cmd::apply_single_turn_sly(&mut state, survivor);
+    power::apply(
+        &mut state,
+        &Sts2Content,
+        PowerId::StratagemPower,
+        player,
+        Dec::ONE,
+        Some(player),
+        None,
+    )
+    .unwrap();
+
+    let first = play_hand_card(&mut state, 0, None, vec![]).unwrap();
+    let StepOutcome::NeedsChoice(shuffle_choice) = first else {
+        panic!("Wheel of Fortune must stop at the shuffle choice, got {first:?}");
+    };
+    assert_eq!(shuffle_choice.source_id, "POWER.STRATAGEM_POWER");
+    assert_eq!(state.card(survivor).unwrap().pile, PileType::Draw);
+    assert_eq!(state.player.block, 0);
+
+    let picked = shuffle_choice
+        .candidates
+        .iter()
+        .position(|&h| h == survivor)
+        .unwrap();
+    let second = CombatEngine::resume_choice(&mut state, &Sts2Content, &[picked]).unwrap();
+    let StepOutcome::NeedsChoice(survivor_choice) = second else {
+        panic!("Survivor must ask for a discard after Wheel of Fortune draws, got {second:?}");
+    };
+    assert_eq!(survivor_choice.source_id, "CARD.SURVIVOR");
+    assert_eq!(state.card(parent).unwrap().pile, PileType::Play);
+    assert_eq!(state.player.block, 8);
+    assert_eq!(state.player.draw.len(), 3);
+    assert_eq!(
+        CombatEngine::resume_choice(&mut state, &Sts2Content, &[0]).unwrap(),
+        StepOutcome::Completed
+    );
+    assert!(state.pending.is_none());
+    assert_eq!(state.player.counters.cards_discarded_this_turn, 4);
+}
+
+#[test]
+fn the_devil_exhausts_remaining_hand_cards_after_dark_embrace_choice() {
+    let (mut state, _) = build_battle(
+        CharacterId::Ironclad,
+        &[CardId::TheDevil, CardId::Wound, CardId::Injury],
+        &[],
+        &[CardId::DefendIronclad; 6],
+        &[(MonsterId::FuzzyWurmCrawler, 100)],
+    );
+    let player = state.player.creature_handle;
+    let [devil, wound, injury]: [CardHandle; 3] = state.player.hand.as_slice().try_into().unwrap();
+    card_cmd::upgrade(&mut state, &Sts2Content, devil).unwrap();
+    for id in [PowerId::DarkEmbracePower, PowerId::StratagemPower] {
+        power::apply(
+            &mut state,
+            &Sts2Content,
+            id,
+            player,
+            Dec::ONE,
+            Some(player),
+            None,
+        )
+        .unwrap();
+    }
+
+    let first = play_hand_card(&mut state, 0, None, vec![]).unwrap();
+    let StepOutcome::NeedsChoice(choice) = first else {
+        panic!("Dark Embrace must suspend The Devil, got {first:?}");
+    };
+    assert_eq!(choice.source_id, "POWER.STRATAGEM_POWER");
+    assert_eq!(state.card(devil).unwrap().pile, PileType::Play);
+    assert_eq!(state.card(wound).unwrap().pile, PileType::Exhaust);
+    assert_eq!(state.card(injury).unwrap().pile, PileType::Hand);
+
+    assert_eq!(
+        CombatEngine::resume_choice(&mut state, &Sts2Content, &[0]).unwrap(),
+        StepOutcome::Completed
+    );
+    assert!(state.pending.is_none());
+    assert!(state.player.exhaust.contains(&injury));
+    assert_eq!(state.player.discard.len(), 2);
+    assert!(state.player.discard.iter().all(|&h| state.card(h).unwrap().upgrade_level == 1));
+}
+
+#[test]
+fn autoplay_batch_waits_for_exhaust_hooks_when_its_first_card_cannot_play() {
+    use sts2_kernel::commands::autoplay;
+
+    let (mut state, enemies) = build_battle(
+        CharacterId::Ironclad,
+        &[],
+        &[CardId::Dazed, CardId::StrikeIronclad],
+        &[CardId::DefendIronclad; 4],
+        &[(MonsterId::FuzzyWurmCrawler, 100)],
+    );
+    let player = state.player.creature_handle;
+    let enemy = enemies[0];
+    let dazed = state.player.draw[0];
+    let strike = state.player.draw[1];
+    for id in [PowerId::DarkEmbracePower, PowerId::StratagemPower] {
+        power::apply(&mut state, &Sts2Content, id, player, Dec::ONE, Some(player), None).unwrap();
+    }
+    let outcome = autoplay::from_top_of_draw_pile(&mut state, &Sts2Content, 2, true, &mut SmallVec::new()).unwrap();
+    let StepOutcome::NeedsChoice(request) = outcome else {
+        panic!("Dazed's exhaust should suspend the batch: {outcome:?}");
+    };
+    assert_eq!(request.source_id, "POWER.STRATAGEM_POWER");
+    assert_eq!(state.card(dazed).unwrap().pile, PileType::Exhaust);
+    assert_eq!(state.card(strike).unwrap().pile, PileType::Play);
+    assert_eq!(state.creature(enemy).unwrap().current_hp, 100);
+    assert_eq!(
+        CombatEngine::resume_choice(&mut state, &Sts2Content, &[0]).unwrap(),
+        StepOutcome::Completed,
+    );
+    assert_eq!(state.card(strike).unwrap().pile, PileType::Exhaust);
+    assert_eq!(state.creature(enemy).unwrap().current_hp, 94);
+}

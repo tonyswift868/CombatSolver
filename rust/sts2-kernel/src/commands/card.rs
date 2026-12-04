@@ -1,5 +1,6 @@
 use crate::commands::{card_factory, card_pile};
 use crate::content_dispatch::ContentDispatcher;
+use crate::continuation::{ContinuationFrame, StepOutcome};
 use crate::error::KernelError;
 use crate::hooks;
 use crate::state::{AfflictionInst, BattleState, CardHandle, CardTempFlags};
@@ -405,7 +406,7 @@ pub fn discard_single(
     state: &mut BattleState,
     content: &dyn ContentDispatcher,
     card: CardHandle,
-) -> Result<(), KernelError> {
+) -> Result<StepOutcome, KernelError> {
     discard_batch(state, content, &[card])
 }
 
@@ -413,28 +414,63 @@ pub fn discard_batch(
     state: &mut BattleState,
     content: &dyn ContentDispatcher,
     cards: &[CardHandle],
-) -> Result<(), KernelError> {
+) -> Result<StepOutcome, KernelError> {
+    discard_and_draw(state, content, cards, 0)
+}
+
+pub fn discard_and_draw(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+    cards: &[CardHandle],
+    draw_count: i32,
+) -> Result<StepOutcome, KernelError> {
     if cards.is_empty() {
-        return Ok(());
+        return Ok(StepOutcome::Completed);
     }
-    let mut departed_hand = false;
-    let mut sly_cards: SmallVec<[CardHandle; 8]> = SmallVec::new();
-    for &h in cards {
+    resume_discard(state, content, cards, draw_count, false, SmallVec::new())
+}
+
+pub(crate) fn resume_discard(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+    cards: &[CardHandle],
+    mut draw_count: i32,
+    mut departed_hand: bool,
+    mut sly_cards: SmallVec<[CardHandle; 8]>,
+) -> Result<StepOutcome, KernelError> {
+    let mut remaining = cards.iter();
+    while state.pending.is_none() {
+        let Some(&h) = remaining.next() else {
+            break;
+        };
+        // Native checks Sly for each card immediately before moving it.
         if state.card(h).is_some_and(|c| c.pile == PileType::Hand) {
             departed_hand = true;
             if card_pile::card_has_keyword(state, content, h, CardKeywords::SLY)? {
                 sly_cards.push(h);
             }
         }
-    }
-    for &h in cards {
         card_pile::add_sync(state, h, PileType::Discard, CardPilePosition::Bottom);
         state.player.counters.cards_discarded_this_turn += 1;
         hooks::after_card_discarded(state, content, h)?;
     }
-    card_pile::notify_hand_departure(state, content, departed_hand)?;
-    if !sly_cards.is_empty() {
-        crate::commands::autoplay::from_cards(state, content, &sly_cards, None, false)?;
+    if state.pending.is_none() && draw_count > 0 {
+        card_pile::draw(state, content, std::mem::take(&mut draw_count), false)?;
     }
-    Ok(())
+    if state.pending.is_none() {
+        card_pile::notify_hand_departure(state, content, std::mem::take(&mut departed_hand))?;
+    }
+    if let Some(pending) = &mut state.pending {
+        pending.frames.insert(0, ContinuationFrame::DiscardResume {
+            remaining_cards: remaining.as_slice().to_vec(),
+            draw_count,
+            departed_hand,
+            sly_cards,
+        });
+        return Ok(StepOutcome::NeedsChoice(Box::new(pending.request.clone())));
+    }
+    if sly_cards.is_empty() {
+        return Ok(StepOutcome::Completed);
+    }
+    crate::commands::autoplay::from_cards(state, content, &sly_cards, None, false)
 }

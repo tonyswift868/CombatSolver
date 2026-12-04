@@ -17,6 +17,8 @@ use sts2_types::{
 };
 
 pub const BASE_HAND_DRAW_COUNT: i32 = 5;
+const FINISH_CARD_BODY: u8 = u8::MAX;
+const FINISH_CARD_ITERATION: u8 = u8::MAX - 1;
 
 pub struct CombatEngine;
 
@@ -373,24 +375,42 @@ impl CombatEngine {
         if let Some((req, paused_listener, remaining_listeners)) =
             hooks::after_player_turn_start(state, content)?
         {
-            if !side_turn_start_done {
+            if req.is_some() && !side_turn_start_done {
                 if Self::run_player_side_turn_start_and_orbs(state, content, is_extra_turn)? {
                     return Self::finish_action_boundary(state, content);
                 }
                 side_turn_start_done = true;
             }
-            state.pending = Some(PendingContinuation {
-                request: (*req).clone(),
-                frames: smallvec::smallvec![ContinuationFrame::AfterPlayerTurnStartResume {
-                    paused_listener,
-                    remaining_listeners,
-                    is_extra_turn,
-                    side_turn_start_done,
-                }],
-            });
-            return Ok(StepOutcome::NeedsChoice(req));
+            return Self::pause_after_player_turn_start(
+                state, req, paused_listener, remaining_listeners, is_extra_turn, side_turn_start_done,
+            );
         }
         Self::finish_after_player_turn_start(state, content, is_extra_turn, side_turn_start_done)
+    }
+
+    fn pause_after_player_turn_start(
+        state: &mut BattleState,
+        request: Option<Box<crate::continuation::ChoiceRequest>>,
+        paused_listener: crate::content_dispatch::HookListener,
+        remaining_listeners: Vec<crate::content_dispatch::HookListener>,
+        is_extra_turn: bool,
+        side_turn_start_done: bool,
+    ) -> Result<StepOutcome, KernelError> {
+        let frame = ContinuationFrame::AfterPlayerTurnStartResume {
+            paused_listener, remaining_listeners, is_extra_turn, side_turn_start_done,
+        };
+        if let Some(request) = request {
+            state.pending = Some(PendingContinuation {
+                request: (*request).clone(),
+                frames: smallvec::smallvec![frame],
+            });
+            return Ok(StepOutcome::NeedsChoice(request));
+        }
+        let pending = state.pending.as_mut().ok_or_else(|| {
+            KernelError::InvalidState("turn-start hook paused without a choice".to_owned())
+        })?;
+        pending.frames.insert(0, frame);
+        Ok(StepOutcome::NeedsChoice(Box::new(pending.request.clone())))
     }
 
     fn finish_after_player_turn_start(
@@ -998,7 +1018,9 @@ impl CombatEngine {
             result_pile,
             result_pos,
             resources,
+            None,
             0,
+            &[],
             choices,
         )
     }
@@ -1107,13 +1129,15 @@ impl CombatEngine {
         result_pile: PileType,
         result_pos: CardPilePosition,
         resources: CardPlayResources,
-        resume_step: u8,
+        resume_step: Option<u8>,
+        resume_ordinal: i32,
+        resume_cards: &[CardHandle],
         choices: &mut SmallVec<[Vec<usize>; 2]>,
     ) -> Result<StepOutcome, KernelError> {
         let mut step = resume_step;
         let mut result_card = card_handle;
         for play_index in start_play_index..play_count {
-            if step == 0 && hooks::is_over_or_ending_checked(state, content)? {
+            if step.is_none() && hooks::is_over_or_ending_checked(state, content)? {
                 break;
             }
             let ctx = CardPlayContext {
@@ -1123,63 +1147,61 @@ impl CombatEngine {
                 is_auto_play,
                 play_index,
                 play_count,
-                play_ordinal: state.player.counters.card_plays_started_this_turn + 1,
+                play_ordinal: if step.is_none() {
+                    state.player.counters.card_plays_started_this_turn + 1
+                } else {
+                    resume_ordinal
+                },
                 energy_spent: resources.energy_spent,
                 energy_value: resources.captured_energy_x.unwrap_or(resources.energy_value),
                 stars_spent: resources.stars_spent,
                 star_value: resources.captured_star_x.unwrap_or(resources.star_value),
             };
 
-            if step == 0 {
-                hooks::before_card_played(state, content, &ctx)?;
-                Self::record_card_play_started(state, content, &ctx)?;
-                let play_outcome = content.card_on_play(state, &ctx, choices, 0)?;
+            let frame = |on_play_resume_step, resume_cards| ContinuationFrame::CardPlayResume {
+                card: card_handle,
+                original_owner_creature,
+                target,
+                play_index,
+                play_count,
+                play_ordinal: ctx.play_ordinal,
+                is_auto_play,
+                result_pile,
+                result_position: result_pos,
+                resources,
+                on_play_resume_step,
+                resume_cards,
+            };
+            let play_outcome = match step {
+                None => {
+                    hooks::before_card_played(state, content, &ctx)?;
+                    Self::record_card_play_started(state, content, &ctx)?;
+                    Some(content.card_on_play(state, &ctx, choices, 0)?)
+                }
+                Some(FINISH_CARD_BODY | FINISH_CARD_ITERATION) => None,
+                Some(step) => Some(content.card_on_play_resume_after_select(state, &ctx, resume_cards, step)?),
+            };
+            if let Some(play_outcome) = play_outcome {
                 if let Some(tid) = play_outcome.transform_into {
                     if let Some(c) = state.card_mut(card_handle) {
                         c.transform_into_after_play = Some(tid);
                     }
                 }
+                let next_step = play_outcome.needs_choice_step;
                 if let Some(req) = play_outcome.needs_choice {
-                    let next_step = play_outcome.needs_choice_step;
                     state.pending = Some(PendingContinuation {
                         request: (*req).clone(),
-                        frames: smallvec::smallvec![ContinuationFrame::CardPlayResume {
-                            card: card_handle,
-                            original_owner_creature,
-                            target,
-                            play_index,
-                            play_count,
-                            is_auto_play,
-                            result_pile,
-                            result_position: result_pos,
-                            resources,
-                            on_play_resume_step: next_step,
-                        }],
+                        frames: smallvec::smallvec![frame(next_step, play_outcome.resume_cards)],
                     });
                     return Ok(StepOutcome::NeedsChoice(req));
                 }
-                if let Some(pending) = state.pending.as_mut() {
-                    pending.frames.insert(
-                        0,
-                        ContinuationFrame::CardPlayResume {
-                            card: card_handle,
-                            original_owner_creature,
-                            target,
-                            play_index,
-                            play_count,
-                            is_auto_play,
-                            result_pile,
-                            result_position: result_pos,
-                            resources,
-                            on_play_resume_step: u8::MAX,
-                        },
-                    );
+                if let Some(pending) = &mut state.pending {
+                    let next_step = if next_step == 0 { FINISH_CARD_BODY } else { next_step };
+                    pending.frames.insert(0, frame(next_step, play_outcome.resume_cards));
                     return Ok(StepOutcome::NeedsChoice(Box::new(pending.request.clone())));
                 }
             }
-            step = 0;
-
-            if Self::finish_single_card_play_iteration(
+            if step != Some(FINISH_CARD_ITERATION) && Self::finish_single_card_play_iteration(
                 state,
                 content,
                 card_handle,
@@ -1188,6 +1210,11 @@ impl CombatEngine {
             )? {
                 return Self::finish_action_boundary(state, content);
             }
+            if let Some(pending) = &mut state.pending {
+                pending.frames.insert(0, frame(FINISH_CARD_ITERATION, Vec::new()));
+                return Ok(StepOutcome::NeedsChoice(Box::new(pending.request.clone())));
+            }
+            step = None;
             if let Some(transformed) = Self::try_transform_after_play(state, content, card_handle)?
             {
                 result_card = transformed;
@@ -1291,14 +1318,31 @@ impl CombatEngine {
             }
         }
 
-        card_pile::check_for_empty_hand(state, content)?;
+        Self::finish_card_result(state, content, card_handle, true)
+    }
+
+    fn finish_card_result(
+        state: &mut BattleState,
+        content: &dyn ContentDispatcher,
+        card_handle: CardHandle,
+        mut check_empty_hand: bool,
+    ) -> Result<StepOutcome, KernelError> {
+        if state.pending.is_none() && check_empty_hand {
+            check_empty_hand = false;
+            card_pile::check_for_empty_hand(state, content)?;
+        }
+        if let Some(pending) = &mut state.pending {
+            pending.frames.insert(0, ContinuationFrame::CardPlayFinish {
+                card: card_handle,
+                check_empty_hand,
+            });
+            return Ok(StepOutcome::NeedsChoice(Box::new(pending.request.clone())));
+        }
         Self::clear_after_play_modifiers(state, card_handle);
-        if state.player.card_or_potion_effect_depth > 0
-            || matches!(
-                state.player.phase,
-                PlayerTurnPhase::AutoPrePlay | PlayerTurnPhase::AutoPostPlay
-            )
-        {
+        if state.player.card_or_potion_effect_depth > 0 {
+            return Ok(StepOutcome::Completed);
+        }
+        if matches!(state.player.phase, PlayerTurnPhase::AutoPrePlay | PlayerTurnPhase::AutoPostPlay) {
             if Self::check_win_condition(state, content)? {
                 return Ok(StepOutcome::CombatEnded { won: state.won });
             }
@@ -1484,149 +1528,12 @@ impl CombatEngine {
         };
 
         match frame {
-            ContinuationFrame::CardPlayResume {
-                card,
-                original_owner_creature,
-                target,
-                play_index,
-                play_count,
-                is_auto_play,
-                result_pile,
-                result_position,
-                resources,
-                on_play_resume_step,
-            } => {
-                let ctx = CardPlayContext {
-                    card,
-                    target,
-                    result_pile,
-                    is_auto_play,
-                    play_index,
-                    play_count,
-                    play_ordinal: state.player.counters.card_plays_started_this_turn,
-                    energy_spent: resources.energy_spent,
-                    energy_value: resources.captured_energy_x.unwrap_or(resources.energy_value),
-                    stars_spent: resources.stars_spent,
-                    star_value: resources.captured_star_x.unwrap_or(resources.star_value),
-                };
-                let outcome = content.card_on_play_resume_after_select(
-                    state,
-                    &ctx,
-                    &selected,
-                    on_play_resume_step,
-                )?;
-                if let Some(tid) = outcome.transform_into {
-                    if let Some(c) = state.card_mut(card) {
-                        c.transform_into_after_play = Some(tid);
-                    }
-                }
-                if let Some(next_req) = outcome.needs_choice {
-                    let next_step = outcome.needs_choice_step;
-                    pending.request = (*next_req).clone();
-                    pending.frames.push(ContinuationFrame::CardPlayResume {
-                        card,
-                        original_owner_creature,
-                        target,
-                        play_index,
-                        play_count,
-                        is_auto_play,
-                        result_pile,
-                        result_position,
-                        resources,
-                        on_play_resume_step: next_step,
-                    });
-                    state.pending = Some(pending);
-                    return Ok(StepOutcome::NeedsChoice(next_req));
-                }
-                if let Some(mut inner) = state.pending.take() {
-                    inner.frames.insert(
-                        0,
-                        ContinuationFrame::CardPlayResume {
-                            card,
-                            original_owner_creature,
-                            target,
-                            play_index,
-                            play_count,
-                            is_auto_play,
-                            result_pile,
-                            result_position,
-                            resources,
-                            on_play_resume_step: u8::MAX,
-                        },
-                    );
-                    Self::prepend_outer_frames(&mut inner, pending.frames);
-                    let req = Box::new(inner.request.clone());
-                    state.pending = Some(inner);
-                    return Ok(StepOutcome::NeedsChoice(req));
-                }
-
-                if Self::finish_single_card_play_iteration(
-                    state,
-                    content,
-                    card,
-                    &ctx,
-                    is_auto_play,
-                )? {
-                    if !pending.frames.is_empty() && !Self::check_win_condition(state, content)? {
-                        return Self::unwind_outer_frames(state, content, pending.frames);
-                    }
-                    return Self::finish_action_boundary(state, content);
-                }
-                if let Some(transformed) = Self::try_transform_after_play(state, content, card)? {
-                    let outcome = Self::conclude_card_play(
-                        state,
-                        content,
-                        card,
-                        transformed,
-                        original_owner_creature,
-                        result_pile,
-                        result_position,
-                    )?;
-                    if matches!(outcome, StepOutcome::Completed) && !pending.frames.is_empty() {
-                        return Self::unwind_outer_frames(state, content, pending.frames);
-                    }
-                    return Ok(outcome);
-                }
-
-                let outer_frames = pending.frames;
-                let outcome = if play_index + 1 < play_count {
-                    let mut empty_choices = SmallVec::new();
-                    Self::run_card_play_loop(
-                        state,
-                        content,
-                        card,
-                        original_owner_creature,
-                        target,
-                        play_index + 1,
-                        play_count,
-                        is_auto_play,
-                        result_pile,
-                        result_position,
-                        resources,
-                        0,
-                        &mut empty_choices,
-                    )?
-                } else {
-                    Self::conclude_card_play(
-                        state,
-                        content,
-                        card,
-                        card,
-                        original_owner_creature,
-                        result_pile,
-                        result_position,
-                    )?
-                };
-                if matches!(outcome, StepOutcome::NeedsChoice(_)) {
-                    if !outer_frames.is_empty() {
-                        if let Some(p) = state.pending.as_mut() {
-                            Self::prepend_outer_frames(p, outer_frames);
-                        }
-                    }
-                    return Ok(outcome);
-                }
-                if matches!(outcome, StepOutcome::Completed) && !outer_frames.is_empty() {
-                    return Self::unwind_outer_frames(state, content, outer_frames);
+            frame @ ContinuationFrame::CardPlayResume { .. } => {
+                let outcome = Self::resume_card_play_frame(state, content, frame, &selected)?;
+                if let Some(inner) = &mut state.pending {
+                    Self::prepend_outer_frames(inner, pending.frames);
+                } else if matches!(outcome, StepOutcome::Completed) && !pending.frames.is_empty() {
+                    return Self::unwind_outer_frames(state, content, pending.frames);
                 }
                 Ok(outcome)
             }
@@ -1815,18 +1722,13 @@ impl CombatEngine {
                 if let Some((next_req, next_paused, rest)) =
                     hooks::continue_after_player_turn_start(state, content, &remaining_listeners)?
                 {
-                    let mut next_pending = PendingContinuation {
-                        request: (*next_req).clone(),
-                        frames: outer_frames,
-                    };
-                    next_pending.frames.push(ContinuationFrame::AfterPlayerTurnStartResume {
-                        paused_listener: next_paused,
-                        remaining_listeners: rest,
-                        is_extra_turn,
-                        side_turn_start_done,
-                    });
-                    state.pending = Some(next_pending);
-                    return Ok(StepOutcome::NeedsChoice(next_req));
+                    let outcome = Self::pause_after_player_turn_start(
+                        state, next_req, next_paused, rest, is_extra_turn, side_turn_start_done,
+                    )?;
+                    if let Some(pending) = &mut state.pending {
+                        Self::prepend_outer_frames(pending, outer_frames);
+                    }
+                    return Ok(outcome);
                 }
                 let outcome = Self::finish_after_player_turn_start(
                     state,
@@ -1904,6 +1806,36 @@ impl CombatEngine {
             return Ok(outcome);
         }
         Self::finish_action_boundary(state, content)
+    }
+
+    fn resume_card_play_frame(
+        state: &mut BattleState,
+        content: &dyn ContentDispatcher,
+        frame: ContinuationFrame,
+        selected: &[CardHandle],
+    ) -> Result<StepOutcome, KernelError> {
+        let ContinuationFrame::CardPlayResume {
+            card,
+            original_owner_creature,
+            target,
+            play_index,
+            play_count,
+            play_ordinal,
+            is_auto_play,
+            result_pile,
+            result_position,
+            resources,
+            on_play_resume_step,
+            resume_cards,
+        } = frame else {
+            unreachable!("resume_card_play_frame requires a card play frame");
+        };
+        let cards = if resume_cards.is_empty() { selected } else { &resume_cards };
+        Self::run_card_play_loop(
+            state, content, card, original_owner_creature, target, play_index, play_count,
+            is_auto_play, result_pile, result_position, resources, Some(on_play_resume_step), play_ordinal,
+            cards, &mut SmallVec::new(),
+        )
     }
 
     fn prepend_outer_frames(
@@ -2123,19 +2055,13 @@ impl CombatEngine {
                     if let Some((next_req, next_paused, rest)) =
                         hooks::continue_after_player_turn_start(state, content, &remaining_listeners)?
                     {
-                        let mut p = PendingContinuation {
-                            request: (*next_req).clone(),
-                            frames: SmallVec::new(),
-                        };
-                        p.frames.push(ContinuationFrame::AfterPlayerTurnStartResume {
-                            paused_listener: next_paused,
-                            remaining_listeners: rest,
-                            is_extra_turn,
-                            side_turn_start_done,
-                        });
-                        Self::prepend_outer_frames(&mut p, outer);
-                        state.pending = Some(p);
-                        return Ok(StepOutcome::NeedsChoice(next_req));
+                        let outcome = Self::pause_after_player_turn_start(
+                            state, next_req, next_paused, rest, is_extra_turn, side_turn_start_done,
+                        )?;
+                        if let Some(pending) = &mut state.pending {
+                            Self::prepend_outer_frames(pending, outer);
+                        }
+                        return Ok(outcome);
                     }
                     let outcome = Self::finish_after_player_turn_start(
                         state,
@@ -2169,85 +2095,47 @@ impl CombatEngine {
                         return Ok(outcome);
                     }
                 }
-                ContinuationFrame::CardPlayResume {
-                    card,
-                    original_owner_creature,
-                    target,
-                    play_index,
-                    play_count,
-                    is_auto_play,
-                    result_pile,
-                    result_position,
-                    resources,
-                    on_play_resume_step,
-                } if on_play_resume_step == u8::MAX => {
-                    let ctx = CardPlayContext {
-                        card,
-                        target,
-                        result_pile,
-                        is_auto_play,
-                        play_index,
-                        play_count,
-                        play_ordinal: state.player.counters.card_plays_started_this_turn,
-                        energy_spent: resources.energy_spent,
-                        energy_value: resources.captured_energy_x.unwrap_or(resources.energy_value),
-                        stars_spent: resources.stars_spent,
-                        star_value: resources.captured_star_x.unwrap_or(resources.star_value),
-                    };
-                    if Self::finish_single_card_play_iteration(
-                        state,
-                        content,
-                        card,
-                        &ctx,
-                        is_auto_play,
-                    )? {
-                        if Self::check_win_condition(state, content)? {
-                            return Ok(StepOutcome::CombatEnded { won: state.won });
-                        }
-                        continue;
-                    }
-                    if let Some(transformed) =
-                        Self::try_transform_after_play(state, content, card)?
-                    {
-                        let outcome = Self::conclude_card_play(
-                            state,
-                            content,
-                            card,
-                            transformed,
-                            original_owner_creature,
-                            result_pile,
-                            result_position,
-                        )?;
-                        if matches!(outcome, StepOutcome::CombatEnded { .. }) {
-                            return Ok(outcome);
-                        }
-                        continue;
-                    }
-                    let mut empty_choices = SmallVec::new();
-                    let outcome = Self::run_card_play_loop(
-                        state,
-                        content,
-                        card,
-                        original_owner_creature,
-                        target,
-                        play_index + 1,
-                        play_count,
-                        is_auto_play,
-                        result_pile,
-                        result_position,
-                        resources,
-                        0,
-                        &mut empty_choices,
-                    )?;
-                    if matches!(outcome, StepOutcome::NeedsChoice(_)) {
-                        if let Some(p) = state.pending.as_mut() {
-                            Self::prepend_outer_frames(p, outer);
-                        }
-                        return Ok(outcome);
-                    }
+                frame @ ContinuationFrame::CardPlayResume { .. } => {
+                    let outcome = Self::resume_card_play_frame(state, content, frame, &[])?;
                     if matches!(outcome, StepOutcome::CombatEnded { .. }) {
                         return Ok(outcome);
                     }
+                }
+                ContinuationFrame::DiscardResume {
+                    remaining_cards, draw_count, departed_hand, sly_cards,
+                } => {
+                    let outcome = crate::commands::card::resume_discard(
+                        state, content, &remaining_cards, draw_count, departed_hand, sly_cards,
+                    )?;
+                    if matches!(outcome, StepOutcome::CombatEnded { .. }) {
+                        return Ok(outcome);
+                    }
+                }
+                ContinuationFrame::AutoPlayFromTopResume {
+                    preloaded, remaining, force_exhaust, upgrade_drawn,
+                } => {
+                    let outcome = crate::commands::autoplay::resume_from_top(
+                        state, content, preloaded, remaining, force_exhaust, upgrade_drawn,
+                        false,
+                        &mut SmallVec::new(),
+                    )?;
+                    if matches!(outcome, StepOutcome::CombatEnded { .. }) {
+                        return Ok(outcome);
+                    }
+                }
+                ContinuationFrame::HookResume { hook, remaining_listeners } => {
+                    hooks::continue_resumable_hook(state, content, hook, &remaining_listeners)?;
+                }
+                ContinuationFrame::CardPlayFinish { card, check_empty_hand } => {
+                    let outcome = Self::finish_card_result(state, content, card, check_empty_hand)?;
+                    if matches!(outcome, StepOutcome::CombatEnded { .. }) {
+                        return Ok(outcome);
+                    }
+                }
+                ContinuationFrame::PotionUseResume { potion_slot, potion_id, target, resume_step } => {
+                    state.pending = potion::resume_potion_use(
+                        state, content, potion_slot, potion_id, target, &[], resume_step,
+                    )?;
                 }
                 _ => {
                     return Err(KernelError::unsupported(
@@ -2268,6 +2156,13 @@ impl CombatEngine {
         state: &mut BattleState,
         content: &dyn ContentDispatcher,
     ) -> Result<StepOutcome, KernelError> {
+        if let Some(pending) = &state.pending {
+            return Ok(StepOutcome::NeedsChoice(Box::new(pending.request.clone())));
+        }
+        // The parent still owns its result pile or potion hooks after a lethal child.
+        if state.player.card_or_potion_effect_depth > 0 {
+            return Ok(StepOutcome::Completed);
+        }
         if Self::check_win_condition(state, content)? {
             if state.hook_cache.cached_tables.is_none() {
                 state.ensure_hook_cache(content)?;

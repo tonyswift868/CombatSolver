@@ -19,6 +19,8 @@ use sts2_types::{
     RunRngType, TargetType, ValueProp, card_partition, generated_card_meta,
 };
 
+const STEP_CHO_CHORUS_AUTOPLAY: u8 = 1;
+
 static HEAVY_SHOT_META: CardMeta = CardMeta {
     card_type: CardType::Attack,
     rarity: CardRarity::Uncommon,
@@ -545,26 +547,10 @@ pub fn on_play(
         }
         CardId::ChoChorus => {
             gain_player_block(state, content, ctx, owner, if upg { 18 } else { 14 })?;
-            let to_play: SmallVec<[CardHandle; 12]> = state
-                .player
-                .hand
-                .iter()
-                .copied()
-                .filter(|&h| {
-                    state.card(h).is_some_and(|c| {
-                        generated_card_meta(c.id)
-                            .base_tags
-                            .intersects(CardTags::WAH | CardTags::KI)
-                    })
-                })
-                .collect();
-            for ch in to_play {
-                if state.pending.is_some() {
-                    break;
-                }
-                let _ = autoplay::from_cards(state, content, &[ch], None, false)?;
+            if state.pending.is_some() {
+                return Ok(CardPlayOutcome::resume_after_child(STEP_CHO_CHORUS_AUTOPLAY));
             }
-            Ok(CardPlayOutcome::default())
+            autoplay_cho_chorus(state, content)
         }
         CardId::ChoFirm => {
             let blk = if upg { 7 } else { 5 };
@@ -777,58 +763,18 @@ pub fn on_play(
         }
         CardId::KiChant => {
             let count = if upg { 4 } else { 3 };
+            let mut keep_on_top = Vec::new();
             if state.player.draw.is_empty() {
                 card_pile::shuffle_if_necessary(state, content)?;
             } else if state.player.draw.len() < count && !state.player.discard.is_empty() {
-                let already_in_draw: Vec<CardHandle> = state.player.draw.iter().copied().collect();
+                keep_on_top.extend_from_slice(&state.player.draw);
                 card_pile::shuffle(state, content)?;
-                if state.pending.is_some() {
-                    return Ok(CardPlayOutcome::default());
-                }
-                for existing in already_in_draw.into_iter().rev() {
-                    if state.card(existing).is_some_and(|c| c.pile == PileType::Draw) {
-                        card_pile::add_sync(state, existing, PileType::Draw, CardPilePosition::Top);
-                    }
-                }
             }
             if state.pending.is_some() {
-                return Ok(CardPlayOutcome::default());
+                let step = if count == 4 { CHANT_AFTER_SHUFFLE_FOUR } else { CHANT_AFTER_SHUFFLE_THREE };
+                return Ok(CardPlayOutcome::resume_after_child_with_cards(step, keep_on_top));
             }
-            let top_cards: SmallVec<[CardHandle; 4]> =
-                state.player.draw.iter().take(count).copied().collect();
-            if top_cards.is_empty() {
-                return Ok(CardPlayOutcome::default());
-            }
-            match from_combat_pile_select(
-                state,
-                content,
-                PileType::Draw,
-                1,
-                1,
-                card.id.model_id_str(),
-                |_, h| top_cards.contains(&h),
-                false,
-                choice_queue,
-            )? {
-                SelectResult::Selected(picked) => {
-                    for &item in &picked {
-                        card_pile::add_sync(state, item, PileType::Hand, CardPilePosition::Bottom);
-                    }
-                    let remaining: SmallVec<[CardHandle; 4]> = top_cards
-                        .iter()
-                        .copied()
-                        .filter(|h| {
-                            !picked.contains(h)
-                                && state.card(*h).is_some_and(|c| c.pile == PileType::Draw)
-                        })
-                        .collect();
-                    if !remaining.is_empty() {
-                        card_cmd::discard_batch(state, content, &remaining)?;
-                    }
-                    Ok(CardPlayOutcome::default())
-                }
-                SelectResult::NeedsChoice(req) => Ok(CardPlayOutcome::with_choice(req, 1)),
-            }
+            select_ki_chant_card(state, content, count, &keep_on_top, choice_queue)
         }
         CardId::KiHop => {
             let target = require_target(ctx, card.id)?;
@@ -945,9 +891,8 @@ pub fn on_play(
                     c.transform_into_after_play = Some(CardId::Sadness);
                 }
                 return Ok(CardPlayOutcome {
-                    needs_choice: None,
-                    needs_choice_step: 0,
                     transform_into: Some(CardId::Sadness),
+                    ..Default::default()
                 });
             }
             Ok(CardPlayOutcome::default())
@@ -1547,12 +1492,81 @@ pub fn on_play(
     }
 }
 
+fn autoplay_cho_chorus(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+) -> Result<CardPlayOutcome, KernelError> {
+    let to_play: SmallVec<[CardHandle; 12]> = state
+        .player
+        .hand
+        .iter()
+        .copied()
+        .filter(|&h| {
+            state.card(h).is_some_and(|c| {
+                generated_card_meta(c.id)
+                    .base_tags
+                    .intersects(CardTags::WAH | CardTags::KI)
+            })
+        })
+        .collect();
+    let _ = autoplay::from_cards(state, content, &to_play, None, false)?;
+    Ok(CardPlayOutcome::default())
+}
+
+const CHANT_PICK_THREE: u8 = 1;
+const CHANT_PICK_FOUR: u8 = 2;
+const CHANT_AFTER_SHUFFLE_THREE: u8 = 3;
+const CHANT_AFTER_SHUFFLE_FOUR: u8 = 4;
+
+fn select_ki_chant_card(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+    count: usize,
+    keep_on_top: &[CardHandle],
+    choice_queue: &mut SmallVec<[Vec<usize>; 2]>,
+) -> Result<CardPlayOutcome, KernelError> {
+    for &h in keep_on_top.iter().rev() {
+        if state.card(h).is_some_and(|c| c.pile == PileType::Draw) {
+            card_pile::add_sync(state, h, PileType::Draw, CardPilePosition::Top);
+        }
+    }
+    let top_cards: SmallVec<[CardHandle; 4]> = state.player.draw.iter().take(count).copied().collect();
+    if top_cards.is_empty() {
+        return Ok(CardPlayOutcome::default());
+    }
+    match from_combat_pile_select(
+        state, content, PileType::Draw, 1, 1, CardId::KiChant.model_id_str(),
+        |_, h| top_cards.contains(&h), false, choice_queue,
+    )? {
+        SelectResult::Selected(picked) => finish_ki_chant_pick(state, content, &top_cards, &picked),
+        SelectResult::NeedsChoice(req) => Ok(CardPlayOutcome::with_choice(
+            req, if count == 4 { CHANT_PICK_FOUR } else { CHANT_PICK_THREE },
+        )),
+    }
+}
+
+fn finish_ki_chant_pick(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+    top_cards: &[CardHandle],
+    picked: &[CardHandle],
+) -> Result<CardPlayOutcome, KernelError> {
+    for &h in picked {
+        card_pile::add_sync(state, h, PileType::Hand, CardPilePosition::Bottom);
+    }
+    let remaining: SmallVec<[CardHandle; 4]> = top_cards.iter().copied()
+        .filter(|h| !picked.contains(h) && state.card(*h).is_some_and(|c| c.pile == PileType::Draw))
+        .collect();
+    card_cmd::discard_batch(state, content, &remaining)?;
+    Ok(CardPlayOutcome::default())
+}
+
 pub fn on_play_resume(
     content: &dyn ContentDispatcher,
     state: &mut BattleState,
     ctx: &CardPlayContext,
     selected: &[CardHandle],
-    _resume_step: u8,
+    resume_step: u8,
 ) -> Result<CardPlayOutcome, KernelError> {
     let (id, upg) = {
         let ci = state
@@ -1561,6 +1575,9 @@ pub fn on_play_resume(
         (ci.id, ci.upgrade_level > 0)
     };
     match id {
+        CardId::ChoChorus if resume_step == STEP_CHO_CHORUS_AUTOPLAY => {
+            autoplay_cho_chorus(state, content)
+        }
         CardId::LockedIn => {
             if let Some(&picked) = selected.first() {
                 card_pile::add_sync(state, picked, PileType::Hand, CardPilePosition::Bottom);
@@ -1585,25 +1602,14 @@ pub fn on_play_resume(
             }
             Ok(CardPlayOutcome::default())
         }
+        CardId::KiChant if matches!(resume_step, CHANT_AFTER_SHUFFLE_THREE | CHANT_AFTER_SHUFFLE_FOUR) => {
+            let count = if resume_step == CHANT_AFTER_SHUFFLE_FOUR { 4 } else { 3 };
+            select_ki_chant_card(state, content, count, selected, &mut SmallVec::new())
+        }
         CardId::KiChant => {
-            let count = if upg { 4 } else { 3 };
-            let top_cards: SmallVec<[CardHandle; 4]> =
-                state.player.draw.iter().take(count).copied().collect();
-            for &item in selected {
-                card_pile::add_sync(state, item, PileType::Hand, CardPilePosition::Bottom);
-            }
-            let remaining: SmallVec<[CardHandle; 4]> = top_cards
-                .iter()
-                .copied()
-                .filter(|h| {
-                    !selected.contains(h)
-                        && state.card(*h).is_some_and(|c| c.pile == PileType::Draw)
-                })
-                .collect();
-            if !remaining.is_empty() {
-                card_cmd::discard_batch(state, content, &remaining)?;
-            }
-            Ok(CardPlayOutcome::default())
+            let count = if resume_step == CHANT_PICK_FOUR { 4 } else { 3 };
+            let top_cards: SmallVec<[CardHandle; 4]> = state.player.draw.iter().take(count).copied().collect();
+            finish_ki_chant_pick(state, content, &top_cards, selected)
         }
         _ => Err(KernelError::unsupported(
             "CardResume",

@@ -6,7 +6,7 @@ use sts2_kernel::commands::{
 use sts2_kernel::content_dispatch::CardPlayOutcome;
 use sts2_kernel::{
     BattleState, CardHandle, CardInst, CardTempFlags, ChoiceTiming, ContentDispatcher,
-    CreatureHandle, HookArgs, HookResult, KernelError, LocalEnergyModifier, StepOutcome, hooks,
+    CreatureHandle, HookArgs, HookResult, KernelError, LocalEnergyModifier, hooks,
     ordering,
 };
 use sts2_types::generated_ids::generated_card_meta;
@@ -544,8 +544,7 @@ pub fn gamblers_brew_resume(
     if selected.is_empty() || hooks::is_over_or_ending_checked(state, content)? {
         return Ok(());
     }
-    card::discard_batch(state, content, selected)?;
-    let _ = card_pile::draw(state, content, selected.len() as i32, false)?;
+    card::discard_and_draw(state, content, selected, selected.len() as i32)?;
     Ok(())
 }
 
@@ -1118,13 +1117,7 @@ pub fn potion_on_use(
         }
         PotionId::DistilledChaos => {
             let _ = require_player_target(state, target, potion_id)?;
-            let outcome = autoplay::from_top_of_draw_pile(state, content, 3, false, choice_queue)?;
-            if let StepOutcome::NeedsChoice(req) = outcome {
-                return Err(KernelError::unsupported(
-                    "PotionAutoplayChoice",
-                    req.source_id.into_owned(),
-                ));
-            }
+            autoplay::from_top_of_draw_pile(state, content, 3, false, choice_queue)?;
             Ok(CardPlayOutcome::default())
         }
         PotionId::DropletOfPrecognition => {

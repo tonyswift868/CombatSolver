@@ -11,7 +11,7 @@ use sts2_kernel::content_dispatch::{AttackContextInfo, CardPlayContext, CardPlay
 use sts2_kernel::{
     hooks, BattleState, CardHandle, CardTempFlags, ChoiceTiming, ContentDispatcher, CreatureHandle,
     EnchantmentInst, FieldValue, HookArgs, HookListener, HookResult, KernelError,
-    LocalEnergyModifier,
+    LocalEnergyModifier, StepOutcome,
 };
 use sts2_types::{
     card_partition, generated_ids::CARD_META_TABLE, CardId, CardKeywords, CardMeta,
@@ -162,41 +162,9 @@ fn create_shivs_in_hand(
     Ok(())
 }
 
-/// Exact port of `CardCmd.DiscardAndDraw` when `cards_to_draw > 0` must happen
-/// after `AfterCardDiscarded` hooks and before `NotifyHandDeparture` / `AutoPlayCmd` (Sly).
-fn discard_and_draw(
-    state: &mut BattleState,
-    content: &dyn ContentDispatcher,
-    cards: &[CardHandle],
-    draw_count: usize,
-) -> Result<(), KernelError> {
-    if cards.is_empty() || hooks::is_over_or_ending_checked(state, content)? {
-        return Ok(());
-    }
-    let mut departed_hand = false;
-    let mut sly_cards = SmallVec::<[CardHandle; 8]>::new();
-    for &h in cards {
-        if state.card(h).is_some_and(|c| c.pile == PileType::Hand) {
-            departed_hand = true;
-            if card_pile::card_has_keyword(state, content, h, CardKeywords::SLY)? {
-                sly_cards.push(h);
-            }
-        }
-    }
-    for &h in cards {
-        card_pile::add_sync(state, h, PileType::Discard, CardPilePosition::Bottom);
-        state.player.counters.cards_discarded_this_turn += 1;
-        hooks::after_card_discarded(state, content, h)?;
-    }
-    if draw_count > 0 {
-        let _ = card_pile::draw(state, content, draw_count as i32, false)?;
-    }
-    card_pile::notify_hand_departure(state, content, departed_hand)?;
-    if !sly_cards.is_empty() {
-        autoplay::from_cards(state, content, &sly_cards, None, false)?;
-    }
-    Ok(())
-}
+const AFTER_DISCARD: u8 = 2;
+const SELECT_ONE_DISCARD: u8 = 3;
+const SELECT_TWO_DISCARDS: u8 = 4;
 
 fn add_local_energy_modifier(
     state: &mut BattleState,
@@ -256,6 +224,10 @@ fn discard_from_hand_select(
     count: usize,
     choice_queue: &mut SmallVec<[Vec<usize>; 2]>,
 ) -> Result<CardPlayOutcome, KernelError> {
+    if state.pending.is_some() {
+        let step = if count == 1 { SELECT_ONE_DISCARD } else { SELECT_TWO_DISCARDS };
+        return Ok(CardPlayOutcome::resume_after_child(step));
+    }
     match card_select::from_hand_for_discard(state, content, count, source_id, choice_queue)? {
         SelectResult::Selected(selected) => {
             if !selected.is_empty() {
@@ -418,7 +390,9 @@ pub fn on_play(
         }
         CardId::CalculatedGamble => {
             let hand: SmallVec<[CardHandle; 16]> = SmallVec::from_slice(&state.player.hand);
-            discard_and_draw(state, content, &hand, hand.len())?;
+            if !hooks::is_over_or_ending_checked(state, content)? {
+                card_cmd::discard_and_draw(state, content, &hand, hand.len() as i32)?;
+            }
             Ok(CardPlayOutcome::default())
         }
         CardId::CloakAndDagger => {
@@ -684,13 +658,7 @@ pub fn on_play(
         }
         CardId::HiddenDaggers => {
             match card_select::from_hand_for_discard(state, content, 2, card.id.model_id_str(), choice_queue)? {
-                SelectResult::Selected(selected) => {
-                    if !selected.is_empty() {
-                        card_cmd::discard_batch(state, content, &selected)?;
-                    }
-                    create_shivs_from_played_card(state, content, owner, 2, ctx.card)?;
-                    Ok(CardPlayOutcome::default())
-                }
+                SelectResult::Selected(selected) => on_play_resume(content, state, ctx, &selected, 1),
                 SelectResult::NeedsChoice(req) => Ok(CardPlayOutcome::with_choice(req, 1)),
             }
         }
@@ -940,11 +908,11 @@ pub fn on_play(
         }
         CardId::ShadowStep => {
             let hand: SmallVec<[CardHandle; 16]> = SmallVec::from_slice(&state.player.hand);
-            if !hand.is_empty() {
-                card_cmd::discard_batch(state, content, &hand)?;
+            let outcome = card_cmd::discard_batch(state, content, &hand)?;
+            if matches!(outcome, StepOutcome::NeedsChoice(_)) {
+                return Ok(CardPlayOutcome::resume_after_child(AFTER_DISCARD));
             }
-            power::apply(state, content, PowerId::ShadowStepPower, owner, Dec::ONE, Some(owner), src)?;
-            Ok(CardPlayOutcome::default())
+            on_play_resume(content, state, ctx, &[], AFTER_DISCARD)
         }
         CardId::Shadowmeld => {
             power::apply(state, content, PowerId::ShadowmeldPower, owner, Dec::ONE, Some(owner), src)?;
@@ -983,12 +951,11 @@ pub fn on_play(
         }
         CardId::StormOfSteel => {
             let hand: SmallVec<[CardHandle; 16]> = SmallVec::from_slice(&state.player.hand);
-            let count = hand.len();
-            if !hand.is_empty() {
-                card_cmd::discard_batch(state, content, &hand)?;
+            let outcome = card_cmd::discard_batch(state, content, &hand)?;
+            if matches!(outcome, StepOutcome::NeedsChoice(_)) {
+                return Ok(CardPlayOutcome::resume_after_child_with_cards(AFTER_DISCARD, hand.into_vec()));
             }
-            create_shivs_from_played_card(state, content, owner, count, ctx.card)?;
-            Ok(CardPlayOutcome::default())
+            on_play_resume(content, state, ctx, &hand, AFTER_DISCARD)
         }
         CardId::Strangle => {
             let target = require_target(ctx, "Strangle")?;
@@ -1105,7 +1072,7 @@ pub fn on_play_resume(
     state: &mut BattleState,
     ctx: &CardPlayContext,
     selected: &[CardHandle],
-    _resume_step: u8,
+    resume_step: u8,
 ) -> Result<CardPlayOutcome, KernelError> {
     let card = *state
         .card(ctx.card)
@@ -1113,16 +1080,29 @@ pub fn on_play_resume(
     let owner = state.player.creature_handle;
     match card.id {
         CardId::Acrobatics | CardId::DaggerThrow | CardId::Prepared | CardId::Survivor => {
-            if !selected.is_empty() {
-                card_cmd::discard_batch(state, content, selected)?;
+            if matches!(resume_step, SELECT_ONE_DISCARD | SELECT_TWO_DISCARDS) {
+                let count = if resume_step == SELECT_ONE_DISCARD { 1 } else { 2 };
+                return discard_from_hand_select(content, state, card.id.model_id_str(), count, &mut SmallVec::new());
             }
+            card_cmd::discard_batch(state, content, selected)?;
             Ok(CardPlayOutcome::default())
         }
         CardId::HiddenDaggers => {
-            if !selected.is_empty() {
-                card_cmd::discard_batch(state, content, selected)?;
+            if resume_step != AFTER_DISCARD {
+                let outcome = card_cmd::discard_batch(state, content, selected)?;
+                if matches!(outcome, StepOutcome::NeedsChoice(_)) {
+                    return Ok(CardPlayOutcome::resume_after_child(AFTER_DISCARD));
+                }
             }
             create_shivs_from_played_card(state, content, owner, 2, ctx.card)?;
+            Ok(CardPlayOutcome::default())
+        }
+        CardId::StormOfSteel => {
+            create_shivs_from_played_card(state, content, owner, selected.len(), ctx.card)?;
+            Ok(CardPlayOutcome::default())
+        }
+        CardId::ShadowStep => {
+            power::apply(state, content, PowerId::ShadowStepPower, owner, Dec::ONE, Some(owner), Some(ctx.card))?;
             Ok(CardPlayOutcome::default())
         }
         CardId::HandTrick => {

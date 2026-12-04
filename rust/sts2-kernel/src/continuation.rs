@@ -52,6 +52,20 @@ pub enum DrawStage {
     AfterShuffle,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ResumableHook {
+    AfterCardPlayed {
+        ctx: crate::content_dispatch::CardPlayContext,
+        run_late: bool,
+    },
+    AfterCardPlayedLate(crate::content_dispatch::CardPlayContext),
+    AfterCardDiscarded(CardHandle),
+    AfterCardExhausted {
+        card: CardHandle,
+        caused_by_ethereal: bool,
+    },
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ContinuationFrame {
     CardPlayResume {
@@ -60,11 +74,13 @@ pub enum ContinuationFrame {
         target: Option<CreatureHandle>,
         play_index: i32,
         play_count: i32,
+        play_ordinal: i32,
         is_auto_play: bool,
         result_pile: PileType,
         result_position: CardPilePosition,
         resources: CardPlayResources,
         on_play_resume_step: u8,
+        resume_cards: Vec<CardHandle>,
     },
     PotionUseResume {
         potion_slot: usize,
@@ -137,6 +153,26 @@ pub enum ContinuationFrame {
         creature: CreatureHandle,
         power_id: PowerId,
         remaining_iterations: i32,
+    },
+    DiscardResume {
+        remaining_cards: Vec<CardHandle>,
+        draw_count: i32,
+        departed_hand: bool,
+        sly_cards: SmallVec<[CardHandle; 8]>,
+    },
+    AutoPlayFromTopResume {
+        preloaded: SmallVec<[CardHandle; 8]>,
+        remaining: usize,
+        force_exhaust: bool,
+        upgrade_drawn: bool,
+    },
+    HookResume {
+        hook: ResumableHook,
+        remaining_listeners: Vec<HookListener>,
+    },
+    CardPlayFinish {
+        card: CardHandle,
+        check_empty_hand: bool,
     },
 }
 

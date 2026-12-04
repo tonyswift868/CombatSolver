@@ -795,3 +795,121 @@ fn review587_nested_sly_choice_finishes_before_outer_shiv_upgrade() {
     assert_eq!((outer_level, inner_level), (1, 0));
     assert_eq!(levels, [0, 0, 1, 1]);
 }
+
+#[test]
+fn whole_hand_discards_wait_for_nested_sly_before_applying_their_effect() {
+    for id in [CardId::StormOfSteel, CardId::ShadowStep, CardId::CalculatedGamble] {
+        let (mut state, hand, _) = build_combat(
+            &[
+                id,
+                CardId::Reflex,
+                CardId::HiddenDaggers,
+                CardId::DefendSilent,
+                CardId::Deflect,
+                CardId::DefendSilent,
+            ],
+            &[],
+            &[100],
+            4,
+        );
+        let owner = state.player.creature_handle;
+        upgrade_card(&mut state, hand[1]);
+        card_cmd::apply_single_turn_sly(&mut state, hand[2]);
+        for &h in &hand[3..] {
+            card_pile::add_sync(&mut state, h, PileType::Draw, sts2_types::CardPilePosition::Bottom);
+        }
+        let has_shadow_step = |s: &BattleState| s.creature(owner).unwrap().powers.iter()
+            .any(|p| p.id == PowerId::ShadowStepPower);
+        let result = play(&mut state, hand[0], None, &[]);
+        let StepOutcome::NeedsChoice(request) = result else {
+            panic!("{id:?}: {result:?}");
+        };
+        assert_eq!(request.source_id, CardId::HiddenDaggers.model_id_str());
+        assert!(request.candidates.len() >= 3);
+        assert_eq!(state.player.card_or_potion_effect_depth, 2);
+        assert_eq!(count_shivs_in_hand(&state), 0);
+        assert!(!has_shadow_step(&state));
+
+        let result = CombatEngine::resume_choice(&mut state, &Sts2Content, &[0, 1]).unwrap();
+        assert!(matches!(result, StepOutcome::Completed));
+        assert_eq!(count_shivs_in_hand(&state), if id == CardId::StormOfSteel { 4 } else { 2 });
+        assert_eq!(has_shadow_step(&state), id == CardId::ShadowStep);
+        assert_eq!(state.player.card_or_potion_effect_depth, 0);
+    }
+}
+
+#[test]
+fn selected_discard_cards_keep_the_parent_in_play_during_nested_sly_choice() {
+    for id in [CardId::Acrobatics, CardId::DaggerThrow, CardId::Prepared, CardId::Survivor] {
+        let (mut state, hand, enemies) = build_combat(
+            &[id, CardId::HiddenDaggers, CardId::DefendSilent, CardId::Deflect, CardId::DefendSilent],
+            &[],
+            &[100],
+            4,
+        );
+        card_cmd::apply_single_turn_sly(&mut state, hand[1]);
+        let target = (id == CardId::DaggerThrow).then_some(enemies[0]);
+        let result = play(&mut state, hand[0], target, &[&[0]]);
+        let StepOutcome::NeedsChoice(request) = result else {
+            panic!("{id:?}: {result:?}");
+        };
+        assert_eq!(request.source_id, CardId::HiddenDaggers.model_id_str());
+        assert_eq!(state.card(hand[0]).unwrap().pile, PileType::Play);
+        assert_eq!(count_shivs_in_hand(&state), 0);
+        assert!(matches!(
+            CombatEngine::resume_choice(&mut state, &Sts2Content, &[0, 1]).unwrap(),
+            StepOutcome::Completed
+        ));
+        assert_eq!(state.card(hand[0]).unwrap().pile, PileType::Discard);
+        assert_eq!(count_shivs_in_hand(&state), 2);
+    }
+}
+
+fn count_shivs_in_hand(state: &BattleState) -> usize {
+    state.player.hand.iter().filter(|&&card| state.card(card).unwrap().id == CardId::Shiv).count()
+}
+
+#[test]
+fn knife_trap_waits_for_shivs_iron_club_draw_before_replaying_the_next_shiv() {
+    use sts2_kernel::{FieldMap, FieldValue, RelicInst};
+    use sts2_types::{CardPilePosition, RelicId};
+
+    let (mut state, hand, enemies) = build_combat(
+        &[CardId::KnifeTrap, CardId::Shiv, CardId::Shiv, CardId::DefendSilent, CardId::Deflect],
+        &[],
+        &[100],
+        4,
+    );
+    for &shiv in &hand[1..3] {
+        card_pile::add_sync(&mut state, shiv, PileType::Exhaust, CardPilePosition::Bottom);
+    }
+    for &card in &hand[3..] {
+        card_pile::add_sync(&mut state, card, PileType::Discard, CardPilePosition::Bottom);
+    }
+    state.player.relics.push(RelicInst {
+        id: RelicId::IronClub,
+        is_wax: false,
+        is_melted: false,
+        stack_count: 1,
+        floor_added_to_deck: Some(1),
+        private_fields: FieldMap::from([("IronClub._cardsPlayed".to_owned(), FieldValue::Int(3))]),
+    });
+    state.invalidate_hook_cache();
+    let player = state.player.creature_handle;
+    power::apply(&mut state, &Sts2Content, PowerId::StratagemPower, player, Dec::ONE, Some(player), None).unwrap();
+    let result = play(&mut state, hand[0], Some(enemies[0]), &[]);
+    let StepOutcome::NeedsChoice(request) = result else {
+        panic!("first Shiv's Iron Club draw should suspend: {result:?}");
+    };
+    assert_eq!(request.source_id, "POWER.STRATAGEM_POWER");
+    assert_eq!(state.creature(enemies[0]).unwrap().current_hp, 96);
+    assert_eq!(state.card(hand[1]).unwrap().pile, PileType::Play);
+    assert_eq!(state.card(hand[2]).unwrap().pile, PileType::Exhaust);
+    assert!(matches!(
+        CombatEngine::resume_choice(&mut state, &Sts2Content, &[0]).unwrap(),
+        StepOutcome::Completed
+    ));
+    assert_eq!(state.creature(enemies[0]).unwrap().current_hp, 92);
+    assert_eq!(state.card(hand[1]).unwrap().pile, PileType::Exhaust);
+    assert_eq!(state.card(hand[2]).unwrap().pile, PileType::Exhaust);
+}

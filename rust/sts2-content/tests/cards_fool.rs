@@ -845,3 +845,146 @@ fn tarot_growth_showoff_bounce_florescence_mourning_and_all_remaining_cards() {
     fool::on_play(&content, &mut state, &enr_ctx, &mut cq, 0).unwrap();
     assert!(power_amount(&state, pc, PowerId::VigorPower) >= 6);
 }
+
+#[test]
+fn cho_chorus_autoplays_remaining_melody_cards_after_wah_ki_choice() {
+    let content = Sts2Content;
+    let (mut state, _) = build_fool_battle(
+        &[100],
+        &[CardId::ChoChorus, CardId::WahKi, CardId::KiRest],
+        &[],
+        &[CardId::DefendFool, CardId::StrikeFool],
+    );
+    let chorus = state.player.hand[0];
+    let wah_ki = state.player.hand[1];
+    let ki_rest = state.player.hand[2];
+    let first = play_hand_card(&mut state, &content, chorus, None);
+    let StepOutcome::NeedsChoice(choice) = first else {
+        panic!("Wah Ki must suspend Cho Chorus, got {first:?}");
+    };
+    assert_eq!(choice.source_id, "CARD.WAH_KI");
+    assert_eq!(state.card(chorus).unwrap().pile, PileType::Play);
+    assert_eq!(state.card(wah_ki).unwrap().pile, PileType::Play);
+    assert_eq!(state.card(ki_rest).unwrap().pile, PileType::Hand);
+
+    assert_eq!(
+        CombatEngine::resume_choice(&mut state, &content, &[0]).unwrap(),
+        StepOutcome::Completed
+    );
+    assert!(state.pending.is_none());
+    assert_eq!(state.card(ki_rest).unwrap().pile, PileType::Discard);
+    assert_ne!(state.card(chorus).unwrap().pile, PileType::Play);
+}
+
+#[test]
+fn ki_chant_pauses_on_a_discard_hook_without_autoplaying_draw_pile_sly() {
+    use sts2_kernel::RelicInst;
+    use sts2_types::{RelicId, RunRngType};
+
+    let content = Sts2Content;
+    let (mut state, enemies) = build_fool_battle(
+        &[100, 100],
+        &[CardId::KiChant],
+        &[CardId::DefendFool, CardId::Survivor, CardId::DefendFool],
+        &[CardId::StrikeFool],
+    );
+    let chant = state.player.hand[0];
+    let retained_card = state.player.draw[0];
+    let survivor = state.player.draw[1];
+    card_cmd::apply_single_turn_sly(&mut state, survivor);
+
+    // The second Tingsha hit empties the draw pile and triggers Gremlin Horn's shuffle.
+    let mut targets = *state.run_rngs.get(RunRngType::CombatTargets);
+    let first_target = *targets.next_item(&enemies).unwrap();
+    let second_target = *targets.next_item(&enemies).unwrap();
+    state.creature_mut(second_target).unwrap().current_hp =
+        if second_target == first_target { 6 } else { 3 };
+    state.player.relics = [RelicId::Tingsha, RelicId::ToughBandages, RelicId::GremlinHorn]
+        .into_iter()
+        .map(|id| RelicInst {
+            id,
+            is_wax: false,
+            is_melted: false,
+            stack_count: 1,
+            floor_added_to_deck: Some(1),
+            private_fields: Default::default(),
+        })
+        .collect();
+    state.invalidate_hook_cache();
+    let player = state.player.creature_handle;
+    power::apply(
+        &mut state,
+        &content,
+        PowerId::StratagemPower,
+        player,
+        Dec::ONE,
+        Some(player),
+        None,
+    )
+    .unwrap();
+
+    let outcome = play_hand_card(&mut state, &content, chant, None);
+    let StepOutcome::NeedsChoice(kichant_choice) = outcome else {
+        panic!("Ki Chant must ask which card to take, got {outcome:?}");
+    };
+    assert_eq!(kichant_choice.source_id, "CARD.KI_CHANT");
+    let selected = kichant_choice
+        .candidates
+        .iter()
+        .position(|&card| card == retained_card)
+        .unwrap();
+    let outcome = CombatEngine::resume_choice(&mut state, &content, &[selected]).unwrap();
+    let StepOutcome::NeedsChoice(shuffle_choice) = outcome else {
+        panic!("Gremlin Horn must stop at the shuffle, got {outcome:?}");
+    };
+    assert_eq!(shuffle_choice.source_id, "POWER.STRATAGEM_POWER");
+    assert!(shuffle_choice.candidates.contains(&survivor));
+    assert_eq!(state.card(chant).unwrap().pile, PileType::Play);
+    assert_eq!(state.player.counters.cards_discarded_this_turn, 2);
+    assert_eq!(state.player.block, 3);
+
+    assert_eq!(
+        CombatEngine::resume_choice(&mut state, &content, &[0]).unwrap(),
+        StepOutcome::Completed
+    );
+    assert!(state.player.hand.contains(&retained_card));
+    assert_eq!(state.player.block, 6);
+    assert_eq!(state.player.counters.cards_discarded_this_turn, 2);
+    assert_ne!(state.card(chant).unwrap().pile, PileType::Play);
+    assert!(state.pending.is_none());
+}
+
+#[test]
+fn ki_chant_restores_original_top_card_before_selection_after_shuffle() {
+    let content = Sts2Content;
+    let (mut state, _) = build_fool_battle(
+        &[100],
+        &[CardId::KiChant],
+        &[CardId::DefendFool],
+        &[CardId::StrikeFool; 4],
+    );
+    let chant = state.player.hand[0];
+    let original_top = state.player.draw[0];
+    let player = state.player.creature_handle;
+    power::apply(&mut state, &content, PowerId::StratagemPower, player, Dec::ONE, Some(player), None).unwrap();
+    let outcome = play_hand_card(&mut state, &content, chant, None);
+    let StepOutcome::NeedsChoice(request) = outcome else {
+        panic!("shuffle should ask before Ki Chant: {outcome:?}");
+    };
+    assert_eq!(request.source_id, "POWER.STRATAGEM_POWER");
+    let other = request.candidates.iter().position(|&h| h != original_top).unwrap();
+    let outcome = CombatEngine::resume_choice(&mut state, &content, &[other]).unwrap();
+    let StepOutcome::NeedsChoice(request) = outcome else {
+        panic!("Ki Chant must ask for its own selection after shuffle: {outcome:?}");
+    };
+    assert_eq!(request.source_id, "CARD.KI_CHANT");
+    assert_eq!(request.candidates.len(), 3);
+    assert_eq!(request.candidates[0], original_top);
+    assert_eq!(state.player.counters.cards_discarded_this_turn, 0);
+    assert_eq!(
+        CombatEngine::resume_choice(&mut state, &content, &[0]).unwrap(),
+        StepOutcome::Completed,
+    );
+    assert!(state.player.hand.contains(&original_top));
+    assert_eq!(state.player.counters.cards_discarded_this_turn, 2);
+}

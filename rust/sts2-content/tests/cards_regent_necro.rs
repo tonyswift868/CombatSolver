@@ -1304,3 +1304,243 @@ fn snap_auto_selects_sole_non_retain_card_and_skips_choice_when_osty_kills_last_
         .local_keywords
         .contains(CardKeywords::RETAIN));
 }
+
+#[test]
+fn iam_invincible_suspends_turn_end_at_iron_club_shuffle() {
+    let content = Sts2Content;
+    let (mut state, _) = build_battle(
+        CharacterId::Regent,
+        &[],
+        &[CardId::IAmInvincible],
+        &[CardId::DefendRegent; 8],
+        &[RelicId::IronClub],
+        1,
+        100,
+    );
+    let player = state.player.creature_handle;
+    let invincible = state.player.draw[0];
+    state.player.relics[0]
+        .private_fields
+        .insert("IronClub._cardsPlayed", FieldValue::Int(3));
+    power::apply(
+        &mut state,
+        &content,
+        PowerId::StratagemPower,
+        player,
+        Dec::ONE,
+        Some(player),
+        None,
+    )
+    .unwrap();
+
+    let outcome = CombatEngine::end_player_turn(&mut state, &content).unwrap();
+    let StepOutcome::NeedsChoice(choice) = outcome else {
+        panic!("Iron Club must suspend I Am Invincible, got {outcome:?}");
+    };
+    assert_eq!(choice.source_id, "POWER.STRATAGEM_POWER");
+    assert_eq!(state.player.phase, PlayerTurnPhase::AutoPostPlay);
+    assert_eq!(state.card(invincible).unwrap().pile, PileType::Play);
+    assert_eq!(state.player.block, 10);
+
+    assert_eq!(
+        CombatEngine::resume_choice(&mut state, &content, &[0]).unwrap(),
+        StepOutcome::Completed
+    );
+    assert_eq!(state.player.phase, PlayerTurnPhase::Play);
+    assert_eq!(state.round_number, 2);
+    assert_eq!(state.card(invincible).unwrap().pile, PileType::Discard);
+    assert!(state.pending.is_none());
+}
+
+#[test]
+fn eidolon_resumes_ethereal_batch_after_seance_choice() {
+    let content = Sts2Content;
+    let (mut state, _) = build_battle(
+        CharacterId::Necrobinder,
+        &[CardId::Eidolon, CardId::Seance, CardId::Defy],
+        &[CardId::DefendNecrobinder; 2],
+        &[],
+        &[],
+        1,
+        100,
+    );
+    let [eidolon, seance, defy]: [CardHandle; 3] = state.player.hand.as_slice().try_into().unwrap();
+    for card in [seance, defy] {
+        card_pile::exhaust(&mut state, &content, card, false).unwrap();
+    }
+    let outcome =
+        CombatEngine::play_card(&mut state, &content, eidolon, None, &mut SmallVec::new())
+            .unwrap();
+    let StepOutcome::NeedsChoice(choice) = outcome else {
+        panic!("Seance must suspend Eidolon, got {outcome:?}");
+    };
+    assert_eq!(choice.source_id, "CARD.SEANCE");
+    assert_eq!(state.card(eidolon).unwrap().pile, PileType::Play);
+    assert_eq!(state.card(defy).unwrap().pile, PileType::Exhaust);
+    assert_eq!(state.player.block, 0);
+
+    assert_eq!(
+        CombatEngine::resume_choice(&mut state, &content, &[0]).unwrap(),
+        StepOutcome::Completed
+    );
+    assert!(state
+        .player
+        .draw
+        .iter()
+        .any(|&card| state.card(card).unwrap().id == CardId::Soul));
+    assert!(state.player.exhaust.contains(&eidolon));
+    assert_eq!(state.player.block, 6);
+    assert!(state.pending.is_none());
+}
+
+#[test]
+fn decisions_decisions_resumes_each_play_of_the_selected_skill() {
+    let content = Sts2Content;
+    for select_parent in [false, true] {
+        let mut hand = vec![
+            CardId::DecisionsDecisions,
+            CardId::Survivor,
+            CardId::StrikeRegent,
+            CardId::StrikeRegent,
+        ];
+        if select_parent {
+            hand.push(CardId::DefendRegent);
+        }
+        let (mut state, _) = build_battle(
+            CharacterId::Regent,
+            &hand,
+            &[CardId::StrikeRegent; 3],
+            &[],
+            &[],
+            1,
+            100,
+        );
+        let decisions = state.player.hand[0];
+        let survivor = state.player.hand[1];
+        let mut outcome =
+            CombatEngine::play_card(&mut state, &content, decisions, None, &mut SmallVec::new())
+                .unwrap();
+        if select_parent {
+            let StepOutcome::NeedsChoice(choice) = outcome else {
+                panic!("Decisions Decisions must ask which Skill to play, got {outcome:?}");
+            };
+            assert_eq!(choice.source_id, "CARD.DECISIONS_DECISIONS");
+            let selected = choice.candidates.iter().position(|&card| card == survivor).unwrap();
+            outcome = CombatEngine::resume_choice(&mut state, &content, &[selected]).unwrap();
+        }
+        for play_number in 1..=3 {
+            let StepOutcome::NeedsChoice(choice) = outcome else {
+                panic!("Survivor play {play_number} must ask for a discard, got {outcome:?}");
+            };
+            assert_eq!(choice.source_id, "CARD.SURVIVOR");
+            assert_eq!(state.player.block, 8 * play_number);
+            assert_eq!(state.card(decisions).unwrap().pile, PileType::Play);
+            assert_eq!(state.card(survivor).unwrap().pile, PileType::Play);
+            outcome = CombatEngine::resume_choice(&mut state, &content, &[0]).unwrap();
+        }
+
+        assert_eq!(outcome, StepOutcome::Completed);
+        assert_eq!(state.player.block, 24);
+        assert_eq!(state.player.counters.cards_discarded_this_turn, 3);
+        assert!(state.player.exhaust.contains(&decisions));
+        assert!(state.pending.is_none());
+    }
+}
+
+#[test]
+fn decisions_decisions_finishes_its_draw_before_asking_for_a_skill() {
+    let content = Sts2Content;
+    let (mut state, _) = build_battle(
+        CharacterId::Regent,
+        &[CardId::DecisionsDecisions, CardId::DefendRegent],
+        &[],
+        &[CardId::DefendRegent; 6],
+        &[],
+        1,
+        100,
+    );
+    let player = state.player.creature_handle;
+    let decisions = state.player.hand[0];
+    power::apply(
+        &mut state,
+        &content,
+        PowerId::StratagemPower,
+        player,
+        Dec::ONE,
+        Some(player),
+        None,
+    )
+    .unwrap();
+    let outcome =
+        CombatEngine::play_card(&mut state, &content, decisions, None, &mut SmallVec::new())
+            .unwrap();
+    let StepOutcome::NeedsChoice(choice) = outcome else {
+        panic!("Stratagem must suspend the draw, got {outcome:?}");
+    };
+    assert_eq!(choice.source_id, "POWER.STRATAGEM_POWER");
+    assert_eq!(state.player.block, 0);
+
+    let outcome = CombatEngine::resume_choice(&mut state, &content, &[0]).unwrap();
+    let StepOutcome::NeedsChoice(choice) = outcome else {
+        panic!("Decisions Decisions must ask which Skill to play after draw, got {outcome:?}");
+    };
+    assert_eq!(choice.source_id, "CARD.DECISIONS_DECISIONS");
+    assert_eq!(choice.candidates.len(), 5);
+    assert_eq!(
+        CombatEngine::resume_choice(&mut state, &content, &[0]).unwrap(),
+        StepOutcome::Completed
+    );
+    assert_eq!(state.player.block, 15);
+    assert!(state.player.exhaust.contains(&decisions));
+    assert!(state.pending.is_none());
+}
+
+#[test]
+fn bombardment_suspends_turn_start_at_iron_club_shuffle() {
+    let content = Sts2Content;
+    let (mut state, enemies) = build_battle(
+        CharacterId::Regent,
+        &[CardId::Bombardment, CardId::Bombardment],
+        &[CardId::DefendRegent; 5],
+        &[CardId::DefendRegent; 8],
+        &[RelicId::IronClub],
+        1,
+        100,
+    );
+    let player = state.player.creature_handle;
+    let [first, second]: [CardHandle; 2] = state.player.hand.as_slice().try_into().unwrap();
+    for card in [first, second] {
+        card_pile::exhaust(&mut state, &content, card, false).unwrap();
+    }
+    state.player.relics[0]
+        .private_fields
+        .insert("IronClub._cardsPlayed", FieldValue::Int(3));
+    power::apply(
+        &mut state,
+        &content,
+        PowerId::StratagemPower,
+        player,
+        Dec::ONE,
+        Some(player),
+        None,
+    )
+    .unwrap();
+
+    let outcome = CombatEngine::end_player_turn(&mut state, &content).unwrap();
+    let StepOutcome::NeedsChoice(choice) = outcome else {
+        panic!("Iron Club must suspend the first Bombardment, got {outcome:?}");
+    };
+    assert_eq!(choice.source_id, "POWER.STRATAGEM_POWER");
+    assert_eq!(state.player.phase, PlayerTurnPhase::AutoPrePlay);
+    assert_eq!(state.creature(enemies[0]).unwrap().current_hp, 82);
+
+    assert_eq!(
+        CombatEngine::resume_choice(&mut state, &content, &[0]).unwrap(),
+        StepOutcome::Completed
+    );
+    assert_eq!(state.player.phase, PlayerTurnPhase::Play);
+    assert_eq!(state.creature(enemies[0]).unwrap().current_hp, 64);
+    assert!(state.player.exhaust.contains(&first));
+    assert!(state.player.exhaust.contains(&second));
+    assert!(state.pending.is_none());
+}

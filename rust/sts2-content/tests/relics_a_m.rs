@@ -2,7 +2,7 @@ use smallvec::SmallVec;
 use std::sync::Arc;
 use sts2_content::relics::batch_a_m;
 use sts2_content::Sts2Content;
-use sts2_kernel::commands::{block, creature, damage, gold, orb, osty, potion, power};
+use sts2_kernel::commands::{block, card, card_pile, creature, damage, gold, orb, osty, potion, power};
 use sts2_kernel::{
     hooks, ArrowSlotInst, BattleState, CardHandle, CardInst, CardTempFlags, CombatEngine,
     ContentDispatcher, CreatureHandle, CreatureInst, EnchantmentInst, FieldValue, HookArgs,
@@ -712,6 +712,44 @@ fn gambling_chip_pause_and_resume() {
     assert_eq!(branch_swap.player.discard.len(), 2);
     assert_eq!(branch_swap.player.hand.len(), 5);
     assert_eq!(branch_swap.player.counters.cards_discarded_this_turn, 2);
+}
+
+#[test]
+fn gambling_chip_draws_replacement_before_sly_survivor_selects_discard() {
+    let content = Sts2Content;
+    let deck = [
+        CardId::Survivor,
+        CardId::DefendSilent,
+        CardId::Survivor,
+        CardId::DefendSilent,
+        CardId::Survivor,
+        CardId::DefendSilent,
+    ];
+    let (mut state, _, _) =
+        build_test_battle(CharacterId::Silent, &deck, &[RelicId::GamblingChip], 50);
+    let outcome = CombatEngine::start_combat(&mut state, &content).unwrap();
+    let StepOutcome::NeedsChoice(chip) = outcome else {
+        panic!("expected Gambling Chip choice, got {outcome:?}");
+    };
+    assert_eq!(chip.source_id, "RELIC.GAMBLING_CHIP");
+    let survivor = find_hand_card(&state, CardId::Survivor);
+    let replacement = state.player.draw[0];
+    card::apply_single_turn_sly(&mut state, survivor);
+    let selected = chip.candidates.iter().position(|&h| h == survivor).unwrap();
+
+    let outcome = CombatEngine::resume_choice(&mut state, &content, &[selected]).unwrap();
+    let StepOutcome::NeedsChoice(discard) = outcome else {
+        panic!("expected Sly Survivor choice, got {outcome:?}");
+    };
+    assert_eq!(discard.source_id, "CARD.SURVIVOR");
+    let selected = discard.candidates.iter().position(|&h| h == replacement).unwrap();
+    assert_eq!(
+        CombatEngine::resume_choice(&mut state, &content, &[selected]).unwrap(),
+        StepOutcome::Completed,
+    );
+    assert!(state.player.discard.contains(&replacement));
+    assert_eq!(state.player.counters.cards_discarded_this_turn, 2);
+    assert_eq!(state.player.phase, PlayerTurnPhase::Play);
 }
 
 #[test]
@@ -1432,6 +1470,44 @@ fn music_box_thrumming_hatchet_clone_does_not_inherit_play_turn_history() {
         !state.player.hand.contains(&clone_h),
         "unplayed Ethereal clone must not return to hand on turn 2"
     );
+}
+
+#[test]
+fn history_course_replayed_headbutt_pauses_turn_start() {
+    let content = Sts2Content;
+    let mut deck = [CardId::DefendIronclad; 8];
+    deck[0] = CardId::Headbutt;
+    let (mut state, _, enemy) =
+        build_test_battle(CharacterId::Ironclad, &deck, &[RelicId::HistoryCourse], 100);
+    let headbutt = CardHandle(state.next_card_handle);
+    CombatEngine::start_combat(&mut state, &content).unwrap();
+    if state.card(headbutt).unwrap().pile != PileType::Hand {
+        card_pile::add_sync(&mut state, headbutt, PileType::Hand, sts2_types::CardPilePosition::Bottom);
+    }
+    assert_eq!(
+        CombatEngine::play_card(&mut state, &content, headbutt, Some(enemy), &mut SmallVec::new())
+            .unwrap(),
+        StepOutcome::Completed,
+    );
+    // Leave enough draw cards for the next hand without shuffling Headbutt out of Discard.
+    let needed = 5usize.saturating_sub(state.player.draw.len());
+    for card in state.player.hand.clone().into_iter().take(needed) {
+        card_pile::add_sync(&mut state, card, PileType::Draw, sts2_types::CardPilePosition::Bottom);
+    }
+
+    let outcome = CombatEngine::end_player_turn(&mut state, &content).unwrap();
+    let StepOutcome::NeedsChoice(request) = outcome else {
+        panic!("expected Headbutt copy choice during History Course, got {outcome:?}");
+    };
+    assert_eq!(request.source_id, "CARD.HEADBUTT");
+    assert_eq!(state.player.phase, PlayerTurnPhase::AutoPrePlay);
+    let selected = request.candidates.iter().position(|&h| h == headbutt).unwrap();
+    assert_eq!(
+        CombatEngine::resume_choice(&mut state, &content, &[selected]).unwrap(),
+        StepOutcome::Completed,
+    );
+    assert_eq!(state.player.draw.first().copied(), Some(headbutt));
+    assert_eq!(state.player.phase, PlayerTurnPhase::Play);
 }
 
 #[test]

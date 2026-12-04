@@ -886,3 +886,116 @@ fn mummified_hand_on_x_cost_whirlwind_marks_eot_cleanup_and_clears_star_override
     assert!(state.card_ext(ext_index).unwrap().temporary_star_costs.is_empty());
     assert!(!state.eot_card_cleanup_dirty.0);
 }
+
+#[test]
+fn havoc_and_cascade_resume_autoplay_prefetch_after_stratagem() {
+    use sts2_kernel::commands::power;
+
+    let content = Sts2Content;
+    for (source, draw, result_pile, expected_block) in [
+        (CardId::Havoc, &[][..], PileType::Exhaust, 5),
+        (CardId::Cascade, &[(CardId::DefendIronclad, 0)][..], PileType::Discard, 10),
+    ] {
+        let (mut state, _) = build_ironclad_battle(
+            &[(source, 0)],
+            draw,
+            &[(CardId::DefendIronclad, 0), (CardId::DefendIronclad, 0)],
+            100,
+        );
+        state.player.energy = 2;
+        let player = state.player.creature_handle;
+        let parent = state.player.hand[0];
+        let preloaded = state.player.draw.first().copied();
+        power::apply(
+            &mut state,
+            &content,
+            PowerId::StratagemPower,
+            player,
+            Dec::ONE,
+            Some(player),
+            None,
+        )
+        .unwrap();
+
+        let outcome = play_hand_idx(&mut state, 0, None);
+        let StepOutcome::NeedsChoice(choice) = outcome else {
+            panic!("{source:?} must stop at the shuffle, got {outcome:?}");
+        };
+        assert_eq!(choice.source_id, "POWER.STRATAGEM_POWER");
+        assert_eq!(state.card(parent).unwrap().pile, PileType::Play);
+        if let Some(preloaded) = preloaded {
+            assert_eq!(state.card(preloaded).unwrap().pile, PileType::Play);
+            assert_eq!(state.player.energy, 0);
+        }
+        assert_eq!(state.player.block, 0);
+
+        let [selected, remaining]: [CardHandle; 2] = choice.candidates.as_slice().try_into().unwrap();
+        assert_eq!(
+            CombatEngine::resume_choice(&mut state, &content, &[0]).unwrap(),
+            StepOutcome::Completed
+        );
+        assert_eq!(state.card(selected).unwrap().pile, PileType::Hand);
+        assert_eq!(state.card(remaining).unwrap().pile, result_pile);
+        if let Some(preloaded) = preloaded {
+            assert_eq!(state.card(preloaded).unwrap().pile, result_pile);
+            assert_eq!(state.player.energy, 0);
+        }
+        assert_eq!(state.player.block, expected_block);
+        assert!(state.pending.is_none());
+    }
+}
+
+#[test]
+fn howl_from_beyond_suspends_turn_end_at_iron_club_shuffle() {
+    use sts2_kernel::{FieldMap, RelicInst, commands::power};
+    use sts2_types::RelicId;
+
+    let content = Sts2Content;
+    let (mut state, enemy) = build_ironclad_battle(
+        &[(CardId::HowlFromBeyond, 0)],
+        &[],
+        &[(CardId::DefendIronclad, 0); 8],
+        100,
+    );
+    let player = state.player.creature_handle;
+    let howl = state.player.hand[0];
+    card_pile::exhaust(&mut state, &content, howl, false).unwrap();
+    state.player.relics.push(RelicInst {
+        id: RelicId::IronClub,
+        is_wax: false,
+        is_melted: false,
+        stack_count: 1,
+        floor_added_to_deck: Some(1),
+        private_fields: FieldMap::from([("IronClub._cardsPlayed".to_owned(), FieldValue::Int(3))]),
+    });
+    state.invalidate_hook_cache();
+    power::apply(
+        &mut state,
+        &content,
+        PowerId::StratagemPower,
+        player,
+        Dec::ONE,
+        Some(player),
+        None,
+    )
+    .unwrap();
+
+    let outcome = CombatEngine::end_player_turn(&mut state, &content).unwrap();
+    let StepOutcome::NeedsChoice(choice) = outcome else {
+        panic!("Iron Club must suspend Howl from Beyond, got {outcome:?}");
+    };
+    assert_eq!(choice.source_id, "POWER.STRATAGEM_POWER");
+    assert_eq!(state.player.phase, PlayerTurnPhase::AutoPostPlay);
+    assert_eq!(state.card(howl).unwrap().pile, PileType::Play);
+    assert_eq!(state.creature(enemy).unwrap().current_hp, 82);
+
+    assert_eq!(
+        CombatEngine::resume_choice(&mut state, &content, &[0]).unwrap(),
+        StepOutcome::Completed
+    );
+    assert_eq!(state.player.phase, PlayerTurnPhase::Play);
+    assert_eq!(state.round_number, 2);
+    assert_eq!(state.creature(enemy).unwrap().current_hp, 82);
+    assert_ne!(state.card(howl).unwrap().pile, PileType::Play);
+    assert!(state.pending.is_none());
+}

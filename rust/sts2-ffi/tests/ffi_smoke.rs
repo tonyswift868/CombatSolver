@@ -1123,7 +1123,7 @@ fn ffi_accepts_daily_game_mode_and_murderous_modifier() {
 }
 
 #[test]
-fn ffi_host_v1_rejects_unsatisfied_hard_potion_policy_and_propagates_unsupported_expansion() {
+fn ffi_host_v1_rejects_unsatisfied_hard_potion_policy_and_solves_distilled_chaos_choice() {
     // 1. Unsatisfied forced potion directive must NOT return Succeeded with a non-compliant win.
     let mut live_forced = build_smoke_live_state_json();
     live_forced.player.potion_slots = vec![Some("POTION.FIRE_POTION".to_owned()), None, None];
@@ -1176,8 +1176,7 @@ fn ffi_host_v1_rejects_unsatisfied_hard_potion_policy_and_propagates_unsupported
     );
     assert!(forced_resp.result.is_none());
 
-    // 2. Unsupported action encountered during search expansion (DistilledChaos autoplaying a
-    //    choice-requiring card) propagates out as CapabilityMiss instead of pruning the branch.
+    // 2. Distilled Chaos can now autoplay Burning Pact and continue through its choice.
     let mut live_dc = build_smoke_live_state_json();
     live_dc.player.potion_slots = vec![Some("POTION.DISTILLED_CHAOS".to_owned()), None, None];
     let bp_handle = live_dc.cards.iter().map(|c| c.handle).max().unwrap_or(0) + 1;
@@ -1193,7 +1192,9 @@ fn ffi_host_v1_rejects_unsatisfied_hard_potion_policy_and_propagates_unsupported
     live_dc.player.draw_handles.push(bp_handle);
     let dc_policy = serde_json::json!({
         "potionPolicy": "Smart",
-        "potionDirectives": [],
+        "potionDirectives": [
+            { "slot": 0, "potionId": "DISTILLED_CHAOS", "directive": "Force" }
+        ],
         "predictPotionReward": false,
         "relicStrategyEnabled": true,
         "relicCounterRules": [],
@@ -1224,12 +1225,9 @@ fn ffi_host_v1_rejects_unsatisfied_hard_potion_policy_and_propagates_unsupported
         Some(dc_policy),
     );
     let dc_resp = call_host_v1(&dc_req);
-    assert_eq!(dc_resp.outcome, "CapabilityMiss");
-    assert_eq!(
-        dc_resp.failure_code.as_deref(),
-        Some("projection_unsupported")
-    );
-    assert!(dc_resp.result.is_none());
+    assert_eq!(dc_resp.outcome, "Succeeded");
+    assert!(dc_resp.failure_code.is_none());
+    assert!(dc_resp.result.unwrap().terminal.all_enemies_dead);
 }
 
 #[test]
