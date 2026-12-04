@@ -2271,6 +2271,96 @@ mod tests {
     }
 
     #[test]
+    fn w640_paid_rescue_matches_csharp_with_forced_potions() {
+        const BUCKET_SIZE: u32 = 400;
+        let keys: Vec<_> = (0..3 * BUCKET_SIZE)
+            .map(|id| {
+                let offset = id % BUCKET_SIZE;
+                (if offset == 1 { id - 1 } else { id }).to_le_bytes()
+            })
+            .collect();
+
+        for forced in [false, true] {
+            let root = RootEvalBaseline {
+                initial_player_max_hp: 80,
+                initial_player_hp: 70,
+                all_forced_potion_mask: u64::from(forced),
+                forced_directive_count: usize::from(forced),
+                ..Default::default()
+            };
+            let mut arena = NodeArena::default();
+            let mut candidates = Vec::new();
+            for (id, key) in keys.iter().enumerate() {
+                let bucket = (id as u32 / BUCKET_SIZE) as u8;
+                let forced_used = forced && bucket > 0;
+                let score = (5000 - id) as f64;
+                let mut node = SearchNode {
+                    state_hash: StateHash(u128::from(u32::from_le_bytes(*key))),
+                    beam_rank_score: score,
+                    turn: 1,
+                    potion_count: bucket,
+                    explicit_potion_count: bucket,
+                    optional_paid_potion_count: bucket - u8::from(forced_used),
+                    used_potion_slot_mask: [0, 1, 3][bucket as usize],
+                    forced_used_mask: u64::from(forced_used),
+                    ..Default::default()
+                };
+                node.fast_eval.player_hp = 70;
+                node.fast_eval.player_max_hp = 80;
+                node.fast_eval.enemy_hp = 100;
+                node.fast_eval.alive_enemy_count = 1;
+                node.set_full_eval(&StoredNodeEval {
+                    beam_rank_score: score,
+                    ..Default::default()
+                });
+                candidates.push(arena.push_node(node));
+            }
+            let key = |id: NodeId| {
+                let node = arena.get(id);
+                PackedContinuation {
+                    hash: node.state_hash,
+                    bytes: &keys[id.0 as usize],
+                    used_potion_slots: node.used_potion_slot_mask,
+                    forced_uses: node.forced_used_mask,
+                }
+            };
+
+            // The ordered results were captured from HotBeamRetention on this common pool.
+            let cases = if forced {
+                [(0, [256, 172, 212]), (1, [256, 172, 212]), (2, [160, 264, 216])]
+            } else {
+                [(0, [160, 216, 264]), (1, [160, 216, 264]), (2, [160, 264, 216])]
+            };
+            for (turn_layer, quotas) in cases {
+                for structured in [false, true] {
+                    let mut selected = Vec::new();
+                    BeamRetentionPolicy::prune_with_source_into(
+                        &arena, &candidates, 640, None, None, &root, false, false, true,
+                        false, false,
+                        RetentionOptions {
+                            continuation_key: structured.then_some(&key),
+                            relaxed_potion_turn: Some(turn_layer),
+                        },
+                        None, &mut selected, &mut PruneScratch::default(),
+                    );
+
+                    let actual_quotas = [0, 1, 2].map(|bucket| {
+                        selected.iter().filter(|id| id.0 / BUCKET_SIZE == bucket).count() as u32
+                    });
+                    assert_eq!(actual_quotas, quotas, "forced={forced} turn={turn_layer} structured={structured}");
+                    let expected: Vec<_> = quotas.into_iter().enumerate().flat_map(|(bucket, quota)| {
+                        let start = bucket as u32 * BUCKET_SIZE;
+                        (start..start + quota + u32::from(structured))
+                            .filter(move |&id| !structured || id != start + 1)
+                            .map(NodeId)
+                    }).collect();
+                    assert_eq!(selected, expected, "forced={forced} turn={turn_layer} structured={structured}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn rollout_retention_matches_csharp_on_the_same_pool() {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
