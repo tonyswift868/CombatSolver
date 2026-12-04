@@ -75,12 +75,6 @@ internal static class HotPotionPolicy
         return costs;
     }
 
-    /// <summary>
-    /// Legacy 2-argument catalog cost lookup retained for <c>HotPlanMaterializer</c> telemetry compatibility.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static short ComputePotionDefCost(HotPotionDef def, bool hasRenewablePotionShapedRock)
-        => ComputePotionDefCost(def, hasRenewablePotionShapedRock, initialPlayerMaxHp: 0, PotionHpThresholds.Default);
 
     public static short ComputePotionDefCost(
         HotPotionDef def,
