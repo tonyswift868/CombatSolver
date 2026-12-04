@@ -3238,3 +3238,5 @@ fn outcome_rank_retention_prefers_no_death_save_to_higher_static_score() {
     );
     assert_eq!(kept, [clean]);
 }
+
+mod continuation_review;
