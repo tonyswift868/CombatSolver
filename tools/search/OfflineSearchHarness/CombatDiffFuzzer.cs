@@ -512,6 +512,11 @@ internal static class CombatDiffFuzzer
             Console.WriteLine("[REPRODUCED] The declared potion assertions require --rust-oracle.");
             return 1;
         }
+        if (rustOraclePath is null && spec.BattleAccounting)
+        {
+            Console.WriteLine("[REPRODUCED] The declared BattleAccounting assertion requires --rust-oracle.");
+            return 1;
+        }
 
         HarnessLog.TraceInit = false;
         HarnessLog.VerboseGameLog = false;
@@ -595,7 +600,7 @@ internal static class CombatDiffFuzzer
             if (root is not null)
                 throw new InvalidDataException("More than one first-turn setup was observed.");
             root = HotRootBuilder.BuildFromLive(live);
-            oracle?.Start(live);
+            oracle?.Start(live, scenario.BattleAccounting);
             oracle?.Bind(live, HotAction.TurnSetup(), default);
         });
         if (root is null)

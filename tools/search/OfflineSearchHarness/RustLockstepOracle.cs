@@ -59,6 +59,7 @@ internal sealed class RustLockstepOracle : IDisposable
     private readonly List<HotAction> _fixedLedgerActions = [];
     private short _spendHp;
     private byte _paidUses;
+    private bool _checkedBattleAccounting;
     private bool _checkedPotionCost;
     private bool _checkedAutomaticPotionSpend;
     private bool _checkedTerminalPotionLedger;
@@ -86,7 +87,7 @@ internal sealed class RustLockstepOracle : IDisposable
         NativeLibrary.Free(_library);
     }
 
-    public void Start(CombatState combat, bool trackAccounting = false)
+    public void Start(CombatState combat, bool trackAccounting)
     {
         RustKernelLiveStateDto live = Capture(combat);
         InCombatRustHostMetadata meta = InCombatLiveStateCapturer.CaptureHostMetadata(combat);
@@ -194,7 +195,11 @@ internal sealed class RustLockstepOracle : IDisposable
         if (liveOutcome != HotCombatOutcome.Ongoing)
             Equal(label, "rust won", liveOutcome == HotCombatOutcome.Victory, response.Won);
 
-        _accounting?.Compare(label, response.Accounting, in hot);
+        if (_accounting is { } accounting)
+        {
+            accounting.Compare(label, response.Accounting, in hot);
+            _checkedBattleAccounting = true;
+        }
 
         // The game drains its end-of-combat cleanup after the action. Hold the battle
         // creatures by reference so terminal damage and removals remain observable.
@@ -290,6 +295,8 @@ internal sealed class RustLockstepOracle : IDisposable
 
     public void AssertFixedReplayAuditsExecuted(FuzzScenarioSpec spec)
     {
+        if (spec.BattleAccounting && !_checkedBattleAccounting)
+            throw new InvalidDataException("The declared BattleAccounting assertion did not run.");
         if (spec.ExpectedPotionLedger is not null && !_checkedTerminalPotionLedger)
             throw new InvalidDataException("The declared terminal potion ledger assertion did not run at a native victory.");
         if (spec.ExpectedPotionCostHp is not null && !_checkedPotionCost)

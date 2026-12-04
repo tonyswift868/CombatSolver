@@ -34,7 +34,8 @@ dotnet build tools\search\OfflineSearchHarness\OfflineSearchHarness.csproj -c Re
   OfflineSearchHarness.exe --fuzz-combat --fights 500 --seed 4026 --phase high-risk --max-turns 30 --dump-dir .local\tmp\fuzz
   ```
   - `--phase` 支持：`all` | `sweep` | `synergy` | `high-risk`（80% Tier2 / 20% Tier1）
-- **`--replay-fuzz <repro.json>`**：确定性回放 `--fuzz-combat` 或压测导出的单个最小复现包。
+- **`--replay-fuzz <repro.json> [--rust-oracle <dll>]`**：确定性回放 `--fuzz-combat` 或压测导出的单个最小复现包。
+  - 声明 `BattleAccounting: true` 的固定动作 JSON 必须用 `--replay-fuzz` 并指定 `--rust-oracle`。成功回放会输出 `[ACCOUNTING]` 三方战斗账本。
 - **`--soak-deploy`**：整场运行“搜索 → 实机部署 → 跨回合续用”链路，统计计划外重算（目标为 0）与部署失败：
   ```powershell
   OfflineSearchHarness.exe --soak-deploy --fights 200 --seed 4026 --pool high-risk --profile Medium --dop 8 --out .local\tmp\soak
