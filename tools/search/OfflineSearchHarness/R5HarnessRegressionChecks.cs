@@ -93,6 +93,8 @@ internal static class R5HarnessRegressionChecks
                 () => VerifyMixedRelicOrder(loop));
             RunCheck(outcomes, "12/ExplicitPotionSlotCountBoundsBelt",
                 () => VerifyExplicitPotionSlotCount(loop));
+            RunCheck(outcomes, "13/EntropicBrewVictoryLedger",
+                () => VerifyEntropicBrewVictoryLedger(loop, workspaceDir, logDir));
             int passed = outcomes.Count(static o => o.Passed);
             int failed = outcomes.Count - passed;
             Console.WriteLine();
@@ -114,6 +116,48 @@ internal static class R5HarnessRegressionChecks
             ModRuntime.Session?.Dispose();
             ModRuntime.FlushDiagnostics();
         }
+    }
+
+    private static void VerifyEntropicBrewVictoryLedger(MainLoopContext loop, string workspaceDir, string logDir)
+    {
+        CombatSetupSpec spec = new()
+        {
+            CharacterId = "IRONCLAD",
+            EncounterId = "FUZZY_WURM_CRAWLER_WEAK",
+            Seed = "559BREW_A",
+            PlayerHp = 80,
+            PlayerMaxHp = 80,
+            ClearStarterRelics = true,
+            Potions = ["ENTROPIC_BREW"],
+            PotionSlotCount = 3,
+            Cards = [new("BLUDGEON", 1)],
+            ClearStarterDeck = true,
+        };
+
+        string json = SpecBatchEvaluator.EvaluateSetupForVerification(
+            loop, "r5_entropic_brew_ledger", spec, workspaceDir, logDir,
+            potionPolicy: SolverPotionPolicy.RequireAtLeastOne, budgetMs: 2500, maxTurns: 4);
+        using JsonDocument doc = JsonDocument.Parse(json);
+        JsonElement outcome = doc.RootElement.GetProperty("outcome");
+        JsonElement postCombat = doc.RootElement.GetProperty("post_combat_state");
+        string?[] belt = postCombat.GetProperty("potions_after").EnumerateArray()
+            .Select(static potion => potion.GetString()).ToArray();
+        Check(outcome.GetProperty("won").GetBoolean() && outcome.GetProperty("hard_errors").GetInt32() == 0,
+            $"Expected clean victory, got {outcome.GetRawText()}.");
+        Check(outcome.GetProperty("potions_used").GetInt32() == 1
+            && belt is ["ENERGY_POTION", "ATTACK_POTION", "COLORLESS_POTION"],
+            $"Expected all three generated potions to survive victory, got [{string.Join(", ", belt)}].");
+
+        int rawHpDeltaCenti = 100 * (outcome.GetProperty("end_hp").GetInt32() - spec.PlayerHp!.Value);
+        // These three standard potions contribute 9 HP each; Brew spends one HP more than it produces.
+        int expectedPersistent = rawHpDeltaCenti + 2700;
+        const int expectedSpend = 2800;
+        int persistent = outcome.GetProperty("net_persistent_hp_delta_centi").GetInt32();
+        int spend = outcome.GetProperty("net_potion_opportunity_cost_centi").GetInt32();
+        long value = outcome.GetProperty("economic_value_centi").GetInt64();
+        Check((persistent, spend, value) == (expectedPersistent, expectedSpend, expectedPersistent - expectedSpend),
+            $"Expected Brew ledger ({expectedPersistent}, {expectedSpend}, {expectedPersistent - expectedSpend}), "
+            + $"got ({persistent}, {spend}, {value}).");
     }
 
     private static void VerifyMixedRelicOrder(MainLoopContext loop)
