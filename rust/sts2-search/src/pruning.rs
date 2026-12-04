@@ -156,12 +156,17 @@ impl PruneKey {
     }
 
     fn tie_cmp(&self, b: &Self) -> RankOrder {
-        self.hp_lost
-            .cmp(&b.hp_lost)
-            .then_with(|| self.enemy_hp.cmp(&b.enemy_hp))
-            .then_with(|| compare_sidecar(self.has_choice, b.has_choice, self.aux, b.aux))
-            .then_with(|| cmp_retention_hash(self.hash, b.hash))
-            .then_with(|| self.node_id.cmp(&b.node_id))
+        cmp_ties(
+            (
+                self.hp_lost,
+                self.enemy_hp,
+                self.has_choice,
+                self.aux,
+                self.hash,
+            ),
+            (b.hp_lost, b.enemy_hp, b.has_choice, b.aux, b.hash),
+        )
+        .then_with(|| self.node_id.cmp(&b.node_id))
     }
 
     fn primary_cmp(&self, b: &Self) -> RankOrder {
@@ -327,7 +332,7 @@ pub(crate) trait PruneSource: Sync {
     fn outcome_rank(&self, id: NodeId, root: &RootEvalBaseline, use_rollout: bool) -> u16;
     fn explicit_potion_count(&self, id: NodeId) -> u8;
     fn beam_score(&self, id: NodeId, use_rollout_scores: bool) -> f64;
-    fn tie_break_fields(&self, id: NodeId) -> (i16, i32, bool, f64, StateHash);
+    fn tie_break_fields(&self, id: NodeId) -> TieBreakFields;
 }
 
 // HotBeamRetention.ComputePotionBucketIndex uses optional paid and forced potions.
@@ -420,7 +425,7 @@ impl PruneSource for NodeArena {
         }
     }
 
-    fn tie_break_fields(&self, id: NodeId) -> (i16, i32, bool, f64, StateHash) {
+    fn tie_break_fields(&self, id: NodeId) -> TieBreakFields {
         let n = self.get(id);
         (
             n.fast_eval.cumulative_hp_lost,
@@ -1335,24 +1340,21 @@ fn cmp_retention_hash(a: crate::hash::StateHash, b: crate::hash::StateHash) -> s
     (a_lo, a_hi).cmp(&(b_lo, b_hi))
 }
 
-#[inline]
-fn tie_break_deterministic<S: PruneSource>(source: &S, a: NodeId, b: NodeId) -> std::cmp::Ordering {
-    let (a_chl, a_ehp, a_hcla, a_cla, a_hash) = source.tie_break_fields(a);
-    let (b_chl, b_ehp, b_hcla, b_cla, b_hash) = source.tie_break_fields(b);
-    a_chl
-        .cmp(&b_chl)
-        .then_with(|| a_ehp.cmp(&b_ehp))
-        .then_with(|| {
-            b_hcla.cmp(&a_hcla).then_with(|| {
-                if a_hcla && b_hcla {
-                    b_cla.total_cmp(&a_cla)
-                } else {
-                    std::cmp::Ordering::Equal
-                }
-            })
-        })
+type TieBreakFields = (i16, i32, bool, f64, StateHash);
+
+fn cmp_ties(a: TieBreakFields, b: TieBreakFields) -> RankOrder {
+    let (a_loss, a_enemy, a_has, a_choice, a_hash) = a;
+    let (b_loss, b_enemy, b_has, b_choice, b_hash) = b;
+    a_loss
+        .cmp(&b_loss)
+        .then_with(|| a_enemy.cmp(&b_enemy))
+        .then_with(|| compare_sidecar(a_has, b_has, a_choice, b_choice))
         .then_with(|| cmp_retention_hash(a_hash, b_hash))
-        .then_with(|| a.0.cmp(&b.0))
+}
+
+#[inline]
+fn tie_break_deterministic<S: PruneSource>(source: &S, a: NodeId, b: NodeId) -> RankOrder {
+    cmp_ties(source.tie_break_fields(a), source.tie_break_fields(b)).then_with(|| a.cmp(&b))
 }
 
 // HotBeamRetention.ComputeNicheQuotas.
