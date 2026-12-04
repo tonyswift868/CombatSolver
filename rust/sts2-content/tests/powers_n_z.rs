@@ -498,7 +498,6 @@ fn make_card(handle: u32, id: CardId, pile: PileType) -> CardInst {
         floor_added_to_deck: sts2_kernel::OptI16::some(1),
         deck_card_handle: sts2_kernel::OptCardHandle::NONE,
         clone_of_handle: sts2_kernel::OptCardHandle::NONE,
-        temp_star_cost_override_this_turn: sts2_kernel::OptI16::NONE,
         temp_cost_override_this_turn: sts2_kernel::OptI16::NONE,
         temp_cost_override_this_turn_or_until_played: sts2_kernel::OptI16::NONE,
         temp_cost_override_this_combat: sts2_kernel::OptI16::NONE,
@@ -1397,7 +1396,7 @@ fn remaining_nz_powers_and_wired_kernel_hooks() {
 
     // ThunderPower wired via orb::evoke_next(LightningOrb)
     state.player.orbs.clear();
-    orb::add_slots(&mut state, 1);
+    orb::add_slots(&mut state, &content, 1).unwrap();
     orb::channel(&mut state, &content, OrbId::LightningOrb).unwrap();
     power::apply(&mut state, &content, PowerId::ThunderPower, pc, Dec::from_i32(6), Some(pc), None).unwrap();
     let hp_before_thunder = state.creature(enemy).unwrap().current_hp;
@@ -1639,6 +1638,7 @@ fn v0114_nz_powers_no_energy_gain_tune_stretch_unmovable_panache_and_deferred_pa
             status: sts2_types::EnchantmentStatus::Normal,
             private_fields: Default::default(),
         }),
+        temporary_star_costs: Vec::new(),
         local_energy_modifiers: Vec::new(),
         private_fields: Default::default(),
     });
@@ -1665,6 +1665,7 @@ fn v0114_nz_powers_no_energy_gain_tune_stretch_unmovable_panache_and_deferred_pa
             status: sts2_types::EnchantmentStatus::Normal,
             private_fields: Default::default(),
         }),
+        temporary_star_costs: Vec::new(),
         local_energy_modifiers: Vec::new(),
         private_fields: Default::default(),
     });

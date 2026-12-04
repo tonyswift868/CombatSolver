@@ -365,7 +365,6 @@ fn create_offer_card_instance(state: &mut BattleState, card_id: CardId) -> CardH
         floor_added_to_deck: sts2_kernel::OptI16::NONE,
         deck_card_handle: sts2_kernel::OptCardHandle::NONE,
         clone_of_handle: sts2_kernel::OptCardHandle::NONE,
-        temp_star_cost_override_this_turn: sts2_kernel::OptI16::NONE,
         temp_cost_override_this_turn: sts2_kernel::OptI16::NONE,
         temp_cost_override_this_turn_or_until_played: sts2_kernel::OptI16::NONE,
         temp_cost_override_this_combat: sts2_kernel::OptI16::NONE,
@@ -400,19 +399,14 @@ fn set_to_free_this_turn(state: &mut BattleState, handle: CardHandle) {
             });
         }
     }
-    if !meta.flags.contains(CardStaticFlags::IS_X_STAR_COST) {
-        if let Some(c) = state.card_mut(handle) {
-            c.temp_star_cost_override_this_turn = sts2_kernel::OptI16::some(0);
-            state.mark_eot_card_cleanup_dirty();
-        }
+    if let Some(ext) = state.card_ext_mut(handle) {
+        ext.temporary_star_costs.push(sts2_kernel::TemporaryStarCost::FREE_THIS_TURN);
     }
 }
 
 fn make_free_this_combat(state: &mut BattleState, handle: CardHandle) {
-    if let Some(c) = state.card_mut(handle) {
-        c.temp_flags.insert(CardTempFlags::TEMPORARY_FREE_COMBAT);
-    }
     if let Some(ext) = state.card_ext_mut(handle) {
+        ext.temporary_star_costs.push(sts2_kernel::TemporaryStarCost::FREE_THIS_COMBAT);
         ext.push_local_energy_modifier(LocalEnergyModifier {
             kind: LocalEnergyModifierKind::FreeThisCombat,
             amount: 0,
@@ -511,11 +505,14 @@ fn collect_hittable_enemies(
     Ok(out)
 }
 
-pub fn ashwater_candidates(state: &BattleState) -> SmallVec<[CardHandle; 16]> {
-    if hooks::is_ending(state) || state.player_creature().is_none_or(|c| c.is_dead()) {
-        return SmallVec::new();
+pub fn ashwater_candidates(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+) -> Result<SmallVec<[CardHandle; 16]>, KernelError> {
+    if hooks::is_over_or_ending_checked(state, content)? || state.player_creature().is_none_or(|c| c.is_dead()) {
+        return Ok(SmallVec::new());
     }
-    state.player.hand.iter().copied().collect()
+    Ok(state.player.hand.iter().copied().collect())
 }
 
 pub fn ashwater_resume(
@@ -529,11 +526,14 @@ pub fn ashwater_resume(
     Ok(())
 }
 
-pub fn gamblers_brew_candidates(state: &BattleState) -> SmallVec<[CardHandle; 16]> {
-    if hooks::is_ending(state) || state.player_creature().is_none_or(|c| c.is_dead()) {
-        return SmallVec::new();
+pub fn gamblers_brew_candidates(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+) -> Result<SmallVec<[CardHandle; 16]>, KernelError> {
+    if hooks::is_over_or_ending_checked(state, content)? || state.player_creature().is_none_or(|c| c.is_dead()) {
+        return Ok(SmallVec::new());
     }
-    state.player.hand.iter().copied().collect()
+    Ok(state.player.hand.iter().copied().collect())
 }
 
 pub fn gamblers_brew_resume(
@@ -599,11 +599,14 @@ pub fn droplet_of_precognition_resume(
     Ok(())
 }
 
-pub fn liquid_memories_candidates(state: &BattleState) -> SmallVec<[CardHandle; 16]> {
-    if hooks::is_ending(state) || state.player_creature().is_none_or(|c| c.is_dead()) {
-        return SmallVec::new();
+pub fn liquid_memories_candidates(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+) -> Result<SmallVec<[CardHandle; 16]>, KernelError> {
+    if hooks::is_ending_checked(state, content)? || state.player_creature().is_none_or(|c| c.is_dead()) {
+        return Ok(SmallVec::new());
     }
-    state.player.discard.iter().copied().collect()
+    Ok(state.player.discard.iter().copied().collect())
 }
 
 pub fn liquid_memories_resume(
@@ -880,7 +883,7 @@ pub fn potion_on_use(
         }
         PotionId::Ashwater => {
             let _ = require_player_target(state, target, potion_id)?;
-            let cands = ashwater_candidates(state);
+            let cands = ashwater_candidates(state, content)?;
             match card_select::select_cards(
                 state,
                 &cands,
@@ -1217,6 +1220,7 @@ pub fn potion_on_use(
             if hp_before == 0 {
                 state.player.counters.death_save_use_count += 1;
                 state.player.counters.death_save_hp_restored += state.player.current_hp;
+                state.player.counters.death_save_potion_hp_restored += state.player.current_hp;
             }
             Ok(CardPlayOutcome::default())
         }
@@ -1338,7 +1342,7 @@ pub fn potion_on_use(
         }
         PotionId::GamblersBrew => {
             let _ = require_player_target(state, target, potion_id)?;
-            let cands = gamblers_brew_candidates(state);
+            let cands = gamblers_brew_candidates(state, content)?;
             match card_select::select_cards(
                 state,
                 &cands,
@@ -1427,7 +1431,7 @@ pub fn potion_on_use(
         }
         PotionId::LiquidMemories => {
             let _ = require_player_target(state, target, potion_id)?;
-            let cands = liquid_memories_candidates(state);
+            let cands = liquid_memories_candidates(state, content)?;
             match card_select::select_cards(
                 state,
                 &cands,
@@ -1543,7 +1547,7 @@ pub fn potion_on_use(
         }
         PotionId::PotionOfCapacity => {
             let _ = require_player_target(state, target, potion_id)?;
-            orb::add_slots(state, 2);
+            orb::add_slots(state, content, 2)?;
             Ok(CardPlayOutcome::default())
         }
         PotionId::PotionOfDoom => {

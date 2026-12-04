@@ -476,39 +476,11 @@ internal static partial class InCombatLiveStateCapturer
             localModifiers.Add(new RustKernelLocalEnergyModifierDto(kind, m.Amount, m.IsReduceOnly));
         }
 
-        int? tempStarCost = null;
-        bool tempFreeUntilPlayed = false;
-        bool tempFreeThisCombat = false;
+        var starCosts = new List<RustKernelTemporaryStarCostDto>(c._temporaryStarCosts.Count);
         foreach (TemporaryCardCost starMod in c._temporaryStarCosts)
         {
-            if (starMod is null)
-                continue;
-            if (!starMod.ClearsWhenTurnEnds && !starMod.ClearsWhenCardIsPlayed && starMod.Cost == 0)
-            {
-                tempFreeThisCombat = true;
-            }
-            else if (!starMod.ClearsWhenTurnEnds && starMod.ClearsWhenCardIsPlayed && starMod.Cost == 0)
-            {
-                tempFreeUntilPlayed = true;
-            }
-            else if (starMod.ClearsWhenTurnEnds && starMod.ClearsWhenCardIsPlayed)
-            {
-                if (tempStarCost is not null)
-                {
-                    throw new InCombatLiveCaptureUnsupportedException(
-                        "live_card_cost_unsupported",
-                        $"cards[{c.Id.Entry}].starCost",
-                        $"Multiple stacked Turn-End TemporaryCardCost layers ({c._temporaryStarCosts.Count}) on card '{c.Id.Entry}'.");
-                }
-                tempStarCost = starMod.Cost;
-            }
-            else
-            {
-                throw new InCombatLiveCaptureUnsupportedException(
-                    "live_card_cost_unsupported",
-                    $"cards[{c.Id.Entry}].starCost",
-                    $"Unsupported star cost lifetime on card '{c.Id.Entry}'.");
-            }
+            if (starMod is not null)
+                starCosts.Add(new(starMod.Cost, starMod.ClearsWhenTurnEnds, starMod.ClearsWhenCardIsPlayed));
         }
 
         RustKernelEnchantmentDto? enchantment = c.Enchantment is null
@@ -544,10 +516,7 @@ internal static partial class InCombatLiveStateCapturer
             BaseEnergyCost: energyCost._base,
             CostsXEnergy: energyCost.CostsX,
             LocalEnergyModifiers: localModifiers,
-            TemporaryStarCostOverrideThisTurn: tempStarCost,
-            TemporaryFreeThisTurn: false,
-            TemporaryFreeUntilPlayed: tempFreeUntilPlayed,
-            TemporaryFreeThisCombat: tempFreeThisCombat,
+            TemporaryStarCosts: starCosts,
             TemporaryCostOverrideThisTurn: null,
             TemporaryCostOverrideThisTurnOrUntilPlayed: null,
             TemporaryCostOverrideThisCombat: null,

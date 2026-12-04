@@ -1122,6 +1122,7 @@ internal static partial class HotRootBuilder
         if (creature.CurrentHp > 0)
             return HotDeathPhase.None;
 
+        // Reattach: the remaining segments keep each other in combat.
         if (creature.GetPower<ReattachPower>() is { } reattach)
         {
             bool allOtherReattachDead = combat.GetTeammatesOf(creature)
@@ -1133,9 +1134,11 @@ internal static partial class HotRootBuilder
                 return HotDeathPhase.Reviving;
         }
 
+        // Adaptable: the Test Subject returns during its next enemy move.
         if (creature.GetPower<AdaptablePower>() is { } adaptable && !adaptable.ShouldAllowHitting(creature))
             return HotDeathPhase.Reviving;
 
+        // Illusion: the illusion returns while its primary encounter survives.
         if (creature.GetPower<IllusionPower>() is { } illusion
             && !illusion.ShouldAllowHitting(creature)
             && combat.Enemies.Any(e => !e.HasPower<MinionPower>()
@@ -1146,10 +1149,7 @@ internal static partial class HotRootBuilder
             return HotDeathPhase.Reviving;
         }
 
-        string move = creature.Monster?.NextMove?.Id ?? string.Empty;
-        return move is "RESPAWN_MOVE" or "REVIVE_MOVE" or "DEAD_MOVE" or "REATTACH_MOVE"
-            ? HotDeathPhase.Reviving
-            : HotDeathPhase.PermanentlyDead;
+        return HotDeathPhase.PermanentlyDead;
     }
 
     private static int ImportLivePile(

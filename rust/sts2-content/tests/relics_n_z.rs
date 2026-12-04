@@ -34,7 +34,6 @@ fn make_card(handle: u32, id: CardId, pile: PileType) -> CardInst {
         floor_added_to_deck: sts2_kernel::OptI16::NONE,
         deck_card_handle: sts2_kernel::OptCardHandle::NONE,
         clone_of_handle: sts2_kernel::OptCardHandle::NONE,
-        temp_star_cost_override_this_turn: sts2_kernel::OptI16::NONE,
         temp_cost_override_this_turn: sts2_kernel::OptI16::NONE,
         temp_cost_override_this_turn_or_until_played: sts2_kernel::OptI16::NONE,
         temp_cost_override_this_combat: sts2_kernel::OptI16::NONE,

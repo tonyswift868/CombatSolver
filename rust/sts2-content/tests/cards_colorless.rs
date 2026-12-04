@@ -32,7 +32,6 @@ fn make_card(handle: u32, id: CardId, pile: PileType) -> CardInst {
         floor_added_to_deck: sts2_kernel::OptI16::some(1),
         deck_card_handle: sts2_kernel::OptCardHandle::some(CardHandle(handle)),
         clone_of_handle: sts2_kernel::OptCardHandle::NONE,
-        temp_star_cost_override_this_turn: sts2_kernel::OptI16::NONE,
         temp_cost_override_this_turn: sts2_kernel::OptI16::NONE,
         temp_cost_override_this_turn_or_until_played: sts2_kernel::OptI16::NONE,
         temp_cost_override_this_combat: sts2_kernel::OptI16::NONE,
@@ -951,7 +950,20 @@ fn remaining_colorless_status_curse_and_token_cards_execute_cleanly() {
     ];
     play_hand_card(&mut state2, 0, None, vec![]).unwrap(); // Alchemize
     assert!(state2.player.potion_slots.iter().any(|s| s.is_some()));
-    play_hand_card(&mut state2, 0, None, vec![]).unwrap(); // Abundance -> adds Power to hand
+    let StepOutcome::NeedsChoice(offer) = play_hand_card(&mut state2, 0, None, vec![]).unwrap() else {
+        panic!("Abundance must ask which upgraded Power becomes free");
+    };
+    let not_selected = offer.candidates[0];
+    let selected = offer.candidates[1];
+    assert_eq!(CombatEngine::resume_choice(&mut state2, &content, &[1]).unwrap(), StepOutcome::Completed);
+    assert!(state2.player.hand.contains(&selected));
+    assert!(!state2.player.hand.contains(&not_selected));
+    let chosen = state2.card(selected).unwrap();
+    assert_eq!(chosen.upgrade_level, 1);
+    assert_eq!(
+        state2.card_ext(chosen.ext_index).unwrap().temporary_star_costs,
+        [sts2_kernel::TemporaryStarCost::FREE_THIS_TURN],
+    );
     play_hand_card(&mut state2, 0, None, vec![]).unwrap(); // JackOfAllTrades
     play_hand_card(&mut state2, 0, Some(enemies2[0]), vec![]).unwrap(); // Jackpot
     let mag_idx = state2

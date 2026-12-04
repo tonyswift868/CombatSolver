@@ -20,7 +20,7 @@ use sts2_types::{
     PowerStaticFlags, PowerType, RunRngType, TargetType, ValueProp, card_partition,
 };
 
-const STEP_DISCOVERY_SELECT: u8 = 1;
+const STEP_GENERATED_CARD_SELECT: u8 = 1;
 const STEP_SPLASH_SELECT: u8 = 2;
 const STEP_DUAL_WIELD_SELECT: u8 = 3;
 const STEP_PURITY_SELECT: u8 = 4;
@@ -440,7 +440,7 @@ pub fn the_devil_play_top_of_draw_with_upgrade(
         return Ok(());
     }
     for _ in 0..count {
-        if hooks::is_over_or_ending(state) || state.player_creature().is_none_or(|c| c.is_dead()) {
+        if hooks::is_over_or_ending_checked(state, content)? || state.player_creature().is_none_or(|c| c.is_dead()) {
             break;
         }
         card_pile::shuffle_if_necessary(state, content)?;
@@ -617,35 +617,6 @@ pub fn on_play(
     let _ = card_meta(card.id)?;
 
     match card.id {
-        CardId::Abundance => {
-            let pool = card_factory::character_combat_pool(state);
-            let chosen_ids = card_factory::get_distinct_for_combat_filtered(
-                state,
-                &pool,
-                3,
-                RunRngType::CombatCardGeneration,
-                |cid| generated_card_meta(cid).card_type == CardType::Power,
-            );
-            let mut gen_handles = Vec::with_capacity(chosen_ids.len());
-            for (idx, cid) in chosen_ids.into_iter().enumerate() {
-                let h = card_pile::create_card_in_combat(state, content, cid, 1)?;
-                gen_handles.push(h.0 as i32);
-                if idx == 0 {
-                    set_to_free_this_turn(state, h);
-                    generate_existing_card_into_hand(content, state, h)?;
-                } else if let Some(c) = state.card_mut(h) {
-                    c.removed_from_state = true;
-                    state.invalidate_hook_cache();
-                }
-            }
-            if let Some(ext) = state.card_ext_mut(ctx.card) {
-                ext.private_fields.insert(
-                    Cow::Borrowed("Abundance._generatedCandidates"),
-                    FieldValue::CardHandleArray(gen_handles),
-                );
-            }
-            Ok(CardPlayOutcome::default())
-        }
         CardId::Alchemize => {
             if let Some(pid) = roll_alchemize_potion(state) {
                 if sts2_kernel::commands::potion::try_to_procure(state, content, pid)? {
@@ -755,7 +726,7 @@ pub fn on_play(
             *state.run_rngs.get_mut(RunRngType::CombatCardSelection) = sel_rng;
 
             for ch in candidates.into_iter().take(count) {
-                if hooks::is_over_or_ending(state) {
+                if hooks::is_over_or_ending_checked(state, content)? {
                     break;
                 }
                 let target_type = state
@@ -875,7 +846,7 @@ pub fn on_play(
                 let Some(picked_h) = picked else {
                     continue;
                 };
-                if hooks::is_over_or_ending(state)
+                if hooks::is_over_or_ending_checked(state, content)?
                     || state.player_creature().is_none_or(|c| c.is_dead())
                 {
                     continue;
@@ -937,27 +908,29 @@ pub fn on_play(
                 .execute(state, content)?;
             Ok(CardPlayOutcome::default())
         }
-        CardId::Discovery => {
+        CardId::Abundance | CardId::Discovery => {
+            let abundance = card.id == CardId::Abundance;
             let pool = card_factory::character_combat_pool(state);
-            let chosen_ids = card_factory::get_distinct_for_combat(
+            let chosen_ids = card_factory::get_distinct_for_combat_filtered(
                 state,
                 &pool,
                 3,
                 RunRngType::CombatCardGeneration,
+                |id| !abundance || generated_card_meta(id).card_type == CardType::Power,
             );
             let cands: SmallVec<[CardHandle; 16]> = chosen_ids
                 .into_iter()
-                .map(|cid| create_offer_card_instance(state, cid, 0, CardTempFlags::DISCOVERY_OFFER))
+                .map(|cid| create_offer_card_instance(state, cid, i32::from(abundance), CardTempFlags::DISCOVERY_OFFER))
                 .collect();
             match card_select::select_cards(
                 state,
                 &cands,
-                0,
+                usize::from(abundance),
                 1,
                 ChoiceTiming::Action,
-                "CARD.DISCOVERY",
+                card.id.model_id_str(),
                 PileType::None,
-                true,
+                !abundance,
                 choice_queue,
             )? {
                 SelectResult::Selected(sel) => {
@@ -965,7 +938,7 @@ pub fn on_play(
                     Ok(CardPlayOutcome::default())
                 }
                 SelectResult::NeedsChoice(req) => {
-                    Ok(CardPlayOutcome::with_choice(req, STEP_DISCOVERY_SELECT))
+                    Ok(CardPlayOutcome::with_choice(req, STEP_GENERATED_CARD_SELECT))
                 }
             }
         }
@@ -992,7 +965,7 @@ pub fn on_play(
             Ok(CardPlayOutcome::default())
         }
         CardId::DualWield => {
-            if hooks::is_over_or_ending(state) || state.player_creature().is_none_or(|c| c.is_dead())
+            if hooks::is_over_or_ending_checked(state, content)? || state.player_creature().is_none_or(|c| c.is_dead())
             {
                 return Ok(CardPlayOutcome::default());
             }
@@ -1429,7 +1402,7 @@ pub fn on_play(
             let dmg = Dec::from_i32(if upg { 30 } else { 25 });
             AttackBuilder::from_card(owner, ctx.card, *ctx, dmg, AttackTargetSpec::Single(target))
                 .execute(state, content)?;
-            if !hooks::is_over_or_ending(state) {
+            if !hooks::is_over_or_ending_checked(state, content)? {
                 let pool: SmallVec<[CardId; 64]> = card_factory::character_combat_pool(state)
                     .into_iter()
                     .filter(|&cid| {
@@ -1451,7 +1424,7 @@ pub fn on_play(
                     }
                     let gen_upg = if upg { 1 } else { 0 };
                     for picked in rolled {
-                        if hooks::is_over_or_ending(state) {
+                        if hooks::is_over_or_ending_checked(state, content)? {
                             break;
                         }
                         let _ = card_pile::add_generated_card_to_combat(
@@ -1732,7 +1705,7 @@ pub fn on_play(
             let retrieve = if upg { 3 } else { 2 };
             let count = retrieve.min(card_pile::MAX_CARDS_IN_HAND.saturating_sub(state.player.hand.len()));
             if count == 0
-                || hooks::is_ending(state)
+                || hooks::is_ending_checked(state, content)?
                 || state.player_creature().is_none_or(|c| c.is_dead())
             {
                 return Ok(CardPlayOutcome::default());
@@ -1946,7 +1919,7 @@ pub fn on_play(
             Ok(CardPlayOutcome::default())
         }
         CardId::Purity => {
-            if hooks::is_over_or_ending(state) || state.player_creature().is_none_or(|c| c.is_dead())
+            if hooks::is_over_or_ending_checked(state, content)? || state.player_creature().is_none_or(|c| c.is_dead())
             {
                 return Ok(CardPlayOutcome::default());
             }
@@ -2135,7 +2108,7 @@ pub fn on_play(
             let dmg = Dec::from_i32(if upg { 12 } else { 9 });
             AttackBuilder::from_card(owner, ctx.card, *ctx, dmg, AttackTargetSpec::Single(target))
                 .execute(state, content)?;
-            if hooks::is_ending(state) || state.player_creature().is_none_or(|c| c.is_dead()) {
+            if hooks::is_ending_checked(state, content)? || state.player_creature().is_none_or(|c| c.is_dead()) {
                 return Ok(CardPlayOutcome::default());
             }
             let mut draw_shuffled: Vec<CardHandle> = state.player.draw.to_vec();
@@ -2499,7 +2472,7 @@ pub fn on_play(
                 ordering::stable_shuffle_cards(state, content, &mut candidates, &mut sel_rng)?;
                 *state.run_rngs.get_mut(RunRngType::CombatCardSelection) = sel_rng;
                 if let Some(&picked_h) = candidates.first() {
-                    if !hooks::is_over_or_ending(state)
+                    if !hooks::is_over_or_ending_checked(state, content)?
                         && state.player_creature().is_some_and(|c| c.is_alive())
                     {
                         let _ = autoplay::from_cards(state, content, &[picked_h], None, false)?;
@@ -2554,7 +2527,7 @@ pub fn on_play(
             Ok(CardPlayOutcome::default())
         }
         CardId::TheHermit => {
-            match card_select::from_hand_for_discard(state, 1, "CARD.THE_HERMIT", choice_queue)? {
+            match card_select::from_hand_for_discard(state, content, 1, "CARD.THE_HERMIT", choice_queue)? {
                 SelectResult::Selected(sel) => {
                     apply_the_hermit(content, state, &sel, upg)?;
                     Ok(CardPlayOutcome::default())
@@ -2616,7 +2589,7 @@ pub fn on_play(
         }
         CardId::TheMagician => {
             let repeat = if upg { 4 } else { 3 };
-            orb::add_slots(state, repeat);
+            orb::add_slots(state, content, repeat)?;
             const ORBS: [sts2_types::OrbId; 5] = [
                 sts2_types::OrbId::LightningOrb,
                 sts2_types::OrbId::FrostOrb,
@@ -2687,7 +2660,7 @@ pub fn on_play(
             let _ = card_pile::draw(state, content, amt, false)?;
             gold::gain_energy(state, content, Dec::from_i32(amt))?;
             for _ in 0..2 {
-                if hooks::is_over_or_ending(state) {
+                if hooks::is_over_or_ending_checked(state, content)? {
                     break;
                 }
                 let _ = card_pile::add_generated_card_to_combat(
@@ -2729,7 +2702,7 @@ pub fn on_play(
         }
         CardId::ThinkingAhead => {
             let _ = card_pile::draw(state, content, 2, false)?;
-            if hooks::is_over_or_ending(state) || state.player_creature().is_none_or(|c| c.is_dead())
+            if hooks::is_over_or_ending_checked(state, content)? || state.player_creature().is_none_or(|c| c.is_dead())
             {
                 return Ok(CardPlayOutcome::default());
             }
@@ -2928,7 +2901,7 @@ pub fn on_play_resume(
         .ok_or_else(|| KernelError::InvalidState("missing card".to_owned()))?;
     let upg = card.upgrade_level > 0;
     match (card.id, resume_step) {
-        (CardId::Discovery, STEP_DISCOVERY_SELECT) => {
+        (CardId::Abundance | CardId::Discovery, STEP_GENERATED_CARD_SELECT) => {
             let cands = collect_marked_offer_cards(state, CardTempFlags::DISCOVERY_OFFER);
             finish_offer_choice(content, state, &cands, selected, CardTempFlags::DISCOVERY_OFFER)?;
             Ok(CardPlayOutcome::default())
@@ -3114,7 +3087,7 @@ pub fn comparison_base_values(
 }
 
 pub fn dispatch_hook(
-    _content: &dyn ContentDispatcher,
+    content: &dyn ContentDispatcher,
     state: &mut BattleState,
     card: CardHandle,
     slot: HookSlot,
@@ -3199,7 +3172,7 @@ pub fn dispatch_hook(
             if slot == HookSlot::AfterCardDrawn {
                 if let HookArgs::CardDrawn { card: drawn, .. } = args {
                     if *drawn == card {
-                        gold::lose_energy(state, Dec::ONE)?;
+                        gold::lose_energy(state, content, Dec::ONE)?;
                     }
                 }
             }
@@ -3546,19 +3519,14 @@ fn set_to_free_this_turn(state: &mut BattleState, handle: CardHandle) {
             });
         }
     }
-    if !meta.flags.contains(CardStaticFlags::IS_X_STAR_COST) {
-        if let Some(c) = state.card_mut(handle) {
-            c.temp_star_cost_override_this_turn = OptI16::some(0);
-            state.mark_eot_card_cleanup_dirty();
-        }
+    if let Some(ext) = state.card_ext_mut(handle) {
+        ext.temporary_star_costs.push(sts2_kernel::TemporaryStarCost::FREE_THIS_TURN);
     }
 }
 
 fn make_free_this_combat(state: &mut BattleState, handle: CardHandle) {
-    if let Some(c) = state.card_mut(handle) {
-        c.temp_flags.insert(CardTempFlags::TEMPORARY_FREE_COMBAT);
-    }
     if let Some(ext) = state.card_ext_mut(handle) {
+        ext.temporary_star_costs.push(sts2_kernel::TemporaryStarCost::FREE_THIS_COMBAT);
         ext.push_local_energy_modifier(LocalEnergyModifier {
             kind: LocalEnergyModifierKind::FreeThisCombat,
             amount: 0,
@@ -3652,7 +3620,6 @@ fn create_offer_card_instance(
         floor_added_to_deck: OptI16::NONE,
         deck_card_handle: OptCardHandle::NONE,
         clone_of_handle: OptCardHandle::NONE,
-        temp_star_cost_override_this_turn: OptI16::NONE,
         temp_cost_override_this_turn: OptI16::NONE,
         temp_cost_override_this_turn_or_until_played: OptI16::NONE,
         temp_cost_override_this_combat: OptI16::NONE,
@@ -3847,7 +3814,7 @@ fn sort_draw_candidates(
 
 fn select_from_draw_pile<F>(
     state: &mut BattleState,
-    _content: &dyn ContentDispatcher,
+    content: &dyn ContentDispatcher,
     source_id: &'static str,
     resume_step: u8,
     choice_queue: &mut SmallVec<[Vec<usize>; 2]>,
@@ -3856,7 +3823,7 @@ fn select_from_draw_pile<F>(
 where
     F: FnMut(&BattleState, &CardInst) -> bool,
 {
-    if hooks::is_ending(state) || state.player_creature().is_none_or(|c| c.is_dead()) {
+    if hooks::is_ending_checked(state, content)? || state.player_creature().is_none_or(|c| c.is_dead()) {
         return Ok(CardPlayOutcome::default());
     }
     let draw = &state.player.draw;
@@ -3975,7 +3942,7 @@ fn discard_and_draw(
     cards: &[CardHandle],
     draw_count: i32,
 ) -> Result<(), KernelError> {
-    if cards.is_empty() || hooks::is_over_or_ending(state) {
+    if cards.is_empty() || hooks::is_over_or_ending_checked(state, content)? {
         return Ok(());
     }
     let departed_hand = cards

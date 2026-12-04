@@ -1,4 +1,5 @@
 use crate::continuation::{ChoiceRequest, ChoiceTiming};
+use crate::content_dispatch::ContentDispatcher;
 use crate::error::KernelError;
 use crate::hooks;
 use crate::state::{BattleState, CardHandle};
@@ -18,12 +19,13 @@ const _: () = assert!(std::mem::size_of::<SelectResult>() <= 48);
 /// - Auto-selects all candidates if `candidates.len() <= min_count && !cancelable`.
 /// - Consumes queued choice indices if provided; otherwise pauses with `NeedsChoice`.
 pub fn from_hand_for_discard(
-    state: &BattleState,
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
     count: usize,
     source_id: impl Into<Cow<'static, str>>,
     choice_queue: &mut SmallVec<[Vec<usize>; 2]>,
 ) -> Result<SelectResult, KernelError> {
-    if hooks::is_over_or_ending(state) {
+    if hooks::is_over_or_ending_checked(state, content)? {
         return Ok(SelectResult::Selected(SmallVec::new()));
     }
     let candidates: SmallVec<[CardHandle; 16]> = state.player.hand.iter().copied().collect();

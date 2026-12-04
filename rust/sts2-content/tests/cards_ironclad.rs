@@ -42,7 +42,6 @@ fn build_ironclad_battle(hand_ids: &[(CardId, i32)], draw_ids: &[(CardId, i32)],
             floor_added_to_deck: sts2_kernel::OptI16::some(1),
             deck_card_handle: sts2_kernel::OptCardHandle::NONE,
             clone_of_handle: sts2_kernel::OptCardHandle::NONE,
-            temp_star_cost_override_this_turn: sts2_kernel::OptI16::NONE,
             temp_cost_override_this_turn: sts2_kernel::OptI16::NONE,
             temp_cost_override_this_turn_or_until_played: sts2_kernel::OptI16::NONE,
             temp_cost_override_this_combat: sts2_kernel::OptI16::NONE,
@@ -876,23 +875,14 @@ fn mummified_hand_on_x_cost_whirlwind_marks_eot_cleanup_and_clears_star_override
     state.eot_card_cleanup_dirty = sts2_kernel::EotCleanupDirtyFlag(false);
 
     assert_eq!(play_hand_idx(&mut state, 0, None), StepOutcome::Completed);
+    let ext_index = state.card(whirlwind_h).unwrap().ext_index;
     assert_eq!(
-        state
-            .card(whirlwind_h)
-            .unwrap()
-            .temp_star_cost_override_this_turn
-            .get(),
-        Some(0)
+        state.card_ext(ext_index).unwrap().temporary_star_costs,
+        [sts2_kernel::TemporaryStarCost::FREE_THIS_TURN],
     );
     assert!(state.eot_card_cleanup_dirty.0);
 
     CombatEngine::end_player_turn(&mut state, &content).unwrap();
-    assert!(
-        state
-            .card(whirlwind_h)
-            .unwrap()
-            .temp_star_cost_override_this_turn
-            .is_none()
-    );
+    assert!(state.card_ext(ext_index).unwrap().temporary_star_costs.is_empty());
     assert!(!state.eot_card_cleanup_dirty.0);
 }

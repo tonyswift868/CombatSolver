@@ -42,8 +42,12 @@ pub fn gain_energy(
     Ok(())
 }
 
-pub fn lose_energy(state: &mut BattleState, amount: Dec) -> Result<(), KernelError> {
-    if amount <= Dec::ZERO || hooks::is_ending(state) {
+pub fn lose_energy(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+    amount: Dec,
+) -> Result<(), KernelError> {
+    if amount <= Dec::ZERO || hooks::is_ending_checked(state, content)? {
         return Ok(());
     }
     let next = Dec::from_i32(state.player.energy)
@@ -83,8 +87,12 @@ pub fn gain_stars(
     Ok(())
 }
 
-pub fn lose_stars(state: &mut BattleState, amount: Dec) -> Result<(), KernelError> {
-    if hooks::is_over_or_ending(state) && !state.is_starting {
+pub fn lose_stars(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+    amount: Dec,
+) -> Result<(), KernelError> {
+    if hooks::is_over_or_ending_checked(state, content)? && !state.is_starting {
         return Ok(());
     }
     let next = Dec::from_i32(state.player.stars)

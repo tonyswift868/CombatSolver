@@ -36,7 +36,6 @@ fn make_card(content: &dyn ContentDispatcher, handle: u32, id: CardId, pile: Pil
             sts2_kernel::OptCardHandle::NONE
         },
         clone_of_handle: sts2_kernel::OptCardHandle::NONE,
-        temp_star_cost_override_this_turn: sts2_kernel::OptI16::NONE,
         temp_cost_override_this_turn: sts2_kernel::OptI16::NONE,
         temp_cost_override_this_turn_or_until_played: sts2_kernel::OptI16::NONE,
         temp_cost_override_this_combat: sts2_kernel::OptI16::NONE,

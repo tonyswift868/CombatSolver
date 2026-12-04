@@ -2589,48 +2589,46 @@ pub(crate) fn is_creature_reviving(
     if !state.is_in_progress || state.won || !ec.is_dead() || state.power_extensions.is_empty() {
         return false;
     }
+    let flag_is_set = |power: &sts2_kernel::state::PowerInst| {
+        power.revival_flag().is_some_and(|key| {
+            power
+                .ext_index
+                .and_then(|index| state.power_extensions.get(index as usize))
+                .and_then(|ext| ext.private_fields.get_bool_static(key))
+                .unwrap_or(false)
+        })
+    };
     if (state.hook_cache.dirty_mask & HOOK_DIRTY_CREATURES) == 0
         && state.hook_cache.cached_tables.is_some()
         && (state.hook_cache.enemy_power_flags & ENEMY_POWER_FLAG_REVIVING) == 0
     {
-        #[cfg(debug_assertions)]
-        debug_assert!(
-            !ec.powers.iter().any(|p| {
-                let key = match p.id {
-                    PowerId::ReattachPower if p.amount > 0 => hot_keys::REATTACH_IS_REVIVING,
-                    PowerId::AdaptablePower => hot_keys::ADAPTABLE_IS_REVIVING,
-                    _ => return false,
-                };
-                p.ext_index.is_some_and(|ext_idx| {
-                    state
-                        .power_extensions
-                        .get(ext_idx as usize)
-                        .and_then(|pe| pe.private_fields.get_bool_static(key))
-                        .unwrap_or(false)
-                })
-            }),
-            "enemy_power_flags missed reviving enemy power!"
-        );
+        debug_assert!(!ec.powers.iter().any(flag_is_set), "enemy hook cache missed a reviving power");
         return false;
     }
-    for p in &ec.powers {
-        let key = match p.id {
-            PowerId::ReattachPower if p.amount > 0 => hot_keys::REATTACH_IS_REVIVING,
-            PowerId::AdaptablePower => hot_keys::ADAPTABLE_IS_REVIVING,
-            _ => continue,
-        };
-        if let Some(ext_idx) = p.ext_index {
-            if state
-                .power_extensions
-                .get(ext_idx as usize)
-                .and_then(|pe| pe.private_fields.get_bool_static(key))
-                .unwrap_or(false)
-            {
-                return true;
+    ec.powers.iter().any(|p| {
+        flag_is_set(p)
+            && match p.id {
+                PowerId::ReattachPower => state.enemy_handles.iter().any(|&handle| {
+                    handle != ec.handle
+                        && state.creature(handle).is_some_and(|other| {
+                            other.is_alive()
+                                && other.powers.iter().any(|p| p.id == PowerId::ReattachPower)
+                        })
+                }),
+                PowerId::AdaptablePower => true,
+                PowerId::IllusionPower => state.enemy_handles.iter().any(|&handle| {
+                    state.creature(handle).is_some_and(|primary| {
+                        !primary.is_secondary_enemy()
+                            && (primary.is_alive()
+                                || primary.powers.iter().any(|p| {
+                                    matches!(p.id, PowerId::ReattachPower | PowerId::AdaptablePower)
+                                        && flag_is_set(p)
+                                }))
+                    })
+                }),
+                _ => false,
             }
-        }
-    }
-    false
+    })
 }
 
 fn is_waterfall_steam(creature: &CreatureInst) -> bool {
@@ -3775,16 +3773,8 @@ pub(crate) fn evaluate_full_details_cached(
                     };
                     let star_cost = if meta.flags.contains(CardStaticFlags::IS_X_STAR_COST) {
                         state.player.stars.max(0)
-                    } else if card.temp_star_cost_override_this_turn.is_none()
-                        && card.temp_flags.is_empty()
-                    {
-                        meta.canonical_star_cost.max(0)
                     } else {
-                        sts2_kernel::ordering::resolve_local_star_cost_card(
-                            card,
-                            meta.canonical_star_cost,
-                        )
-                        .max(0)
+                        sts2_kernel::ordering::resolve_local_star_cost_card(state, card, meta.canonical_star_cost).max(0)
                     };
                     if cost <= state.player.energy && star_cost <= state.player.stars {
                         playable_card_count += 1;

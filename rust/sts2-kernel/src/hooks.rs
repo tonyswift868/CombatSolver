@@ -1512,7 +1512,7 @@ pub fn collect_run_combat_listeners(state: &BattleState) -> Vec<HookListener> {
     out
 }
 
-/// Matches `Hook.IterateCombatHookListeners` (#1072): checks ending guard, then iterates `CombatState.IterateHookListeners()`.
+/// Read-only listener census for search ordering, independent of gameplay hook dispatch.
 pub fn collect_combat_hook_listeners(state: &BattleState) -> Vec<HookListener> {
     if is_over_or_ending(state) && !state.is_starting {
         return Vec::new();
@@ -1520,6 +1520,7 @@ pub fn collect_combat_hook_listeners(state: &BattleState) -> Vec<HookListener> {
     collect_combat_only_listeners(state)
 }
 
+/// Matches the ending guard in `Hook.IterateCombatHookListeners`.
 pub fn collect_combat_hook_listeners_checked(
     state: &mut BattleState,
     content: &dyn ContentDispatcher,

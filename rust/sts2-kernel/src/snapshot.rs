@@ -105,9 +105,15 @@ pub struct CardDto {
     pub costs_x_energy: bool,
     #[serde(default)]
     pub local_energy_modifiers: Vec<LocalEnergyModifierDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temporary_star_costs: Option<Vec<crate::TemporaryStarCost>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temporary_star_cost_override_this_turn: Option<i32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub temporary_free_this_turn: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub temporary_free_until_played: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub temporary_free_this_combat: bool,
     pub temporary_cost_override_this_turn: Option<i32>,
     pub temporary_cost_override_this_turn_or_until_played: Option<i32>,
@@ -617,55 +623,65 @@ fn local_energy_mod_kind_to_str(kind: LocalEnergyModifierKind) -> &'static str {
     }
 }
 
-fn parse_field_value(dto: &FieldValueDto) -> Result<FieldValue, KernelError> {
-    match dto.kind.as_str() {
-        "Int" => Ok(FieldValue::Int(dto.int_value.unwrap_or(0))),
-        "Decimal" => Ok(FieldValue::Decimal(dto.decimal_value.unwrap_or(Dec::ZERO))),
-        "Bool" => Ok(FieldValue::Bool(dto.bool_value.unwrap_or(false))),
-        "String" => Ok(FieldValue::String(
+fn parse_field_value(dto: &FieldValueDto) -> Result<Option<FieldValue>, KernelError> {
+    Ok(Some(match dto.kind.as_str() {
+        "Int" => FieldValue::Int(dto.int_value.unwrap_or(0)),
+        "Decimal" => FieldValue::Decimal(dto.decimal_value.unwrap_or(Dec::ZERO)),
+        "Bool" => FieldValue::Bool(dto.bool_value.unwrap_or(false)),
+        "String" => FieldValue::String(
             dto.string_value.clone().unwrap_or_default(),
-        )),
-        "NullableInt" => Ok(FieldValue::NullableInt(dto.int_value)),
-        "CardHandle" => Ok(FieldValue::CardHandle(dto.int_value.unwrap_or(0))),
-        "CreatureHandle" => Ok(FieldValue::CreatureHandle(dto.int_value.unwrap_or(0))),
-        "IntArray" => Ok(FieldValue::IntArray(
+        ),
+        "NullableInt" => FieldValue::NullableInt(dto.int_value),
+        "CardHandle" => return Ok(dto.int_value.map(FieldValue::CardHandle)),
+        "CreatureHandle" => return Ok(dto.int_value.map(FieldValue::CreatureHandle)),
+        "IntArray" => FieldValue::IntArray(
             dto.int_array_value.clone().unwrap_or_default(),
-        )),
-        "CardHandleArray" => Ok(FieldValue::CardHandleArray(
+        ),
+        "CardHandleArray" => FieldValue::CardHandleArray(
             dto.int_array_value.clone().unwrap_or_default(),
-        )),
-        "CreatureHandleArray" => Ok(FieldValue::CreatureHandleArray(
+        ),
+        "CreatureHandleArray" => FieldValue::CreatureHandleArray(
             dto.int_array_value.clone().unwrap_or_default(),
-        )),
-        "CardIntMap" => Ok(FieldValue::CardIntMap(
+        ),
+        "CardIntMap" => FieldValue::CardIntMap(
             dto.card_int_map_value
                 .as_deref()
                 .unwrap_or(&[])
                 .iter()
                 .map(|x| (x.card_handle, x.value))
                 .collect(),
-        )),
-        "CreatureDecimalMap" => Ok(FieldValue::CreatureDecimalMap(
+        ),
+        "CreatureDecimalMap" => FieldValue::CreatureDecimalMap(
             dto.creature_decimal_map_value
                 .as_deref()
                 .unwrap_or(&[])
                 .iter()
                 .map(|x| (x.creature_handle, x.value))
                 .collect(),
-        )),
-        "CardPairArray" => Ok(FieldValue::CardPairArray(
+        ),
+        "CardPairArray" => FieldValue::CardPairArray(
             dto.card_pair_array_value
                 .as_deref()
                 .unwrap_or(&[])
                 .iter()
                 .map(|x| (x.original_card_handle, x.clone_card_handle))
                 .collect(),
-        )),
-        other => Err(KernelError::snapshot_import(
+        ),
+        other => return Err(KernelError::snapshot_import(
             "privateFields".to_owned(),
             format!("unknown LiveFieldKind '{other}'"),
         )),
+    }))
+}
+
+fn import_fields(fields: &BTreeMap<String, FieldValueDto>) -> Result<FieldMap, KernelError> {
+    let mut imported = FieldMap::new();
+    for (key, value) in fields {
+        if let Some(value) = parse_field_value(value)? {
+            imported.insert(sym_cow(key), value);
+        }
     }
+    Ok(imported)
 }
 
 fn export_field_value(fv: &FieldValue) -> FieldValueDto {
@@ -837,6 +853,39 @@ fn export_field_value(fv: &FieldValue) -> FieldValueDto {
     }
 }
 
+fn import_temporary_star_costs(card: &CardDto) -> Result<Vec<crate::TemporaryStarCost>, KernelError> {
+    use crate::TemporaryStarCost;
+
+    if let Some(costs) = &card.temporary_star_costs {
+        return Ok(costs.clone());
+    }
+
+    let legacy = [
+        card.temporary_star_cost_override_this_turn.map(|cost| TemporaryStarCost {
+            cost,
+            ..TemporaryStarCost::FREE_THIS_TURN
+        }),
+        card.temporary_free_this_turn.then_some(TemporaryStarCost {
+            clears_when_card_is_played: false,
+            ..TemporaryStarCost::FREE_THIS_TURN
+        }),
+        card.temporary_free_until_played.then_some(TemporaryStarCost {
+            clears_when_card_is_played: true,
+            ..TemporaryStarCost::FREE_THIS_COMBAT
+        }),
+        card.temporary_free_this_combat.then_some(TemporaryStarCost::FREE_THIS_COMBAT),
+    ];
+    let mut costs = legacy.into_iter().flatten();
+    let first = costs.next();
+    if costs.next().is_some() {
+        return Err(KernelError::InvalidState(format!(
+            "Card {} (handle {}) has an unordered legacy temporary star cost snapshot; exact replay requires temporaryStarCosts",
+            card.card_id, card.handle,
+        )));
+    }
+    Ok(first.into_iter().collect())
+}
+
 pub fn import_live_state(
     dto: &LiveStateJson,
     content: &dyn ContentDispatcher,
@@ -957,15 +1006,6 @@ pub fn import_live_state(
         if c.costs_x_energy {
             flags |= CardTempFlags::COSTS_X_ENERGY;
         }
-        if c.temporary_free_this_turn {
-            flags |= CardTempFlags::TEMPORARY_FREE_TURN;
-        }
-        if c.temporary_free_until_played {
-            flags |= CardTempFlags::TEMPORARY_FREE_PLAY;
-        }
-        if c.temporary_free_this_combat {
-            flags |= CardTempFlags::TEMPORARY_FREE_COMBAT;
-        }
         if c.temporary_retain_this_turn {
             flags |= CardTempFlags::TEMPORARY_RETAIN_TURN;
         }
@@ -978,10 +1018,6 @@ pub fn import_live_state(
                 let eid = EnchantmentId::from_model_id_str(&e.enchantment_id).ok_or_else(|| {
                     KernelError::unsupported("Enchantment", e.enchantment_id.clone())
                 })?;
-                let mut pf = FieldMap::new();
-                for (pk, pv) in &e.private_fields {
-                    pf.insert(sym_cow(pk), parse_field_value(pv)?);
-                }
                 Some(EnchantmentInst {
                     id: eid,
                     amount: e.amount,
@@ -989,7 +1025,7 @@ pub fn import_live_state(
                         "Disabled" => EnchantmentStatus::Disabled,
                         _ => EnchantmentStatus::Normal,
                     },
-                    private_fields: pf,
+                    private_fields: import_fields(&e.private_fields)?,
                 })
             }
             None => None,
@@ -1009,6 +1045,7 @@ pub fn import_live_state(
         };
 
         let mut ext = CardExtension::default();
+        ext.temporary_star_costs = import_temporary_star_costs(c)?;
         for m in &c.local_energy_modifiers {
             ext.local_energy_modifiers.push(LocalEnergyModifier {
                 kind: parse_local_energy_mod_kind(&m.kind)?,
@@ -1017,13 +1054,8 @@ pub fn import_live_state(
             });
         }
         ext.enchantment = enchantment;
-        for (pk, pv) in &c.private_fields {
-            ext.private_fields.insert(sym_cow(pk), parse_field_value(pv)?);
-        }
-        let ext_index = if ext.local_energy_modifiers.is_empty()
-            && ext.enchantment.is_none()
-            && ext.private_fields.is_empty()
-        {
+        ext.private_fields = import_fields(&c.private_fields)?;
+        let ext_index = if ext.is_empty() {
             None
         } else {
             let idx = card_extensions.len() as u32;
@@ -1056,9 +1088,6 @@ pub fn import_live_state(
             clone_of_handle: OptCardHandle::from_option(
                 c.clone_of_handle.map(|h| CardHandle(h as u32)),
             ),
-            temp_star_cost_override_this_turn: OptI16::from_option(
-                c.temporary_star_cost_override_this_turn,
-            ),
             temp_cost_override_this_turn: OptI16::from_option(c.temporary_cost_override_this_turn),
             temp_cost_override_this_turn_or_until_played: OptI16::from_option(
                 c.temporary_cost_override_this_turn_or_until_played,
@@ -1089,17 +1118,13 @@ pub fn import_live_state(
         let rid = RelicId::from_model_id_str(&r.relic_id)
             .ok_or_else(|| KernelError::unsupported("Relic", r.relic_id.clone()))?;
         let _ = content.relic_meta(rid)?;
-        let mut pf = FieldMap::new();
-        for (pk, pv) in &r.private_fields {
-            pf.insert(sym_cow(pk), parse_field_value(pv)?);
-        }
         relics.push(RelicInst {
             id: rid,
             is_wax: r.is_wax,
             is_melted: r.is_melted,
             stack_count: r.stack_count,
             floor_added_to_deck: r.floor_added_to_deck,
-            private_fields: pf,
+            private_fields: import_fields(&r.private_fields)?,
         });
     }
 
@@ -1173,14 +1198,6 @@ pub fn import_live_state(
                 let mid = MonsterId::from_model_id_str(m_str)
                     .ok_or_else(|| KernelError::unsupported("Monster", m_str.to_owned()))?;
                 let _ = content.monster_meta(mid)?;
-                let mut setup_fields = FieldMap::new();
-                for (k, v) in &m.setup_fields {
-                    setup_fields.insert(sym_cow(k), parse_field_value(v)?);
-                }
-                let mut private_fields = FieldMap::new();
-                for (k, v) in &m.private_fields {
-                    private_fields.insert(sym_cow(k), parse_field_value(v)?);
-                }
                 Some(Box::new(MonsterInst {
                     monster_id: mid,
                     rng: Rng::from_words(m.rng),
@@ -1195,8 +1212,8 @@ pub fn import_live_state(
                         .transient_move_follow_up_state_id
                         .as_deref()
                         .map(sym_cow),
-                    setup_fields,
-                    private_fields,
+                    setup_fields: import_fields(&m.setup_fields)?,
+                    private_fields: import_fields(&m.private_fields)?,
                 }))
             }
             None => None,
@@ -1207,10 +1224,7 @@ pub fn import_live_state(
             let pid = PowerId::from_model_id_str(&p.power_id)
                 .ok_or_else(|| KernelError::unsupported("Power", p.power_id.clone()))?;
             let _ = content.power_meta(pid)?;
-            let mut pf = FieldMap::new();
-            for (k, v) in &p.private_fields {
-                pf.insert(sym_cow(k), parse_field_value(v)?);
-            }
+            let pf = import_fields(&p.private_fields)?;
             let ext_index = if pid == PowerId::ImpaledPower || !pf.is_empty() {
                 let idx = power_extensions.len() as u32;
                 let mut ext = PowerExtension {
@@ -1596,14 +1610,13 @@ pub fn export_live_state(state: &BattleState) -> Result<LiveStateJson, KernelErr
                             .collect()
                     })
                     .unwrap_or_default(),
-                temporary_star_cost_override_this_turn: c.temp_star_cost_override_this_turn.get(),
-                temporary_free_this_turn: c.temp_flags.contains(CardTempFlags::TEMPORARY_FREE_TURN),
-                temporary_free_until_played: c
-                    .temp_flags
-                    .contains(CardTempFlags::TEMPORARY_FREE_PLAY),
-                temporary_free_this_combat: c
-                    .temp_flags
-                    .contains(CardTempFlags::TEMPORARY_FREE_COMBAT),
+                temporary_star_costs: Some(
+                    ext.map(|e| e.temporary_star_costs.clone()).unwrap_or_default(),
+                ),
+                temporary_star_cost_override_this_turn: None,
+                temporary_free_this_turn: false,
+                temporary_free_until_played: false,
+                temporary_free_this_combat: false,
                 temporary_cost_override_this_turn: c.temp_cost_override_this_turn.get(),
                 temporary_cost_override_this_turn_or_until_played: c
                     .temp_cost_override_this_turn_or_until_played

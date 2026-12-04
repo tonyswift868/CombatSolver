@@ -406,7 +406,7 @@ pub fn dispatch_hook(
                     let trigger = (*side != CombatSide::Player
                         && slot == HookSlot::BeforeSideTurnEnd)
                         || (*side != CombatSide::Enemy && slot == HookSlot::AfterSideTurnEnd);
-                    if trigger && !hooks::is_over_or_ending(state) && participants.contains(&creature)
+                    if trigger && !hooks::is_over_or_ending_checked(state, content)? && participants.contains(&creature)
                     {
                         let doomed = get_doomed_creatures(state, owner_side);
                         if doomed.first().copied() == Some(creature) {
@@ -658,7 +658,7 @@ pub fn dispatch_hook(
                         p.amount,
                         *card_h,
                     ) {
-                        let _ = card::afflict(state, *card_h, AfflictionId::Bound, p.amount);
+                        card::afflict(state, content, *card_h, AfflictionId::Bound, p.amount)?;
                     }
                 }
                 Ok(HookResult::default())
@@ -1057,7 +1057,7 @@ fn dispatch_hook_cold(
         PowerId::AmnesiaPower => match slot {
             HookSlot::AfterPlayerTurnStart => {
                 if creature == state.player.creature_handle {
-                    gold::lose_energy(state, Dec::ONE)?;
+                    gold::lose_energy(state, content, Dec::ONE)?;
                 }
                 Ok(HookResult::default())
             }
@@ -3274,7 +3274,7 @@ fn dispatch_hook_cold(
                     .map(|c| c.handle)
                     .collect();
                 for ch in to_afflict {
-                    let _ = card::afflict(state, ch, AfflictionId::Galvanized, p.amount);
+                    card::afflict(state, content, ch, AfflictionId::Galvanized, p.amount)?;
                 }
                 Ok(HookResult::default())
             }
@@ -3285,7 +3285,7 @@ fn dispatch_hook_cold(
                             .card_resolved_type(state, *card_h)
                             .is_ok_and(|ct| ct == CardType::Power);
                     if needs_afflict {
-                        let _ = card::afflict(state, *card_h, AfflictionId::Galvanized, p.amount);
+                        card::afflict(state, content, *card_h, AfflictionId::Galvanized, p.amount)?;
                     }
                 }
                 Ok(HookResult::default())
@@ -3641,7 +3641,7 @@ fn dispatch_hook_cold(
                         .map(|c| c.handle)
                         .collect();
                     for ch in to_afflict {
-                        let _ = card::afflict(state, ch, AfflictionId::Hexed, p.amount);
+                        card::afflict(state, content, ch, AfflictionId::Hexed, p.amount)?;
                     }
                 }
                 Ok(HookResult::default())
@@ -3666,7 +3666,7 @@ fn dispatch_hook_cold(
                     if creature == state.player.creature_handle
                         && state.card(*card_h).is_some_and(|c| c.affliction.is_none())
                     {
-                        let _ = card::afflict(state, *card_h, AfflictionId::Hexed, p.amount);
+                        card::afflict(state, content, *card_h, AfflictionId::Hexed, p.amount)?;
                     }
                 }
                 Ok(HookResult::default())
