@@ -263,6 +263,63 @@ fn power_amt(state: &BattleState, ch: CreatureHandle, pid: PowerId) -> i32 {
 }
 
 #[test]
+fn hidden_daggers_sees_upgrade_restored_by_sly_discard() {
+    assert_sly_discard_restores_shiv_upgrade(CardId::HiddenDaggers, false);
+}
+
+#[test]
+fn hidden_daggers_sees_upgrade_restored_after_discard_choice() {
+    assert_sly_discard_restores_shiv_upgrade(CardId::HiddenDaggers, true);
+}
+
+#[test]
+fn storm_of_steel_sees_upgrade_restored_by_sly_discard() {
+    assert_sly_discard_restores_shiv_upgrade(CardId::StormOfSteel, false);
+}
+
+fn assert_sly_discard_restores_shiv_upgrade(generator: CardId, manual_discard: bool) {
+    let mut hand_ids = vec![generator, CardId::FlickFlack, CardId::FlickFlack];
+    if manual_discard {
+        hand_ids.push(CardId::DefendSilent);
+    }
+    let (mut state, hand, enemies) = build_combat(&hand_ids, &[], &[12, 100], 3);
+    let player = state.player.creature_handle;
+    upgrade_card(&mut state, hand[0]);
+    let dampen_index = power::apply(
+        &mut state,
+        &Sts2Content,
+        PowerId::DampenPower,
+        player,
+        Dec::ONE,
+        Some(enemies[0]),
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    let dampen = state.creature(player).unwrap().powers[dampen_index].handle;
+    sts2_content::powers::batch_a_m::dampen_add_caster(&mut state, player, dampen, enemies[0]);
+    assert_eq!(state.card(hand[0]).unwrap().upgrade_level, 0);
+
+    let mut outcome = play(&mut state, hand[0], None, &[]);
+    if manual_discard {
+        assert!(matches!(outcome, StepOutcome::NeedsChoice(_)));
+        outcome = CombatEngine::resume_choice(&mut state, &Sts2Content, &[0, 1]).unwrap();
+    }
+    assert!(matches!(outcome, StepOutcome::Completed));
+    assert_eq!(state.card(hand[0]).unwrap().upgrade_level, 1);
+    assert_eq!(state.creature(enemies[1]).unwrap().current_hp, 86);
+    let shiv_levels: Vec<_> = state
+        .player
+        .hand
+        .iter()
+        .map(|&handle| state.card(handle).unwrap())
+        .filter(|card| card.id == CardId::Shiv)
+        .map(|card| card.upgrade_level)
+        .collect();
+    assert_eq!(shiv_levels, [1, 1]);
+}
+
+#[test]
 fn all_91_silent_cards_have_metadata_upgrade_and_zero_unsupported() {
     assert_eq!(CARD_POOL_SILENT.len(), 91);
     for &cid in CARD_POOL_SILENT {

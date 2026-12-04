@@ -18,6 +18,8 @@ internal static class Program
 
     private static int Main(string[] rawArgs)
     {
+        if (rawArgs.Length is 3 or 4 && rawArgs[0] == "--shiv-read-point")
+            return ShivReadPoint.Run(rawArgs[1..]);
         if (rawArgs.Length == 1 && rawArgs[0] is "--help" or "-h")
         {
             Console.WriteLine(HarnessOptions.Usage);
