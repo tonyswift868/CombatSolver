@@ -923,6 +923,63 @@ fn expertise_applies_retain_after_stratagem_draw() {
 }
 
 #[test]
+fn echoing_slash_waits_for_gremlin_horn_shuffle() {
+    assert_attack_waits_for_gremlin_horn(CardId::EchoingSlash, 50, 40, 0);
+}
+
+#[test]
+fn dagger_spray_waits_for_gremlin_horn_shuffle() {
+    assert_attack_waits_for_gremlin_horn(CardId::DaggerSpray, 56, 52, 0);
+}
+
+#[test]
+fn leading_strike_waits_for_gremlin_horn_shuffle() {
+    assert_attack_waits_for_gremlin_horn(CardId::LeadingStrike, 60, 60, 2);
+}
+
+fn assert_attack_waits_for_gremlin_horn(id: CardId, first_hp: i32, final_hp: i32, shivs: usize) {
+    use sts2_kernel::RelicInst;
+    use sts2_types::{CardPilePosition, RelicId};
+
+    let (mut state, hand, enemies) = build_combat(
+        &[id, CardId::StrikeSilent, CardId::Neutralize],
+        &[],
+        &[1, 60, 60],
+        4,
+    );
+    for &card in &hand[1..] {
+        card_pile::add_sync(&mut state, card, PileType::Discard, CardPilePosition::Bottom);
+    }
+    state.player.relics.push(RelicInst {
+        id: RelicId::GremlinHorn,
+        is_wax: false,
+        is_melted: false,
+        stack_count: 1,
+        floor_added_to_deck: Some(1),
+        private_fields: Default::default(),
+    });
+    state.invalidate_hook_cache();
+    let player = state.player.creature_handle;
+    power::apply(&mut state, &Sts2Content, PowerId::StratagemPower, player, Dec::ONE, Some(player), None).unwrap();
+    let target = (id == CardId::LeadingStrike).then_some(enemies[0]);
+
+    let StepOutcome::NeedsChoice(choice) = play(&mut state, hand[0], target, &[]) else {
+        panic!("{id:?} must wait for Gremlin Horn's shuffle");
+    };
+    assert_eq!(choice.source_id, "POWER.STRATAGEM_POWER");
+    assert_eq!(state.creature(enemies[1]).unwrap().current_hp, first_hp, "{id:?}");
+    assert!(state.player.hand.is_empty(), "{id:?}");
+    assert!(state.enemy_handles.contains(&enemies[0]), "{id:?}");
+
+    let choice_idx = choice.candidates.iter().position(|&card| card == hand[1]).unwrap();
+    assert_eq!(CombatEngine::resume_choice(&mut state, &Sts2Content, &[choice_idx]).unwrap(), StepOutcome::Completed);
+    assert_eq!(state.creature(enemies[1]).unwrap().current_hp, final_hp, "{id:?}");
+    assert!(!state.enemy_handles.contains(&enemies[0]), "{id:?}");
+    assert_eq!(state.player.hand.len(), 2 + shivs, "{id:?}");
+    assert_eq!(count_shivs_in_hand(&state), shivs, "{id:?}");
+}
+
+#[test]
 fn knife_trap_waits_for_shivs_iron_club_draw_before_replaying_the_next_shiv() {
     use sts2_kernel::{FieldMap, FieldValue, RelicInst};
     use sts2_types::{CardPilePosition, RelicId};
