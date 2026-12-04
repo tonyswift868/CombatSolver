@@ -1,0 +1,92 @@
+{
+  "Scenario": {
+    "Tag": "scrape-iteration-stratagem-two-strikes-kill-18-hp",
+    "Setup": {
+      "CharacterId": "DEFECT",
+      "EncounterId": "FUZZY_WURM_CRAWLER_WEAK",
+      "Seed": "559SCRAPE",
+      "ClearStarterRelics": true,
+      "InitialPowers": [
+        {
+          "PowerId": "STRATAGEM_POWER",
+          "Amount": 1
+        },
+        {
+          "PowerId": "ITERATION_POWER",
+          "Amount": 1
+        }
+      ]
+    },
+    "OpeningPiles": {
+      "Hand": [
+        {
+          "CardId": "SCRAPE"
+        }
+      ],
+      "Draw": [
+        {
+          "CardId": "DAZED"
+        }
+      ],
+      "Discard": [
+        {
+          "CardId": "STRIKE_DEFECT"
+        },
+        {
+          "CardId": "STRIKE_DEFECT"
+        },
+        {
+          "CardId": "STRIKE_DEFECT"
+        },
+        {
+          "CardId": "STRIKE_DEFECT"
+        },
+        {
+          "CardId": "STRIKE_DEFECT"
+        },
+        {
+          "CardId": "STRIKE_DEFECT"
+        }
+      ]
+    },
+    "FirstEnemyHp": 18
+  },
+  "Steps": [
+    {
+      "StepIndex": 0,
+      "Turn": 1,
+      "Kind": "PlayCard",
+      "SlotOrHandIdx": 0,
+      "TargetEnemySlot": 0,
+      "EntityId": "SCRAPE",
+      "Choices": [
+        {
+          "Kind": "DrawPile",
+          "CardEntry": "STRIKE_DEFECT",
+          "UpgradeLevel": 0,
+          "StateKey": "",
+          "GeneratedOptionIndex": -1,
+          "OptionOccurrence": 0
+        }
+      ]
+    },
+    {
+      "StepIndex": 1,
+      "Turn": 1,
+      "Kind": "PlayCard",
+      "SlotOrHandIdx": 0,
+      "TargetEnemySlot": 0,
+      "EntityId": "STRIKE_DEFECT",
+      "Choices": []
+    },
+    {
+      "StepIndex": 2,
+      "Turn": 1,
+      "Kind": "PlayCard",
+      "SlotOrHandIdx": 0,
+      "TargetEnemySlot": 0,
+      "EntityId": "STRIKE_DEFECT",
+      "Choices": []
+    }
+  ]
+}

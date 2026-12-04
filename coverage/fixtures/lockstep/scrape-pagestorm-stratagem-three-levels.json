@@ -1,0 +1,86 @@
+{
+  "Scenario": {
+    "Tag": "scrape-pagestorm-twice-stratagem-three-draw-levels",
+    "Setup": {
+      "CharacterId": "DEFECT",
+      "EncounterId": "FUZZY_WURM_CRAWLER_WEAK",
+      "Seed": "559SCRAPE",
+      "ClearStarterRelics": true,
+      "InitialPowers": [
+        {
+          "PowerId": "STRATAGEM_POWER",
+          "Amount": 1
+        },
+        {
+          "PowerId": "PAGESTORM_POWER",
+          "Amount": 1
+        }
+      ]
+    },
+    "OpeningPiles": {
+      "Hand": [
+        {
+          "CardId": "SCRAPE"
+        }
+      ],
+      "Draw": [
+        {
+          "CardId": "DAZED"
+        },
+        {
+          "CardId": "DAZED"
+        }
+      ],
+      "Discard": [
+        {
+          "CardId": "STRIKE_DEFECT"
+        },
+        {
+          "CardId": "STRIKE_DEFECT"
+        },
+        {
+          "CardId": "STRIKE_DEFECT"
+        },
+        {
+          "CardId": "STRIKE_DEFECT"
+        },
+        {
+          "CardId": "STRIKE_DEFECT"
+        },
+        {
+          "CardId": "STRIKE_DEFECT"
+        }
+      ]
+    },
+    "FirstEnemyHp": 12
+  },
+  "Steps": [
+    {
+      "StepIndex": 0,
+      "Turn": 1,
+      "Kind": "PlayCard",
+      "SlotOrHandIdx": 0,
+      "TargetEnemySlot": 0,
+      "EntityId": "SCRAPE",
+      "Choices": [
+        {
+          "Kind": "DrawPile",
+          "CardEntry": "STRIKE_DEFECT",
+          "UpgradeLevel": 0,
+          "StateKey": "",
+          "GeneratedOptionIndex": -1,
+          "OptionOccurrence": 0
+        }
+      ]
+    },
+    {
+      "StepIndex": 1,
+      "Turn": 1,
+      "Kind": "PlayCard",
+      "SlotOrHandIdx": 1,
+      "TargetEnemySlot": 0,
+      "EntityId": "STRIKE_DEFECT",
+      "Choices": []
+    }
+  ]
+}
