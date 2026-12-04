@@ -2,6 +2,7 @@
   "Scenario": {
     "Tag": "doom-direct-kill-fairy",
     "BattleAccounting": true,
+    "CheckAutomaticPotionSpend": true,
     "Setup": {
       "CharacterId": "IRONCLAD",
       "EncounterId": "FUZZY_WURM_CRAWLER_WEAK",

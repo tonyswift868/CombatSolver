@@ -49,6 +49,7 @@ internal sealed class RustLockstepOracle : IDisposable
     private HotRootBundle? _potionRoot;
     private int? _expectedPotionCost;
     private ReplayPotionLedger? _expectedLedger;
+    private bool _checkAutomaticPotionSpend;
     private CombatRootSnapshot? _ledgerRoot;
     private SolverDisplayNames _ledgerNames = null!;
     private SearchPolicySnapshot _ledgerSearchPolicy = null!;
@@ -124,7 +125,8 @@ internal sealed class RustLockstepOracle : IDisposable
         _potionRoot = root;
         _expectedPotionCost = spec.ExpectedPotionCostHp;
         _expectedLedger = spec.ExpectedPotionLedger;
-        if (_expectedLedger is null)
+        _checkAutomaticPotionSpend = spec.CheckAutomaticPotionSpend;
+        if (_expectedLedger is null && !_checkAutomaticPotionSpend)
             return;
 
         _ledgerRoot = CombatRootSnapshot.Capture(combat);
@@ -141,7 +143,7 @@ internal sealed class RustLockstepOracle : IDisposable
 
     public void RecordManagedAction(HotAction action, in CombatHotState before, in CombatHotState after)
     {
-        if (_expectedLedger is null)
+        if (_expectedLedger is null && !_checkAutomaticPotionSpend)
             return;
 
         _fixedLedgerActions.Add(action);
@@ -249,6 +251,24 @@ internal sealed class RustLockstepOracle : IDisposable
             if (_expectedPotionCost is { } expectedCost && (managed != expectedCost || rustCost != expectedCost))
                 throw new InvalidDataException($"[ORACLE DIFF] {label} root potion cost HP: v1.0.7 policy={expectedCost}; C#={managed}; Rust={rustCost}");
         }
+        if (_checkAutomaticPotionSpend)
+        {
+            if (!_root["player"]!["potionSlots"]!.AsArray().Any(potion => potion?.GetValue<string>() == "POTION.FAIRY_IN_A_BOTTLE"))
+                throw new InvalidDataException("Automatic spend fixture does not start with Fairy.");
+            Equal(label, "native-verified Rust potion slots after automatic use", true,
+                _state.Player.PotionSlots.All(static potion => potion is null));
+
+            SolverResult materialized = HotPlanMaterializer.MaterializeFromSteps(
+                _ledgerRoot!, _ledgerNames, _ledgerDamage, _ledgerSearchPolicy, _potionRoot!, in _ledgerPolicy,
+                _rootCosts, _fixedLedgerActions.ToArray(), [], default, default);
+            PredictedPotionUse use = materialized.PotionUses.Single();
+            int totalSpend = materialized.PotionStrategicCostByTurn.Values.Sum();
+            Console.WriteLine($"[AUTOMATIC-POTION] potion={use.PotionId} automatic={use.Automatic} charge={use.StrategicHpCost} turnSpend={totalSpend}");
+            Equal(label, "automatic Fairy", ("FAIRY_IN_A_BOTTLE", true), (use.PotionId, use.Automatic));
+            Equal(label, "automatic spend HP", 0, use.StrategicHpCost);
+            Equal(label, "automatic-only turn spend HP", 0, totalSpend);
+        }
+
         if (_expectedLedger is { } expectedLedger && liveOutcome == HotCombatOutcome.Victory)
             CheckTerminalPotionLedger(label, in hot, response.PotionLedger, expectedLedger);
         Console.WriteLine($"[ORACLE] {label} C# matches native; playerHP={hot.Player.CurrentHp}; energy={hot.Energy}; hand={hot.HandCount}");
