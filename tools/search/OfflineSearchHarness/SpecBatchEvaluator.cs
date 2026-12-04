@@ -1350,15 +1350,8 @@ internal static class SpecBatchEvaluator
             .Count(static p => p != null && string.Equals(p.Id.Entry, "FAIRY_IN_A_BOTTLE", StringComparison.Ordinal));
         int realizedPotionSlotCount = preEntryBoundary?.PreEntryPotionSlotCount ?? player.PotionSlots.Count;
 
-        PlayerBeatReplayRunner.RootCanonicalContext rootContext = PlayerBeatReplayRunner.RootCanonicalContext.Empty;
-        short[] rootSlotCosts = [];
+        NativePotionReplayLedger? potionLedger = null;
         HotSearchPolicy rootHotPolicy = default;
-        bool hasRootHotPolicy = false;
-        ushort rootOccupiedMask = 0;
-        ushort rootConsumedMask = 0;
-        int rootOptionalPaidRawHpCost = 0;
-        int rootOptionalPaidCount = 0;
-        int alchemizeCount = 0;
         int fightPotionsUsed = 0;
         double fightSolveMs = 0.0;
         int fightSolveCount = 0;
@@ -1894,20 +1887,15 @@ internal static class SpecBatchEvaluator
                         EnableTurnBoundaryRollouts = !ModRuntime.DisableTurnBoundaryRolloutsOverride,
                     };
 
-                    if (!hasRootHotPolicy)
+                    if (potionLedger == null)
                     {
                         CombatHotState rootHotState = root.HotRoot.RootState;
-                        rootContext = PlayerBeatReplayRunner.CaptureRootCanonicalContext(root, damage, policy);
-                        rootSlotCosts = rootContext.RootSlotCosts;
-                        rootHotPolicy = rootContext.Policy;
-                        int slotCount = Math.Min((int)rootHotState.PotionSlotCount, HotLimits.MaxPotions);
-                        for (int s = 0; s < slotCount; s++)
-                        {
-                            if (rootHotState.Potions[s] != 0)
-                                rootOccupiedMask |= (ushort)(1 << s);
-                        }
+                        short[] rootSlotCosts = HotPotionPolicy.BuildRootSlotCosts(
+                            root, in rootHotState, root.HotRoot.Rules, policy.PotionStrategy.Thresholds);
+                        rootHotPolicy = new HotSearchPolicy(
+                            root, damage, policy, root.HotRoot.Rules, in rootHotState, rootSlotCosts);
+                        potionLedger = new NativePotionReplayLedger(player, root.HotRoot.Rules, in rootHotPolicy);
                         fightTheftPolicy = theftPolicy;
-                        hasRootHotPolicy = true;
                     }
 
                     Stopwatch sw = Stopwatch.StartNew();
@@ -2006,19 +1994,6 @@ internal static class SpecBatchEvaluator
                             drifted = true;
                             break;
                         }
-                        if ((uint)action.PotionSlot < (uint)rootSlotCosts.Length)
-                        {
-                            ushort bit = (ushort)(1 << action.PotionSlot);
-                            if ((rootOccupiedMask & ~rootConsumedMask & bit) != 0)
-                            {
-                                rootConsumedMask |= bit;
-                                if (rootSlotCosts[action.PotionSlot] > 0)
-                                {
-                                    rootOptionalPaidRawHpCost += rootSlotCosts[action.PotionSlot];
-                                    rootOptionalPaidCount++;
-                                }
-                            }
-                        }
                         liveAction = RealCombatAction.UsePotion(potion, target);
                         fightPotionsUsed++;
                         potionsUsedIds.Add(potion.Id.Entry);
@@ -2052,8 +2027,6 @@ internal static class SpecBatchEvaluator
                             drifted = true;
                             break;
                         }
-                        if (string.Equals(action.CardId, "ALCHEMIZE", StringComparison.Ordinal))
-                            alchemizeCount++;
                         liveAction = RealCombatAction.PlayCard(card, target);
                         activeTurnAcc.CardsPlayed++;
                         activeTurnAcc.CardsPlayedIds.Add(card.Id.Entry);
@@ -2090,7 +2063,8 @@ internal static class SpecBatchEvaluator
                         using (RunManager.Instance.CardSelectorStack.PushSelector(player, actionSelector))
                         {
                             _ = RealCombatDriver.RunRealCombatAction(
-                                loop, combat, liveAction, externalErrorProbe: () => actionSelector.LastError);
+                                loop, combat, liveAction, externalErrorProbe: () => actionSelector.LastError,
+                                potionLedger: potionLedger);
                         }
                     }
                     catch (Exception ex) when (PlayerBeatReplayRunner.FindInner<NativeChoicePlanMismatchException>(ex) != null)
@@ -2177,7 +2151,8 @@ internal static class SpecBatchEvaluator
         int hpLoss = Math.Max(0, startHp - (endHp - deathSaveHpRestored));
         int finalGrossHpLoss = Math.Max(hpLoss, grossHpLoss);
 
-        int postCombatHeal = hasRootHotPolicy
+        (int potionInventoryHp, int netPotionCostCenti) = potionLedger?.Settle(finalOutcome) ?? default;
+        int postCombatHeal = potionLedger != null
             ? HotRouteQuality.RankedPostCombatRelicHeal(rootHotPolicy.PostCombatRelicHeal, won, endHp, endMaxHp)
             : 0;
         int netHpDeltaCenti = HotRouteQuality.ComputeNetPersistentHpDeltaCenti(
@@ -2188,13 +2163,9 @@ internal static class SpecBatchEvaluator
             initialPlayerMaxHp: startMaxHp,
             deathSaveHpRestored: deathSaveHpRestored,
             growthHpCredit: 0,
-            bossHpRelief: hasRootHotPolicy ? rootHotPolicy.StrategicBossHpRelief : BossHpRelief.None,
-            ignoreLongTermRewards: false);
-        int endEmptySlots = player.PotionSlots.Count(static p => p == null);
-        int netPotionCostCenti = hasRootHotPolicy
-            ? HotPotionPolicy.ComputeNetPotionOpportunityCostCenti(
-                rootOptionalPaidRawHpCost, rootOptionalPaidCount, alchemizeCount, endEmptySlots, in rootHotPolicy)
-            : rootOptionalPaidRawHpCost * HotSearchConstants.HpFixedScale;
+            bossHpRelief: potionLedger != null ? rootHotPolicy.StrategicBossHpRelief : BossHpRelief.None,
+            ignoreLongTermRewards: false,
+            potionInventoryCreditHp: potionInventoryHp);
         int strategicDeficit = HotRouteQuality.RoundCentiToHp(-netHpDeltaCenti);
         int potionStrategicCost = netPotionCostCenti > 0
             ? Math.Max(1, HotRouteQuality.RoundCentiToHp(netPotionCostCenti))

@@ -758,8 +758,6 @@ internal sealed class HotParallelExpander : IDisposable
                 int missNetPotionCostCenti = HotPotionPolicy.ComputeNetPotionOpportunityCostCenti(
                     missParent.PotionStrategicCost,
                     missParent.OptionalPaidPotionCount,
-                    staged.Summary.AlchemizeCount,
-                    staged.Summary.EmptyPotionSlots,
                     in policy);
 
                 _standPatCache[missParent.Hash] = new HotStandPatResult(
@@ -809,8 +807,6 @@ internal sealed class HotParallelExpander : IDisposable
                 int parentNetPotionCostCenti = HotPotionPolicy.ComputeNetPotionOpportunityCostCenti(
                     parent.PotionStrategicCost,
                     parent.OptionalPaidPotionCount,
-                    summary.AlchemizeCount,
-                    summary.EmptyPotionSlots,
                     in policy);
                 if (parentNetPotionCostCenti != cached.CachedNetPotionCostCenti)
                 {
@@ -1034,8 +1030,6 @@ internal sealed class HotParallelExpander : IDisposable
         int netPotionCostCenti = HotPotionPolicy.ComputeNetPotionOpportunityCostCenti(
             parent.PotionStrategicCost,
             parent.OptionalPaidPotionCount,
-            summary.AlchemizeCount,
-            summary.EmptyPotionSlots,
             in policy);
 
         HotEvaluator.EvaluateState(
@@ -2271,8 +2265,6 @@ internal sealed class HotParallelExpander : IDisposable
         int netPotionCostCenti = HotPotionPolicy.ComputeNetPotionOpportunityCostCenti(
             nextPotionCost,
             nextOptionalPaid,
-            parent.AlchemizeCount,
-            parent.EmptyPotionSlots,
             in policy);
 
         if (isOptional)
@@ -2788,8 +2780,6 @@ internal sealed class HotParallelExpander : IDisposable
         int netPotionCostCenti = HotPotionPolicy.ComputeNetPotionOpportunityCostCenti(
             nextPotionCost,
             nextOptionalPaid,
-            summary.AlchemizeCount,
-            summary.EmptyPotionSlots,
             in policy);
 
         if (HotEvaluator.IsPrunedByCertifiedIncumbent(
@@ -3062,8 +3052,6 @@ internal sealed class HotParallelExpander : IDisposable
         int netPotionCostCenti = HotPotionPolicy.ComputeNetPotionOpportunityCostCenti(
             nextPotionCost,
             nextOptionalPaid,
-            cand.Summary.AlchemizeCount,
-            cand.Summary.EmptyPotionSlots,
             in policy);
 
         HotMiniRolloutResult probe = HotRolloutEvaluator.EvaluateChoiceProbe(
@@ -3572,8 +3560,6 @@ internal sealed class HotParallelExpander : IDisposable
         int netPotionCostCenti = HotPotionPolicy.ComputeNetPotionOpportunityCostCenti(
             nextPotionCost,
             nextOptionalPaid,
-            summary.AlchemizeCount,
-            summary.EmptyPotionSlots,
             in policy);
 
         if (HotEvaluator.IsPrunedByCertifiedIncumbent(

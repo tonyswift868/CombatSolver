@@ -981,8 +981,6 @@ internal sealed class HotRolloutEvaluator : IDisposable
         int netPotionCostCenti = HotPotionPolicy.ComputeNetPotionOpportunityCostCenti(
             parent.PotionStrategicCost,
             parent.OptionalPaidPotionCount,
-            summary.AlchemizeCount,
-            summary.EmptyPotionSlots,
             in policy);
 
         // Strict Victory gate (#287): NEVER treat EventDefeat / BattlewornDummyTimedOut as Victory!
@@ -3555,8 +3553,6 @@ internal sealed class HotRolloutEvaluator : IDisposable
                     int netPotionCostCenti = HotPotionPolicy.ComputeNetPotionOpportunityCostCenti(
                         parentNode.PotionStrategicCost,
                         parentNode.OptionalPaidPotionCount,
-                        summary.AlchemizeCount,
-                        summary.EmptyPotionSlots,
                         in policy);
 
                     HotEvaluator.EvaluateState(

@@ -697,79 +697,16 @@ internal static class TeacherDataExporter
         public required int[] Loser { get; init; }
     }
 
-    private struct PotionTracker
-    {
-        public ushort RootOccupiedMask;
-        public ushort RootConsumedMask;
-        public int OptionalPaidRawHpCost;
-        public int OptionalPaidCount;
-
-        public readonly int ComputeNetPotionCostCenti(in CombatHotState state, in HotSearchPolicy policy)
-        {
-            int emptySlots = 0;
-            int slotCount = Math.Min((int)state.PotionSlotCount, HotLimits.MaxPotions);
-            for (int i = 0; i < slotCount; i++)
-            {
-                if (state.Potions[i] == 0)
-                    emptySlots++;
-            }
-            int alchemizeCount = state.Growth[4];
-            return HotPotionPolicy.ComputeNetPotionOpportunityCostCenti(
-                OptionalPaidRawHpCost,
-                OptionalPaidCount,
-                alchemizeCount,
-                emptySlots,
-                in policy);
-        }
-
-        public void RecordPotionAction(
-            in CombatHotState stateBefore,
-            int slot,
-            HotRules rules,
-            short[] rootSlotCosts,
-            in HotSearchPolicy policy)
-        {
-            if ((uint)slot >= HotLimits.MaxPotions || (uint)slot >= (uint)stateBefore.PotionSlotCount)
-                return;
-            ushort pDefId = stateBefore.Potions[slot];
-            if (pDefId == 0 || pDefId >= rules.Potions.Length)
-                return;
-
-            ushort slotBit = (ushort)(1 << slot);
-            if ((stateBefore.CombatGeneratedPotionMask & slotBit) != 0)
-                return;
-            if ((RootOccupiedMask & ~RootConsumedMask & slotBit) == 0)
-                return;
-
-            RootConsumedMask |= slotBit;
-            if ((policy.ForcedPotionSlotMask & slotBit) != 0)
-                return;
-
-            short cost = (uint)slot < (uint)rootSlotCosts.Length && rootSlotCosts[slot] >= 0
-                ? rootSlotCosts[slot]
-                : HotPotionPolicy.ComputePotionDefCost(
-                    rules.Potions[pDefId],
-                    policy.HasRenewablePotionShapedRock,
-                    policy.InitialPlayerMaxHp,
-                    policy.PotionThresholds);
-            if (cost > 0)
-            {
-                OptionalPaidRawHpCost += cost;
-                OptionalPaidCount++;
-            }
-        }
-    }
-
     private sealed class DivergenceSeed(
         CombatHotState state,
         HotColdSidecar? cold,
-        PotionTracker potions,
+        PotionReplayLedger potions,
         int stepIdx,
         bool skipGreedyCompletion)
     {
         public CombatHotState State = state;
         public readonly HotColdSidecar? Cold = cold;
-        public readonly PotionTracker Potions = potions;
+        public readonly PotionReplayLedger Potions = potions;
         public readonly int StepIdx = stepIdx;
         public readonly bool SkipGreedyCompletion = skipGreedyCompletion;
     }
@@ -1217,7 +1154,7 @@ internal static class TeacherDataExporter
         HotSearchPolicy hotPolicy = new(root, damage, teacherPolicy, rules, in curState, rootSlotCosts);
         HotEvalLookup evalLookup = new(rules);
 
-        PotionTracker curPotions = CreateRootPotionTracker(in curState);
+        PotionReplayLedger curPotions = default;
 
         // Handle optional root TurnSetup edge before Turn 1 Play actions.
         if (HotCombatEngine.HasPendingTurnSetup(in curState))
@@ -1259,12 +1196,12 @@ internal static class TeacherDataExporter
             List<DivergenceSeed> divergenceSeeds = [];
             CombatHotState teacherPreEndState = default;
             HotColdSidecar? teacherPreEndCold = null;
-            PotionTracker teacherPreEndPotions = default;
+            PotionReplayLedger teacherPreEndPotions = default;
             bool hasTeacherPreEnd = false;
 
             CombatHotState teacherPostEndState = default;
             HotColdSidecar? teacherPostEndCold = null;
-            PotionTracker teacherPostEndPotions = default;
+            PotionReplayLedger teacherPostEndPotions = default;
             bool hasTeacherPostEnd = false;
 
             bool replayOk = true;
@@ -1300,10 +1237,7 @@ internal static class TeacherDataExporter
                 // Execute Teacher's chosen action on a copy first so parent state stays intact for sibling enumeration.
                 CombatHotState nextState = curState;
                 HotColdSidecar? nextCold = curCold;
-                PotionTracker nextPotions = curPotions;
-                if (winnerAction.Kind == HotActionKind.UsePotion)
-                    nextPotions.RecordPotionAction(in curState, winnerAction.SlotOrHandIdx, rules, rootSlotCosts, in hotPolicy);
-
+                PotionReplayLedger nextPotions = curPotions;
                 List<PlanCardChoice> plannedChoices = CollectPlannedChoices(planAction);
                 if (!TryReplayActionWithPlannedChoices(
                     ref nextState, ref nextCold, rules, replayScratch, winnerAction, plannedChoices, choiceOptBuf))
@@ -1311,6 +1245,9 @@ internal static class TeacherDataExporter
                     replayOk = false;
                     break;
                 }
+
+                if (winnerAction.Kind == HotActionKind.UsePotion)
+                    nextPotions.RecordUse(in curState, in nextState, winnerAction.SlotOrHandIdx, rules, in hotPolicy);
 
                 // Snapshot pre-EndTurn & post-EndTurn states along Teacher's route.
                 if (winnerAction.Kind == HotActionKind.EndTurn)
@@ -1346,7 +1283,7 @@ internal static class TeacherDataExporter
 
                 if (winnerStayedInTurn)
                 {
-                    int wPotCenti = nextPotions.ComputeNetPotionCostCenti(in nextState, in hotPolicy);
+                    int wPotCenti = nextPotions.NetCostCenti(in hotPolicy);
                     winnerStepFeatures = ExtractFeatureArray(in nextState, nextCold, rules, in evalLookup, wPotCenti);
                     winnerStepEval = EvaluateHotScore(in nextState, nextCold, rules, in hotPolicy, in evalLookup, wPotCenti, globalStepIndex + 1);
                 }
@@ -1396,14 +1333,10 @@ internal static class TeacherDataExporter
 
                     CombatHotState sibState = curState;
                     HotColdSidecar? sibCold = curCold;
-                    PotionTracker sibPotions = curPotions;
-                    if (sibAction.Kind == HotActionKind.UsePotion)
-                        sibPotions.RecordPotionAction(in curState, sibAction.SlotOrHandIdx, rules, rootSlotCosts, in hotPolicy);
-
+                    PotionReplayLedger sibPotions = curPotions;
                     if (!TryExecuteActionGreedyChoices(
                         ref sibState, ref sibCold, rules, in hotPolicy, in evalLookup,
-                        sibPotions.ComputeNetPotionCostCenti(in sibState, in hotPolicy),
-                        globalStepIndex + 1, replayScratch, sibAction, choiceOptBuf))
+                        ref sibPotions, globalStepIndex + 1, replayScratch, sibAction, choiceOptBuf))
                     {
                         continue;
                     }
@@ -1418,7 +1351,7 @@ internal static class TeacherDataExporter
                         HotHash128 sibHash = ComputeStateHash(in sibState, sibCold, packBuf);
                         if (seenStepHashes.Add(sibHash))
                         {
-                            int sPotCenti = sibPotions.ComputeNetPotionCostCenti(in sibState, in hotPolicy);
+                            int sPotCenti = sibPotions.NetCostCenti(in hotPolicy);
                             int[] sibFeatures = ExtractFeatureArray(in sibState, sibCold, rules, in evalLookup, sPotCenti);
                             if (!AreFeaturesIdentical(winnerStepFeatures, sibFeatures))
                             {
@@ -1520,11 +1453,11 @@ internal static class TeacherDataExporter
         int turn,
         in CombatHotState teacherPreEndState,
         HotColdSidecar? teacherPreEndCold,
-        PotionTracker teacherPreEndPotions,
+        PotionReplayLedger teacherPreEndPotions,
         bool hasTeacherPostEnd,
         in CombatHotState teacherPostEndState,
         HotColdSidecar? teacherPostEndCold,
-        PotionTracker teacherPostEndPotions,
+        PotionReplayLedger teacherPostEndPotions,
         List<DivergenceSeed> divergenceSeeds,
         HotRules rules,
         in HotSearchPolicy hotPolicy,
@@ -1539,7 +1472,7 @@ internal static class TeacherDataExporter
         StreamWriter writer,
         SplitStats stats)
     {
-        int wPrePot = teacherPreEndPotions.ComputeNetPotionCostCenti(in teacherPreEndState, in hotPolicy);
+        int wPrePot = teacherPreEndPotions.NetCostCenti(in hotPolicy);
         HotHash128 wPreHash = ComputeStateHash(in teacherPreEndState, teacherPreEndCold, packBuf);
         int[] wPreFeat = ExtractFeatureArray(in teacherPreEndState, teacherPreEndCold, rules, in evalLookup, wPrePot);
         long wPreEval = EvaluateHotScore(in teacherPreEndState, teacherPreEndCold, rules, in hotPolicy, in evalLookup, wPrePot, 10);
@@ -1549,7 +1482,7 @@ internal static class TeacherDataExporter
         long wPostEval = 0;
         if (hasTeacherPostEnd)
         {
-            int wPostPot = teacherPostEndPotions.ComputeNetPotionCostCenti(in teacherPostEndState, in hotPolicy);
+            int wPostPot = teacherPostEndPotions.NetCostCenti(in hotPolicy);
             wPostHash = ComputeStateHash(in teacherPostEndState, teacherPostEndCold, packBuf);
             wPostFeat = ExtractFeatureArray(in teacherPostEndState, teacherPostEndCold, rules, in evalLookup, wPostPot);
             wPostEval = EvaluateHotScore(in teacherPostEndState, teacherPostEndCold, rules, in hotPolicy, in evalLookup, wPostPot, 11);
@@ -1567,7 +1500,7 @@ internal static class TeacherDataExporter
             DivergenceSeed seed = divergenceSeeds[i];
             CombatHotState preState = seed.State;
             HotColdSidecar? preCold = seed.Cold;
-            PotionTracker seedPotions = seed.Potions;
+            PotionReplayLedger seedPotions = seed.Potions;
             int seedStep = seed.StepIdx;
 
             if (!seed.SkipGreedyCompletion)
@@ -1575,14 +1508,13 @@ internal static class TeacherDataExporter
                 // Greedily complete the alternative sibling's remaining Turn-t actions using current HotEvaluator.
                 CompleteTurnGreedily(
                     ref preState, ref preCold, turn, rules, in hotPolicy, in evalLookup,
-                    seedPotions.ComputeNetPotionCostCenti(in preState, in hotPolicy),
-                    scratch, actionBuf, choiceOptBuf);
+                    seedPotions, scratch, actionBuf, choiceOptBuf);
             }
 
             if (preState.TerminalOutcome != HotCombatOutcome.Ongoing || preState.PlayerTurnNumber != turn)
                 continue;
 
-            int sPrePot = seedPotions.ComputeNetPotionCostCenti(in preState, in hotPolicy);
+            int sPrePot = seedPotions.NetCostCenti(in hotPolicy);
             HotHash128 sPreHash = ComputeStateHash(in preState, preCold, packBuf);
             if (seenPreHashes.Add(sPreHash))
             {
@@ -1604,7 +1536,7 @@ internal static class TeacherDataExporter
 
             if (!TryExecuteActionGreedyChoices(
                 ref postState, ref postCold, rules, in hotPolicy, in evalLookup,
-                sPrePot, seedStep + 2, scratch, HotAction.EndTurn(), choiceOptBuf))
+                ref seedPotions, seedStep + 2, scratch, HotAction.EndTurn(), choiceOptBuf))
             {
                 continue;
             }
@@ -1612,7 +1544,7 @@ internal static class TeacherDataExporter
             if (postState.TerminalOutcome != HotCombatOutcome.Ongoing || postState.PlayerTurnNumber != turn + 1)
                 continue;
 
-            int sPostPot = seedPotions.ComputeNetPotionCostCenti(in postState, in hotPolicy);
+            int sPostPot = seedPotions.NetCostCenti(in hotPolicy);
             HotHash128 sPostHash = ComputeStateHash(in postState, postCold, packBuf);
             if (seenPostHashes.Add(sPostHash))
             {
@@ -1701,13 +1633,14 @@ internal static class TeacherDataExporter
         HotRules rules,
         in HotSearchPolicy hotPolicy,
         in HotEvalLookup evalLookup,
-        int netPotionCostCenti,
+        PotionReplayLedger potions,
         HotExecScratch scratch,
         HotAction[] actionBuf,
         HotChoiceSelection[] choiceOptBuf)
     {
         const int MaxGreedySteps = 12;
         const int MaxCardActionsPerStep = 16;
+        int netPotionCostCenti = potions.NetCostCenti(in hotPolicy);
 
         for (int step = 0; step < MaxGreedySteps; step++)
         {
@@ -1742,7 +1675,7 @@ internal static class TeacherDataExporter
                 HotColdSidecar? candCold = cold;
                 if (!TryExecuteActionGreedyChoices(
                     ref cand, ref candCold, rules, in hotPolicy, in evalLookup,
-                    netPotionCostCenti, step + 1, scratch, act, choiceOptBuf))
+                    ref potions, step + 1, scratch, act, choiceOptBuf))
                 {
                     continue;
                 }
@@ -1774,7 +1707,7 @@ internal static class TeacherDataExporter
         HotRules rules,
         in HotSearchPolicy hotPolicy,
         in HotEvalLookup evalLookup,
-        int netPotionCostCenti,
+        ref PotionReplayLedger potions,
         int actionCount,
         HotExecScratch scratch,
         HotAction action,
@@ -1793,6 +1726,8 @@ internal static class TeacherDataExporter
 
             if (!res.NeedsChoice)
             {
+                if (action.Kind == HotActionKind.UsePotion)
+                    potions.RecordUse(in state, in probe, action.SlotOrHandIdx, rules, in hotPolicy);
                 state = probe;
                 cold = probeCold;
                 return true;
@@ -1818,8 +1753,11 @@ internal static class TeacherDataExporter
                     ref optState, ref optCold, rules, scratch, action, chosen[..(chosenCount + 1)]);
                 if (!optRes.Executed && !optRes.NeedsChoice)
                     continue;
-                long optScore = EvaluateHotScore(
-                    in optState, optCold, rules, in hotPolicy, in evalLookup, netPotionCostCenti, actionCount);
+                PotionReplayLedger optPotions = potions;
+                if (action.Kind == HotActionKind.UsePotion)
+                    optPotions.RecordUse(in state, in optState, action.SlotOrHandIdx, rules, in hotPolicy);
+                long optScore = EvaluateHotScore(in optState, optCold, rules, in hotPolicy, in evalLookup,
+                    optPotions.NetCostCenti(in hotPolicy), actionCount);
                 if (optScore > bestScore)
                 {
                     bestScore = optScore;
@@ -2179,18 +2117,6 @@ internal static class TeacherDataExporter
         if (action.TurnStartChoices is { Count: > 0 } turnStart)
             list.AddRange(turnStart);
         return list;
-    }
-
-    private static PotionTracker CreateRootPotionTracker(in CombatHotState rootState)
-    {
-        ushort occupied = 0;
-        int slotCount = Math.Min((int)rootState.PotionSlotCount, HotLimits.MaxPotions);
-        for (int s = 0; s < slotCount; s++)
-        {
-            if (rootState.Potions[s] != 0)
-                occupied |= (ushort)(1 << s);
-        }
-        return new PotionTracker { RootOccupiedMask = occupied };
     }
 
     private static int[] ExtractFeatureArray(

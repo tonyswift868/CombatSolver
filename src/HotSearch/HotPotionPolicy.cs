@@ -344,11 +344,6 @@ internal static class HotPotionPolicy
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int ComputeNetPotionOpportunityCostCenti(
-        int optionalPaidRawHpCost, int optionalPaidCount, int alchemizeCount, int endEmptyPotionSlots,
-        in HotSearchPolicy policy)
-        => ComputeNetPotionOpportunityCostCenti(optionalPaidRawHpCost, optionalPaidCount, in policy);
-
-    public static int ComputeNetPotionOpportunityCostCenti(
         int optionalPaidRawHpCost, int optionalPaidCount, in HotSearchPolicy policy)
         => policy.EncounterBossHpRelief == BossHpRelief.RunEnding
             ? optionalPaidCount * HotSearchConstants.RunEndingPotionTieBreakCenti

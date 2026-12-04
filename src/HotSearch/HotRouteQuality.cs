@@ -784,8 +784,6 @@ internal static class HotRouteQuality
         int netPotionCostCenti = HotPotionPolicy.ComputeNetPotionOpportunityCostCenti(
             node.PotionStrategicCost,
             node.OptionalPaidPotionCount,
-            node.AlchemizeCount,
-            node.EmptyPotionSlots,
             in policy);
 
         int strategicDeficitWholeHp = RoundCentiToHp(-netHpDeltaCenti);

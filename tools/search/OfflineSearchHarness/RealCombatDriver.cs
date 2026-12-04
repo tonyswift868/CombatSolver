@@ -322,12 +322,31 @@ internal static class RealCombatDriver
         CombatState combat,
         RealCombatAction action,
         TimeSpan? timeout = null,
-        Func<Exception?>? externalErrorProbe = null)
+        Func<Exception?>? externalErrorProbe = null,
+        NativePotionReplayLedger? potionLedger = null)
     {
         Player player = LocalContext.GetMe(combat)
             ?? throw new InvalidOperationException("实机战斗缺少本地玩家。");
         PlayerCombatState pcs = player.PlayerCombatState
             ?? throw new InvalidOperationException("实机战斗缺少 PlayerCombatState。");
+
+        int potionSlot = -1;
+        CombatHotState potionBefore = default;
+        if (potionLedger != null && action.Kind == RealCombatActionKind.UsePotion)
+        {
+            potionSlot = Enumerable.Range(0, player.PotionSlots.Count)
+                .FirstOrDefault(slot => ReferenceEquals(player.PotionSlots[slot], action.Potion), -1);
+            if (potionSlot < 0)
+                throw new InvalidOperationException("The native potion action has no belt slot.");
+            potionBefore = potionLedger.CaptureBelt();
+        }
+
+        HotCombatOutcome Complete(HotCombatOutcome outcome)
+        {
+            if (potionSlot >= 0)
+                potionLedger!.RecordUse(in potionBefore, potionSlot, outcome);
+            return outcome;
+        }
 
         int turnBefore = pcs.TurnNumber;
         ActionExecutor executor = RunManager.Instance.ActionExecutor;
@@ -399,7 +418,7 @@ internal static class RealCombatDriver
                 if (!CombatManager.Instance.IsInProgress && !CombatManager.Instance.IsEnding && queueIdle)
                 {
                     loop.DrainPending();
-                    return GetLiveOutcome(combat);
+                    return Complete(GetLiveOutcome(combat));
                 }
 
                 // 战斗仍在继续，检查是否到达安全的玩家出牌边界
@@ -418,7 +437,7 @@ internal static class RealCombatDriver
                         if (!executor.IsRunning && executor.FinishedExecutingActions().IsCompleted)
                         {
                             if (!CombatManager.Instance.IsInProgress && !CombatManager.Instance.IsEnding)
-                                return GetLiveOutcome(combat);
+                                return Complete(GetLiveOutcome(combat));
                             if (CombatManager.Instance.IsInProgress
                                 && !CombatManager.Instance.IsOverOrEnding
                                 && combat.CurrentSide == CombatSide.Player
@@ -426,7 +445,7 @@ internal static class RealCombatDriver
                                 && !CombatManager.Instance.PlayerActionsDisabled
                                 && !CombatManager.Instance.IsPlayerReadyToEndTurn(player))
                             {
-                                return HotCombatOutcome.Ongoing;
+                                return Complete(HotCombatOutcome.Ongoing);
                             }
                         }
                     }
