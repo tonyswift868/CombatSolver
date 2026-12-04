@@ -1,6 +1,6 @@
 use crate::commands::card;
 use crate::content_dispatch::ContentDispatcher;
-use crate::continuation::{ContinuationFrame, DrawStage};
+use crate::continuation::{ContinuationFrame, DrawCompletion, DrawStage};
 use crate::error::KernelError;
 use crate::hooks;
 use crate::ordering;
@@ -606,7 +606,7 @@ pub fn draw_and_discard_nonzero_cost(
     content: &dyn ContentDispatcher,
     count: i32,
 ) -> Result<(), KernelError> {
-    resume_draw(state, content, count, false, DrawStage::Start, Some(Vec::new()))?;
+    resume_draw(state, content, count, false, DrawStage::Start, DrawCompletion::DiscardNonzeroCost(Vec::new()))?;
     Ok(())
 }
 
@@ -638,7 +638,17 @@ pub fn draw(
     count: i32,
     from_hand_draw: bool,
 ) -> Result<SmallVec<[CardHandle; 10]>, KernelError> {
-    resume_draw(state, content, count, from_hand_draw, DrawStage::Start, None)
+    resume_draw(state, content, count, from_hand_draw, DrawStage::Start, DrawCompletion::Ignore)
+}
+
+/// A suspended draw delivers its actual cards to the enclosing card's resume step.
+pub fn draw_for_card(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+    count: i32,
+) -> Result<Option<SmallVec<[CardHandle; 10]>>, KernelError> {
+    let drawn = resume_draw(state, content, count, false, DrawStage::Start, DrawCompletion::ReturnToCard(Vec::new()))?;
+    Ok(state.pending.is_none().then_some(drawn))
 }
 
 pub(crate) fn resume_draw(
@@ -647,9 +657,9 @@ pub(crate) fn resume_draw(
     count: i32,
     from_hand_draw: bool,
     stage: DrawStage,
-    mut nonzero_draw_discard: Option<Vec<CardHandle>>,
+    mut completion: DrawCompletion,
 ) -> Result<SmallVec<[CardHandle; 10]>, KernelError> {
-    let (drawn, remaining_draws, stage) = if state.pending.is_some() {
+    let (mut drawn, remaining_draws, stage) = if state.pending.is_some() {
         (SmallVec::new(), count, stage)
     } else if count <= 0
         || hooks::is_over_or_ending_checked(state, content)?
@@ -662,7 +672,7 @@ pub(crate) fn resume_draw(
     };
 
     if let Some(pending) = state.pending.as_mut() {
-        if let Some(cards) = &mut nonzero_draw_discard {
+        if let DrawCompletion::DiscardNonzeroCost(cards) | DrawCompletion::ReturnToCard(cards) = &mut completion {
             cards.extend_from_slice(&drawn);
         }
         // A hook can start a second draw. Each invocation resumes only its own draw loop.
@@ -670,15 +680,22 @@ pub(crate) fn resume_draw(
             remaining_draws,
             from_hand_draw,
             stage,
-            nonzero_draw_discard,
+            completion,
         });
-    } else if let Some(mut cards) = nonzero_draw_discard {
-        if cards.is_empty() {
-            discard_nonzero_cost_draws(state, content, &drawn)?;
-        } else {
-            cards.extend_from_slice(&drawn);
-            discard_nonzero_cost_draws(state, content, &cards)?;
-        }
+        return Ok(drawn);
+    }
+
+    let (mut prior, discard) = match completion {
+        DrawCompletion::Ignore => return Ok(drawn),
+        DrawCompletion::DiscardNonzeroCost(cards) => (cards, true),
+        DrawCompletion::ReturnToCard(cards) => (cards, false),
+    };
+    if !prior.is_empty() {
+        prior.extend_from_slice(&drawn);
+        drawn = SmallVec::from_vec(prior);
+    }
+    if discard {
+        discard_nonzero_cost_draws(state, content, &drawn)?;
     }
     Ok(drawn)
 }

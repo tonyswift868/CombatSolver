@@ -2,7 +2,7 @@ use crate::commands::autoplay::PrepaidXCapture;
 use crate::commands::{card_pile, card_select, orb, potion};
 use crate::content_dispatch::{CardPlayContext, ContentDispatcher};
 use crate::continuation::{
-    CardPlayResources, ContinuationFrame, PendingContinuation, StepOutcome,
+    CardPlayResources, ContinuationFrame, DrawCompletion, PendingContinuation, StepOutcome,
 };
 use crate::error::KernelError;
 use crate::hooks;
@@ -1874,11 +1874,21 @@ impl CombatEngine {
                     remaining_draws,
                     from_hand_draw,
                     stage,
-                    nonzero_draw_discard,
+                    completion,
                 } => {
-                    card_pile::resume_draw(
-                        state, content, remaining_draws, from_hand_draw, stage, nonzero_draw_discard,
+                    let return_to_card = matches!(completion, DrawCompletion::ReturnToCard(_));
+                    let drawn = card_pile::resume_draw(
+                        state, content, remaining_draws, from_hand_draw, stage, completion,
                     )?;
+                    if return_to_card && state.pending.is_none() {
+                        let Some(parent @ ContinuationFrame::CardPlayResume { .. }) = outer.pop() else {
+                            return Err(KernelError::InvalidState("draw result requires a parent card step".to_owned()));
+                        };
+                        let outcome = Self::resume_card_play_frame(state, content, parent, &drawn)?;
+                        if matches!(outcome, StepOutcome::CombatEnded { .. }) {
+                            return Ok(outcome);
+                        }
+                    }
                 }
                 ContinuationFrame::FinishHandDrawResume {
                     is_extra_turn,

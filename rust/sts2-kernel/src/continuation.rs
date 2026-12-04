@@ -53,6 +53,13 @@ pub enum DrawStage {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DrawCompletion {
+    Ignore,
+    DiscardNonzeroCost(Vec<CardHandle>),
+    ReturnToCard(Vec<CardHandle>),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ResumableHook {
     AfterCardPlayed {
         ctx: crate::content_dispatch::CardPlayContext,
@@ -112,7 +119,7 @@ pub enum ContinuationFrame {
         remaining_draws: i32,
         from_hand_draw: bool,
         stage: DrawStage,
-        nonzero_draw_discard: Option<Vec<CardHandle>>,
+        completion: DrawCompletion,
     },
     FinishHandDrawResume {
         is_extra_turn: bool,
@@ -204,9 +211,12 @@ impl ContinuationFrame {
             Self::AfterCardDrawnResume { card: drawn, remaining_listeners, .. } => {
                 *drawn == card || remaining_listeners.iter().any(listener_matches)
             }
-            Self::DrawResume { nonzero_draw_discard, .. } => {
-                nonzero_draw_discard.as_ref().is_some_and(|cards| cards.contains(&card))
-            }
+            Self::DrawResume { completion, .. } => match completion {
+                DrawCompletion::Ignore => false,
+                DrawCompletion::DiscardNonzeroCost(cards) | DrawCompletion::ReturnToCard(cards) => {
+                    cards.contains(&card)
+                }
+            },
             Self::CardSelectResume { source_card, .. } => *source_card == card,
             Self::AutoPlayResume { remaining_cards, .. } => remaining_cards.contains(&card),
             Self::DiscardResume { remaining_cards, sly_cards, .. } => {

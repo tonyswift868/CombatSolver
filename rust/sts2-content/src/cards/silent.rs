@@ -165,6 +165,7 @@ fn create_shivs_in_hand(
 const AFTER_DISCARD: u8 = 2;
 const SELECT_ONE_DISCARD: u8 = 3;
 const SELECT_TWO_DISCARDS: u8 = 4;
+const AFTER_DRAW: u8 = 5;
 
 fn add_local_energy_modifier(
     state: &mut BattleState,
@@ -512,22 +513,18 @@ pub fn on_play(
             Ok(CardPlayOutcome::default())
         }
         CardId::EscapePlan => {
-            let drawn = card_pile::draw(state, content, 1, false)?;
-            if let Some(&drawn_h) = drawn.first() {
-                if state.card(drawn_h).is_some()
-                    && content.card_resolved_type(state, drawn_h)? == CardType::Skill
-                {
-                    let blk = Dec::from_i32(if upg { 5 } else { 3 });
-                    block::gain_block(state, content, owner, blk, ValueProp::MOVE, src, Some(*ctx))?;
-                }
-            }
-            Ok(CardPlayOutcome::default())
+            let Some(drawn) = card_pile::draw_for_card(state, content, 1)? else {
+                return Ok(CardPlayOutcome::resume_after_child(AFTER_DRAW));
+            };
+            on_play_resume(content, state, ctx, &drawn, AFTER_DRAW)
         }
         CardId::Expertise => {
             let draw_count = if upg { 3 } else { 2 };
-            let _ = card_pile::draw(state, content, draw_count, false)?;
-            power::apply(state, content, PowerId::RetainHandPower, owner, Dec::ONE, Some(owner), src)?;
-            Ok(CardPlayOutcome::default())
+            card_pile::draw(state, content, draw_count, false)?;
+            if state.pending.is_some() {
+                return Ok(CardPlayOutcome::resume_after_child(AFTER_DRAW));
+            }
+            on_play_resume(content, state, ctx, &[], AFTER_DRAW)
         }
         CardId::Expose => {
             let target = require_target(ctx, "Expose")?;
@@ -1079,6 +1076,19 @@ pub fn on_play_resume(
         .ok_or_else(|| KernelError::InvalidState("missing card".to_owned()))?;
     let owner = state.player.creature_handle;
     match card.id {
+        CardId::EscapePlan => {
+            if let Some(&drawn) = selected.first() {
+                if state.card(drawn).is_some() && content.card_resolved_type(state, drawn)? == CardType::Skill {
+                    let blk = Dec::from_i32(if card.upgrade_level > 0 { 5 } else { 3 });
+                    block::gain_block(state, content, owner, blk, ValueProp::MOVE, Some(ctx.card), Some(*ctx))?;
+                }
+            }
+            Ok(CardPlayOutcome::default())
+        }
+        CardId::Expertise => {
+            power::apply(state, content, PowerId::RetainHandPower, owner, Dec::ONE, Some(owner), Some(ctx.card))?;
+            Ok(CardPlayOutcome::default())
+        }
         CardId::Acrobatics | CardId::DaggerThrow | CardId::Prepared | CardId::Survivor => {
             if matches!(resume_step, SELECT_ONE_DISCARD | SELECT_TWO_DISCARDS) {
                 let count = if resume_step == SELECT_ONE_DISCARD { 1 } else { 2 };

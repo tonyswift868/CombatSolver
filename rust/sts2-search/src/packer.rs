@@ -5,7 +5,7 @@ use std::sync::Arc;
 use sts2_kernel::content_dispatch::{CardPlayContext, HookListener};
 use sts2_kernel::continuation::{
     CardPlayResources, CardSelectActionKind, ChoiceRequest, ChoiceTiming, ContinuationFrame,
-    DrawStage, PendingContinuation, ResumableHook,
+    DrawCompletion, DrawStage, PendingContinuation, ResumableHook,
 };
 use sts2_kernel::state::{
     compute_card_fast_hash_word, intern_str, sym_str, AfflictionInst, ArrowSlotInst, BattleState, CardExtension,
@@ -2003,7 +2003,7 @@ fn write_pending(w: &mut ByteWriter<'_>, pending: &Option<PendingContinuation>) 
                 remaining_draws,
                 from_hand_draw,
                 stage,
-                nonzero_draw_discard,
+                completion,
             } => {
                 w.u8(13);
                 w.i32(*remaining_draws);
@@ -2013,9 +2013,16 @@ fn write_pending(w: &mut ByteWriter<'_>, pending: &Option<PendingContinuation>) 
                     DrawStage::Drawing => 1,
                     DrawStage::AfterShuffle => 2,
                 });
-                w.bool(nonzero_draw_discard.is_some());
-                if let Some(cards) = nonzero_draw_discard {
-                    write_card_handles(w, cards);
+                match completion {
+                    DrawCompletion::Ignore => w.u8(0),
+                    DrawCompletion::DiscardNonzeroCost(cards) => {
+                        w.u8(1);
+                        write_card_handles(w, cards);
+                    }
+                    DrawCompletion::ReturnToCard(cards) => {
+                        w.u8(2);
+                        write_card_handles(w, cards);
+                    }
                 }
             }
             ContinuationFrame::FinishHandDrawResume {
@@ -2296,18 +2303,24 @@ fn read_pending(r: &mut ByteReader<'_>) -> Result<Option<PendingContinuation>, (
                     2 => DrawStage::AfterShuffle,
                     _ => return Err(()),
                 };
-                let nonzero_draw_discard = if r.bool()? {
-                    let mut cards = Vec::new();
-                    read_card_handles_vec(r, &mut cards)?;
-                    Some(cards)
-                } else {
-                    None
+                let completion = match r.u8()? {
+                    0 => DrawCompletion::Ignore,
+                    tag @ (1 | 2) => {
+                        let mut cards = Vec::new();
+                        read_card_handles_vec(r, &mut cards)?;
+                        if tag == 1 {
+                            DrawCompletion::DiscardNonzeroCost(cards)
+                        } else {
+                            DrawCompletion::ReturnToCard(cards)
+                        }
+                    }
+                    _ => return Err(()),
                 };
                 ContinuationFrame::DrawResume {
                     remaining_draws,
                     from_hand_draw,
                     stage,
-                    nonzero_draw_discard,
+                    completion,
                 }
             }
             14 => ContinuationFrame::FinishHandDrawResume {
@@ -8191,7 +8204,7 @@ mod tests {
                     remaining_draws: 3,
                     from_hand_draw: true,
                     stage: DrawStage::Drawing,
-                    nonzero_draw_discard: None,
+                    completion: DrawCompletion::Ignore,
                 },
                 ContinuationFrame::AfterCardDrawnResume {
                     card: CardHandle(5),
@@ -8203,7 +8216,13 @@ mod tests {
                     remaining_draws: 1,
                     from_hand_draw: false,
                     stage: DrawStage::AfterShuffle,
-                    nonzero_draw_discard: Some(vec![CardHandle(7), CardHandle(11)]),
+                    completion: DrawCompletion::DiscardNonzeroCost(vec![CardHandle(7), CardHandle(11)]),
+                },
+                ContinuationFrame::DrawResume {
+                    remaining_draws: 0,
+                    from_hand_draw: false,
+                    stage: DrawStage::Drawing,
+                    completion: DrawCompletion::ReturnToCard(vec![CardHandle(8)]),
                 },
                 ContinuationFrame::AfterShuffleResume {
                     paused_listener: side_done.then_some(HookListener::Relic(0)),

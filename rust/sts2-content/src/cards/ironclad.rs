@@ -1133,21 +1133,7 @@ pub fn on_play(
             let target = require_target(ctx, card.id)?;
             let dmg = Dec::from_i32(if upg { 9 } else { 6 });
             attack_single(state, content, owner, ctx, target, dmg, 1)?;
-            loop {
-                let drawn = card_pile::draw(state, content, 1, false)?;
-                let Some(&dh) = drawn.first() else {
-                    break;
-                };
-                if state.card(dh).is_none() {
-                    break;
-                }
-                if content.card_resolved_type(state, dh)? != CardType::Attack
-                    || state.player.hand.len() >= card_pile::MAX_CARDS_IN_HAND
-                {
-                    break;
-                }
-            }
-            Ok(CardPlayOutcome::default())
+            pillage_draw_loop(content, state, None)
         }
         CardId::PommelStrike => {
             let target = require_target(ctx, card.id)?;
@@ -1409,6 +1395,33 @@ pub fn on_play(
 
 const EXHAUST_TAIL: u8 = 2;
 const EXHAUST_TAIL_UPGRADED: u8 = 3;
+const PILLAGE_AFTER_DRAW: u8 = 1;
+
+fn pillage_draw_loop(
+    content: &dyn ContentDispatcher,
+    state: &mut BattleState,
+    mut resumed_draw: Option<&[CardHandle]>,
+) -> Result<CardPlayOutcome, KernelError> {
+    loop {
+        let drawn_card = if let Some(cards) = resumed_draw.take() {
+            cards.first().copied()
+        } else {
+            let Some(cards) = card_pile::draw_for_card(state, content, 1)? else {
+                return Ok(CardPlayOutcome::resume_after_child(PILLAGE_AFTER_DRAW));
+            };
+            cards.first().copied()
+        };
+        let Some(card) = drawn_card.filter(|&card| state.card(card).is_some()) else {
+            break;
+        };
+        if content.card_resolved_type(state, card)? != CardType::Attack
+            || state.player.hand.len() >= card_pile::MAX_CARDS_IN_HAND
+        {
+            break;
+        }
+    }
+    Ok(CardPlayOutcome::default())
+}
 const SECOND_WIND_BLOCK: u8 = 4;
 const SECOND_WIND_BLOCK_UPGRADED: u8 = 5;
 
@@ -1460,6 +1473,7 @@ pub fn on_play_resume(
     let upg = card.upgrade_level > 0;
     let owner = state.player.creature_handle;
     match card.id {
+        CardId::Pillage => pillage_draw_loop(content, state, Some(selected)),
         CardId::FiendFire => {
             let target = require_target(ctx, card.id)?;
             let damage = Dec::from_i32(if resume_step == EXHAUST_TAIL_UPGRADED { 10 } else { 7 });
