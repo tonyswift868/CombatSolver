@@ -1,0 +1,70 @@
+{
+  "Scenario": {
+    "Setup": {
+      "CharacterId": "IRONCLAD",
+      "EncounterId": "FUZZY_WURM_CRAWLER_WEAK",
+      "Seed": "559REVIEW",
+      "ClearStarterRelics": true,
+      "InitialPowers": [
+        {
+          "PowerId": "HELLRAISER_POWER",
+          "Amount": 1
+        },
+        {
+          "PowerId": "STRATAGEM_POWER",
+          "Amount": 1
+        }
+      ]
+    },
+    "OpeningPiles": {
+      "Hand": [
+        {
+          "CardId": "OFFERING"
+        }
+      ],
+      "Draw": [
+        {
+          "CardId": "POMMEL_STRIKE"
+        }
+      ],
+      "Discard": [
+        {
+          "CardId": "DEFEND_IRONCLAD"
+        },
+        {
+          "CardId": "STRIKE_IRONCLAD"
+        }
+      ]
+    },
+    "FirstEnemyHp": 48,
+    "Tag": "hellraiser-pommel-two-shuffles"
+  },
+  "Steps": [
+    {
+      "StepIndex": 0,
+      "Turn": 1,
+      "Kind": "PlayCard",
+      "SlotOrHandIdx": 0,
+      "TargetEnemySlot": -1,
+      "EntityId": "OFFERING",
+      "Choices": [
+        {
+          "Kind": "DrawPile",
+          "CardEntry": "DEFEND_IRONCLAD",
+          "UpgradeLevel": 0,
+          "StateKey": "",
+          "GeneratedOptionIndex": -1,
+          "OptionOccurrence": 0
+        },
+        {
+          "Kind": "DrawPile",
+          "CardEntry": "POMMEL_STRIKE",
+          "UpgradeLevel": 0,
+          "StateKey": "",
+          "GeneratedOptionIndex": -1,
+          "OptionOccurrence": 0
+        }
+      ]
+    }
+  ]
+}

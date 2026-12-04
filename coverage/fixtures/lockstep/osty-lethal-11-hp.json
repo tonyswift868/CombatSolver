@@ -1,0 +1,53 @@
+{
+  "Scenario": {
+    "Tag": "osty-lethal-11-hp",
+    "Setup": {
+      "CharacterId": "NECROBINDER",
+      "EncounterId": "FUZZY_WURM_CRAWLER_WEAK",
+      "Seed": "PAPER559",
+      "Ascension": 10,
+      "ActIndex": 2,
+      "PlayerMaxHp": 80,
+      "PlayerHp": 80,
+      "ClearStarterRelics": false,
+      "RelicSpecs": [
+        {
+          "RelicId": "PAPER_PHROG",
+          "BooleanMembers": {
+            "_isWax": true,
+            "_isMelted": true
+          }
+        }
+      ],
+      "InitialPowers": [
+        {
+          "PowerId": "VULNERABLE_POWER",
+          "Amount": 2,
+          "OnPlayer": false,
+          "EnemyIndex": 0
+        }
+      ],
+      "WuppyMaxHp": 10,
+      "WuppyCurrentHp": 10
+    },
+    "OpeningPiles": {
+      "Hand": [
+        {
+          "CardId": "UNLEASH"
+        }
+      ]
+    },
+    "FirstEnemyHp": 11
+  },
+  "Steps": [
+    {
+      "StepIndex": 0,
+      "Turn": 1,
+      "Kind": "PlayCard",
+      "SlotOrHandIdx": 0,
+      "TargetEnemySlot": 0,
+      "EntityId": "UNLEASH",
+      "Choices": []
+    }
+  ]
+}

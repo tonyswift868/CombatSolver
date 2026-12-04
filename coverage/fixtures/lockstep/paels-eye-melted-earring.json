@@ -1,0 +1,35 @@
+{
+  "Scenario": {
+    "Tag": "paels-eye-melted-earring",
+    "Setup": {
+      "CharacterId": "IRONCLAD",
+      "EncounterId": "FUZZY_WURM_CRAWLER_WEAK",
+      "ActIndex": 1,
+      "Seed": "PAEL559",
+      "ClearStarterRelics": true,
+      "Relics": [
+        "PAELS_EYE"
+      ],
+      "RelicSpecs": [
+        {
+          "RelicId": "WHISPERING_EARRING",
+          "BooleanMembers": {
+            "_isWax": true,
+            "_isMelted": true
+          }
+        }
+      ]
+    }
+  },
+  "Steps": [
+    {
+      "StepIndex": 0,
+      "Turn": 1,
+      "Kind": "EndTurn",
+      "SlotOrHandIdx": 0,
+      "TargetEnemySlot": -1,
+      "EntityId": "END_TURN",
+      "Choices": []
+    }
+  ]
+}
