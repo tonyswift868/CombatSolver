@@ -1,0 +1,39 @@
+{
+  "Scenario": {
+    "Tag": "power-cost-zero-base",
+    "Setup": {
+      "CharacterId": "SILENT",
+      "EncounterId": "FUZZY_WURM_CRAWLER_WEAK",
+      "Seed": "559POWERCOST",
+      "ClearStarterRelics": true,
+      "Relics": [
+        "SPIKED_GAUNTLETS"
+      ],
+      "InitialPowers": [
+        {
+          "PowerId": "CURIOUS_POWER",
+          "Amount": 1
+        }
+      ]
+    },
+    "OpeningPiles": {
+      "Hand": [
+        {
+          "CardId": "TOOLS_OF_THE_TRADE",
+          "UpgradeLevel": 1
+        }
+      ]
+    }
+  },
+  "Steps": [
+    {
+      "StepIndex": 0,
+      "Turn": 1,
+      "Kind": "PlayCard",
+      "SlotOrHandIdx": 0,
+      "TargetEnemySlot": -1,
+      "EntityId": "TOOLS_OF_THE_TRADE",
+      "Choices": []
+    }
+  ]
+}
