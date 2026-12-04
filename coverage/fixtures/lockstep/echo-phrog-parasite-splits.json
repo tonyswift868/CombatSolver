@@ -1,0 +1,37 @@
+{
+  "Scenario": {
+    "Tag": "echo-phrog-parasite-splits",
+    "Setup": {
+      "CharacterId": "SILENT",
+      "EncounterId": "PHROG_PARASITE_ELITE",
+      "Seed": "559ECHO",
+      "ActIndex": 2,
+      "ClearStarterDeck": true,
+      "ClearStarterRelics": true,
+      "PlayerHp": 70,
+      "InitialPowers": [],
+      "RelicSpecs": [],
+      "Cards": [
+        {
+          "CardId": "ECHOING_SLASH"
+        }
+      ],
+      "Relics": [
+        "MIGHTY_WINGS"
+      ]
+    },
+    "FirstEnemyHp": 1,
+    "BattleAccounting": true
+  },
+  "Steps": [
+    {
+      "StepIndex": 0,
+      "Turn": 1,
+      "Kind": "PlayCard",
+      "SlotOrHandIdx": 0,
+      "TargetEnemySlot": -1,
+      "EntityId": "ECHOING_SLASH",
+      "Choices": []
+    }
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "Scenario": {
+    "Tag": "strike-phrog-parasite-splits",
+    "Setup": {
+      "CharacterId": "SILENT",
+      "EncounterId": "PHROG_PARASITE_ELITE",
+      "Seed": "559ECHO",
+      "ActIndex": 2,
+      "ClearStarterDeck": true,
+      "ClearStarterRelics": true,
+      "PlayerHp": 70,
+      "InitialPowers": [],
+      "RelicSpecs": [],
+      "Cards": [
+        {
+          "CardId": "STRIKE_SILENT"
+        }
+      ],
+      "Relics": []
+    },
+    "FirstEnemyHp": 1,
+    "BattleAccounting": true
+  },
+  "Steps": [
+    {
+      "StepIndex": 0,
+      "Turn": 1,
+      "Kind": "PlayCard",
+      "SlotOrHandIdx": 0,
+      "TargetEnemySlot": 0,
+      "EntityId": "STRIKE_SILENT",
+      "Choices": []
+    }
+  ]
+}
