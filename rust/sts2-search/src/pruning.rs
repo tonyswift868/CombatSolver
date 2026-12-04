@@ -25,11 +25,13 @@ struct ParetoRow {
     opt: i32,
     potion_cost: i32,
     primary: f64,
+    outcome_rank: u16,
 }
 
 #[inline(always)]
 fn pareto_row_dominates(other: &ParetoRow, cand: &ParetoRow) -> bool {
-    let worse = u8::from(other.loss > cand.loss)
+    let worse = u8::from(other.outcome_rank < cand.outcome_rank)
+        | u8::from(other.loss > cand.loss)
         | u8::from(other.enemy_hp > cand.enemy_hp)
         | u8::from(other.rem > cand.rem)
         | u8::from(other.board < cand.board)
@@ -77,10 +79,11 @@ pub(crate) struct PruneKey {
     pub death_save_use_count: u8,
     pub strategy_goal_count: u8,
     pub flags: u8,
+    outcome_rank: u16,
 }
 
 const _: () = {
-    assert!(std::mem::size_of::<PruneKey>() == 64);
+    assert!(std::mem::size_of::<PruneKey>() == 72);
 };
 
 impl PruneKey {
@@ -105,6 +108,7 @@ impl PruneKey {
         nid: NodeId,
         root: &RootEvalBaseline,
         use_rollout_scores: bool,
+        outcome_rank: u16,
         enemy_hp: i32,
         player_hp: i16,
         player_max_hp: i16,
@@ -263,6 +267,7 @@ impl PruneKey {
             death_save_use_count,
             strategy_goal_count,
             flags,
+            outcome_rank,
         };
         (
             key,
@@ -287,6 +292,7 @@ impl PruneKey {
             nid,
             root,
             use_rollout_scores,
+            n.outcome_rank(use_rollout_scores, root.theft_policy),
             f.enemy_hp,
             f.player_hp,
             f.player_max_hp,
@@ -329,6 +335,7 @@ impl PruneKey {
             opt: self.optionality_score,
             potion_cost: self.potion_cost as i32,
             primary: self.primary,
+            outcome_rank: self.outcome_rank,
         }
     }
 }
@@ -341,6 +348,7 @@ pub(crate) trait PruneSource: Sync {
         use_rollout_scores: bool,
     ) -> (PruneKey, i64, i64, i64, i64, f64, crate::hash::StateHash);
     fn potion_count(&self, id: NodeId) -> u8;
+    fn outcome_rank(&self, id: NodeId, root: &RootEvalBaseline, use_rollout: bool) -> u16;
     fn explicit_potion_count(&self, id: NodeId) -> u8;
     fn beam_score(&self, id: NodeId, use_rollout_scores: bool) -> f64;
     fn tie_break_fields(&self, id: NodeId) -> (i16, i32, bool, f64, crate::hash::StateHash);
@@ -360,6 +368,11 @@ impl PruneSource for NodeArena {
     #[inline(always)]
     fn potion_count(&self, id: NodeId) -> u8 {
         self.get(id).potion_count
+    }
+
+    #[inline(always)]
+    fn outcome_rank(&self, id: NodeId, root: &RootEvalBaseline, use_rollout: bool) -> u16 {
+        self.get(id).outcome_rank(use_rollout, root.theft_policy)
     }
 
     #[inline(always)]
@@ -1122,7 +1135,7 @@ impl BeamRetentionPolicy {
         let has_explicit_split = potion_free_beam_width.is_some() || potion_beam_width.is_some();
         if candidates.len() <= beam_width && !has_explicit_split {
             selected.extend_from_slice(candidates);
-            selected.sort_unstable_by(|&a, &b| cmp_primary_desc(source, a, b, use_rollout_scores));
+            selected.sort_unstable_by(|&a, &b| cmp_primary_desc(source, a, b, root, use_rollout_scores));
             return;
         }
 
@@ -1135,7 +1148,7 @@ impl BeamRetentionPolicy {
         if has_explicit_split {
             ranked.clear();
             ranked.extend_from_slice(candidates);
-            ranked.sort_unstable_by(|&a, &b| cmp_primary_desc(source, a, b, use_rollout_scores));
+            ranked.sort_unstable_by(|&a, &b| cmp_primary_desc(source, a, b, root, use_rollout_scores));
             let free_quota = potion_free_beam_width.unwrap_or(beam_width).min(beam_width);
             let used_quota = potion_beam_width.unwrap_or(beam_width).min(beam_width);
             selected.reserve(beam_width);
@@ -1253,7 +1266,9 @@ impl BeamRetentionPolicy {
         }
         // Deterministic canonical order across buckets so subsequent waves are DOP-invariant.
         merged.sort_unstable_by(|&(sa, a), &(sb, b)| {
-            sb.total_cmp(&sa)
+            source.outcome_rank(b, root, use_rollout_scores)
+                .cmp(&source.outcome_rank(a, root, use_rollout_scores))
+                .then_with(|| sb.total_cmp(&sa))
                 .then_with(|| tie_break_deterministic(source, a, b))
         });
         selected.reserve(merged.len());
@@ -1321,15 +1336,19 @@ fn cmp_key_tie_break(
 }
 
 #[inline(always)]
+fn cmp_key_rank_desc(keys: &[PruneKey], ia: usize, ib: usize) -> std::cmp::Ordering {
+    keys[ib].outcome_rank.cmp(&keys[ia].outcome_rank)
+}
+
+#[inline(always)]
 fn cmp_key_primary_desc(
     keys: &[PruneKey],
     state_hashes: &[crate::hash::StateHash],
     ia: usize,
     ib: usize,
 ) -> std::cmp::Ordering {
-    keys[ib]
-        .primary
-        .total_cmp(&keys[ia].primary)
+    cmp_key_rank_desc(keys, ia, ib)
+        .then_with(|| keys[ib].primary.total_cmp(&keys[ia].primary))
         .then_with(|| cmp_key_tie_break(keys, state_hashes, ia, ib))
 }
 
@@ -1340,10 +1359,7 @@ fn cmp_key_primary_max(
     ia: usize,
     ib: usize,
 ) -> std::cmp::Ordering {
-    keys[ia]
-        .primary
-        .total_cmp(&keys[ib].primary)
-        .then_with(|| cmp_key_tie_break(keys, state_hashes, ib, ia))
+    cmp_key_primary_desc(keys, state_hashes, ib, ia)
 }
 
 #[inline]
@@ -1404,11 +1420,16 @@ fn cmp_primary_desc<S: PruneSource>(
     source: &S,
     a: NodeId,
     b: NodeId,
+    root: &RootEvalBaseline,
     use_rollout_scores: bool,
 ) -> std::cmp::Ordering {
-    let sa = node_beam_score(source, a, use_rollout_scores);
-    let sb = node_beam_score(source, b, use_rollout_scores);
-    sb.total_cmp(&sa)
+    source.outcome_rank(b, root, use_rollout_scores)
+        .cmp(&source.outcome_rank(a, root, use_rollout_scores))
+        .then_with(|| {
+            let sa = node_beam_score(source, a, use_rollout_scores);
+            let sb = node_beam_score(source, b, use_rollout_scores);
+            sb.total_cmp(&sa)
+        })
         .then_with(|| tie_break_deterministic(source, a, b))
 }
 
@@ -1713,13 +1734,12 @@ fn select_from_potion_bucket_scratch<S: PruneSource>(
     };
     #[inline(always)]
     fn cmp_order_entry(
-        (pa, ia): (f64, u32),
-        (pb, ib): (f64, u32),
+        (_, ia): (f64, u32),
+        (_, ib): (f64, u32),
         keys: &[PruneKey],
         state_hashes: &[crate::hash::StateHash],
     ) -> std::cmp::Ordering {
-        pb.total_cmp(&pa)
-            .then_with(|| cmp_key_tie_break(keys, state_hashes, ia as usize, ib as usize))
+        cmp_key_primary_desc(keys, state_hashes, ia as usize, ib as usize)
     }
     let fast_partial = (bucket_index == 0 || quota < 6 || all_same_sig)
         && root.all_forced_potion_mask == 0
@@ -1892,7 +1912,8 @@ fn select_from_potion_bucket_scratch<S: PruneSource>(
         let b = &keys[ib];
         let ha = a.has_rollout_score();
         let hb = b.has_rollout_score();
-        hb.cmp(&ha)
+        cmp_key_rank_desc(keys, ia, ib)
+            .then_with(|| hb.cmp(&ha))
             .then_with(|| {
                 if ha && hb {
                     b.aux_score.total_cmp(&a.aux_score)
@@ -1914,7 +1935,8 @@ fn select_from_potion_bucket_scratch<S: PruneSource>(
         let b = &keys[ib];
         let ha = a.has_choice_lookahead();
         let hb = b.has_choice_lookahead();
-        hb.cmp(&ha)
+        cmp_key_rank_desc(keys, ia, ib)
+            .then_with(|| hb.cmp(&ha))
             .then_with(|| {
                 if ha && hb {
                     b.aux_score.total_cmp(&a.aux_score)
@@ -1936,6 +1958,7 @@ fn select_from_potion_bucket_scratch<S: PruneSource>(
         let b = &keys[ib];
         a.death_save_use_count
             .cmp(&b.death_save_use_count)
+            .then_with(|| cmp_key_rank_desc(keys, ia, ib))
             .then_with(|| a.effective_hp_loss.cmp(&b.effective_hp_loss))
             .then_with(|| b.total_defense_hp.cmp(&a.total_defense_hp))
             .then_with(|| b.best_hp.cmp(&a.best_hp))
@@ -1952,8 +1975,8 @@ fn select_from_potion_bucket_scratch<S: PruneSource>(
     ) -> std::cmp::Ordering {
         let a = &keys[ia];
         let b = &keys[ib];
-        a.rem_enemies
-            .cmp(&b.rem_enemies)
+        cmp_key_rank_desc(keys, ia, ib)
+            .then_with(|| a.rem_enemies.cmp(&b.rem_enemies))
             .then_with(|| a.enemy_hp.cmp(&b.enemy_hp))
             .then_with(|| a.effective_hp_loss.cmp(&b.effective_hp_loss))
             .then_with(|| cmp_key_primary_desc(keys, state_hashes, ia, ib))
@@ -1968,8 +1991,8 @@ fn select_from_potion_bucket_scratch<S: PruneSource>(
     ) -> std::cmp::Ordering {
         let a = &keys[ia];
         let b = &keys[ib];
-        b.board_investment
-            .cmp(&a.board_investment)
+        cmp_key_rank_desc(keys, ia, ib)
+            .then_with(|| b.board_investment.cmp(&a.board_investment))
             .then_with(|| a.effective_hp_loss.cmp(&b.effective_hp_loss))
             .then_with(|| b.setup_score.cmp(&a.setup_score))
             .then_with(|| cmp_key_primary_desc(keys, state_hashes, ia, ib))
@@ -1984,8 +2007,8 @@ fn select_from_potion_bucket_scratch<S: PruneSource>(
     ) -> std::cmp::Ordering {
         let a = &keys[ia];
         let b = &keys[ib];
-        b.optionality_score
-            .cmp(&a.optionality_score)
+        cmp_key_rank_desc(keys, ia, ib)
+            .then_with(|| b.optionality_score.cmp(&a.optionality_score))
             .then_with(|| b.board_investment.cmp(&a.board_investment))
             .then_with(|| a.effective_hp_loss.cmp(&b.effective_hp_loss))
             .then_with(|| cmp_key_primary_desc(keys, state_hashes, ia, ib))
@@ -2117,7 +2140,7 @@ fn select_from_potion_bucket_scratch<S: PruneSource>(
     // Fast O(N) SoA 2-phase bounded heap top-K selection when `all_fast_exact` holds.
     #[inline]
     #[allow(clippy::too_many_arguments)]
-    fn pick_top_k_niche_fast(
+    fn pick_top_k_niche_fast<const SURVIVAL: bool>(
         keys: &[PruneKey],
         state_hashes: &[crate::hash::StateHash],
         fast_keys: &[i64],
@@ -2135,7 +2158,7 @@ fn select_from_potion_bucket_scratch<S: PruneSource>(
             return 0;
         }
         #[inline(always)]
-        fn cmp_fast_entry(
+        fn cmp_fast_entry<const SURVIVAL: bool>(
             fa: i64,
             pa: f64,
             ia: u32,
@@ -2145,15 +2168,25 @@ fn select_from_potion_bucket_scratch<S: PruneSource>(
             keys: &[PruneKey],
             state_hashes: &[crate::hash::StateHash],
         ) -> std::cmp::Ordering {
-            if fa != fb {
-                fb.cmp(&fa)
-            } else if pa > pb {
-                std::cmp::Ordering::Less
-            } else if pa < pb {
-                std::cmp::Ordering::Greater
+            let ia = ia as usize;
+            let ib = ib as usize;
+            let actual_death_saves = if SURVIVAL {
+                keys[ia].death_save_use_count.cmp(&keys[ib].death_save_use_count)
             } else {
-                cmp_key_primary_desc(keys, state_hashes, ia as usize, ib as usize)
-            }
+                std::cmp::Ordering::Equal
+            };
+            actual_death_saves
+                .then_with(|| cmp_key_rank_desc(keys, ia, ib))
+                .then_with(|| fb.cmp(&fa))
+                .then_with(|| {
+                    if pa > pb {
+                        std::cmp::Ordering::Less
+                    } else if pa < pb {
+                        std::cmp::Ordering::Greater
+                    } else {
+                        cmp_key_primary_desc(keys, state_hashes, ia, ib)
+                    }
+                })
         }
         heap_fast.clear();
         let n = keys.len().min(fast_keys.len());
@@ -2171,7 +2204,7 @@ fn select_from_potion_bucket_scratch<S: PruneSource>(
                 while pos > 0 {
                     let parent = (pos - 1) >> 1;
                     let (p_fast, p_primary, p_idx) = heap_fast[parent];
-                    if cmp_fast_entry(
+                    if cmp_fast_entry::<SURVIVAL>(
                         p_fast,
                         p_primary,
                         p_idx,
@@ -2198,15 +2231,11 @@ fn select_from_potion_bucket_scratch<S: PruneSource>(
         }
         while i < n {
             let k_fast = fast_keys[i];
-            if k_fast >= w_fast && marks[i] == 0 {
-                let k = &keys[i];
-                let k_primary = k.primary;
-                let reject = k_fast == w_fast
-                    && (k_primary < w_primary
-                        || (!(k_primary > w_primary)
-                            && !cmp_key_primary_desc(keys, state_hashes, i, w_idx as usize)
-                                .is_lt()));
-                if !reject {
+            if marks[i] == 0 {
+                let k_primary = keys[i].primary;
+                if cmp_fast_entry::<SURVIVAL>(
+                    k_fast, k_primary, i as u32, w_fast, w_primary, w_idx, keys, state_hashes,
+                ).is_lt() {
                     let i_u32 = i as u32;
                     let mut pos = 0;
                     let len = heap_fast.len();
@@ -2219,7 +2248,7 @@ fn select_from_potion_bucket_scratch<S: PruneSource>(
                         let (l_fast, l_primary, l_idx) = heap_fast[left];
                         let (worst_child, c_fast, c_primary, c_idx) = if right < len {
                             let (r_fast, r_primary, r_idx) = heap_fast[right];
-                            if cmp_fast_entry(
+                            if cmp_fast_entry::<SURVIVAL>(
                                 l_fast,
                                 l_primary,
                                 l_idx,
@@ -2238,7 +2267,7 @@ fn select_from_potion_bucket_scratch<S: PruneSource>(
                         } else {
                             (left, l_fast, l_primary, l_idx)
                         };
-                        if cmp_fast_entry(
+                        if cmp_fast_entry::<SURVIVAL>(
                             k_fast,
                             k_primary,
                             i_u32,
@@ -2266,7 +2295,7 @@ fn select_from_potion_bucket_scratch<S: PruneSource>(
             return 0;
         }
         heap_fast.sort_unstable_by(|&(fa, pa, ia), &(fb, pb, ib)| {
-            cmp_fast_entry(fa, pa, ia, fb, pb, ib, keys, state_hashes)
+            cmp_fast_entry::<SURVIVAL>(fa, pa, ia, fb, pb, ib, keys, state_hashes)
         });
         record_niche_selected(
             heap_fast.iter().map(|&(_, _, idx)| idx as usize),
@@ -2317,13 +2346,15 @@ fn select_from_potion_bucket_scratch<S: PruneSource>(
             state_hashes: &[crate::hash::StateHash],
             cmp_better: &F,
         ) -> std::cmp::Ordering {
-            if fa > fb {
-                std::cmp::Ordering::Less
-            } else if fa < fb {
-                std::cmp::Ordering::Greater
-            } else {
-                cmp_better(keys, state_hashes, ia as usize, ib as usize)
-            }
+            cmp_key_rank_desc(keys, ia as usize, ib as usize).then_with(|| {
+                if fa > fb {
+                    std::cmp::Ordering::Less
+                } else if fa < fb {
+                    std::cmp::Ordering::Greater
+                } else {
+                    cmp_better(keys, state_hashes, ia as usize, ib as usize)
+                }
+            })
         }
         heap_f64.clear();
         let n = keys.len().min(aux_scores.len());
@@ -2365,10 +2396,10 @@ fn select_from_potion_bucket_scratch<S: PruneSource>(
         }
         while i < n {
             let k_score = aux_scores[i];
-            if !(k_score < w_score) && marks[i] == 0 {
-                let accept = k_score > w_score
-                    || cmp_better(keys, state_hashes, i, w_idx as usize).is_lt();
-                if accept {
+            if marks[i] == 0 {
+                if cmp_f64_entry(
+                    k_score, i as u32, w_score, w_idx, keys, state_hashes, &cmp_better,
+                ).is_lt() {
                     let i_u32 = i as u32;
                     let mut pos = 0;
                     let len = heap_f64.len();
@@ -2562,7 +2593,7 @@ fn select_from_potion_bucket_scratch<S: PruneSource>(
     if (survival_q > 0 || pareto_q > 0) && selected_in_bucket < quota {
         let take_survival = survival_q.min(quota - selected_in_bucket);
         selected_in_bucket += if all_fast_exact {
-            pick_top_k_niche_fast(
+            pick_top_k_niche_fast::<true>(
                 keys,
                 state_hashes,
                 survival_keys,
@@ -2594,7 +2625,7 @@ fn select_from_potion_bucket_scratch<S: PruneSource>(
     if (tempo_q > 0 || pareto_q > 0) && selected_in_bucket < quota {
         let take_tempo = tempo_q.min(quota - selected_in_bucket);
         selected_in_bucket += if all_fast_exact {
-            pick_top_k_niche_fast(
+            pick_top_k_niche_fast::<false>(
                 keys,
                 state_hashes,
                 tempo_keys,
@@ -2626,7 +2657,7 @@ fn select_from_potion_bucket_scratch<S: PruneSource>(
     if (setup_q > 0 || pareto_q > 0) && selected_in_bucket < quota {
         let take_setup = setup_q.min(quota - selected_in_bucket);
         selected_in_bucket += if all_fast_exact {
-            pick_top_k_niche_fast(
+            pick_top_k_niche_fast::<false>(
                 keys,
                 state_hashes,
                 setup_keys,
@@ -2658,7 +2689,7 @@ fn select_from_potion_bucket_scratch<S: PruneSource>(
     if (optionality_q > 0 || pareto_q > 0) && selected_in_bucket < quota {
         let take_opt = optionality_q.min(quota - selected_in_bucket);
         selected_in_bucket += if all_fast_exact {
-            pick_top_k_niche_fast(
+            pick_top_k_niche_fast::<false>(
                 keys,
                 state_hashes,
                 optionality_keys,
@@ -2865,7 +2896,48 @@ mod tests {
     }
 
     #[test]
+    fn outcome_rank_prefers_clean_rollout_over_higher_scores() {
+        let mut arena = NodeArena::default();
+        let root = RootEvalBaseline::default();
+        let make_node = |score, death_saves, hash| {
+            let mut node = SearchNode {
+                beam_rank_score: score,
+                state_hash: StateHash(hash),
+                ..Default::default()
+            };
+            node.fast_eval.enemy_hp = if death_saves == 0 { 100 } else { 5 };
+            node.fast_eval.cumulative_hp_lost = if death_saves == 0 { 30 } else { 1 };
+            node.set_full_eval(&StoredNodeEval {
+                beam_rank_score: score,
+                ..Default::default()
+            });
+            let rank = crate::eval::outcome_rank(false, false, false, death_saves, false);
+            node.set_ranked_rollout(score, rank);
+            node
+        };
+        let mut ids = Vec::new();
+        for i in 0..80 {
+            ids.push(arena.push_node(make_node(100.0, 1, i)));
+        }
+        let clean: Vec<_> = (80..88)
+            .map(|i| arena.push_node(make_node(-100.0, 0, i)))
+            .collect();
+        ids.extend_from_slice(&clean);
+        let prune = |arena: &mut NodeArena, beam_width, use_rollout| {
+            BeamRetentionPolicy::prune_wave_with_rollout(
+                arena, &ids, beam_width, None, None, &root, false, false, false, use_rollout,
+            )
+        };
+
+        let selected = prune(&mut arena, clean.len(), true);
+        assert_eq!(selected, clean);
+        assert!(!clean.contains(&prune(&mut arena, 1, false)[0]));
+        assert_eq!(prune(&mut arena, ids.len(), true)[..clean.len()], clean);
+    }
+
+    #[test]
     fn tie_break_choice_lookahead_mixed_is_strict_total_order() {
+        let root = RootEvalBaseline::default();
         let mut arena = NodeArena::default();
         let mut ids = Vec::with_capacity(32);
 
@@ -2887,16 +2959,16 @@ mod tests {
         }
 
         for &a in &ids {
-            assert_eq!(cmp_primary_desc(&arena, a, a, false), std::cmp::Ordering::Equal);
+            assert_eq!(cmp_primary_desc(&arena, a, a, &root, false), std::cmp::Ordering::Equal);
             for &b in &ids {
-                let ab = cmp_primary_desc(&arena, a, b, false);
-                let ba = cmp_primary_desc(&arena, b, a, false);
+                let ab = cmp_primary_desc(&arena, a, b, &root, false);
+                let ba = cmp_primary_desc(&arena, b, a, &root, false);
                 assert_eq!(ab, ba.reverse(), "antisymmetry violated for {a:?} vs {b:?}");
                 if !ab.is_gt() {
                     for &c in &ids {
-                        let bc = cmp_primary_desc(&arena, b, c, false);
+                        let bc = cmp_primary_desc(&arena, b, c, &root, false);
                         if !bc.is_gt() {
-                            let ac = cmp_primary_desc(&arena, a, c, false);
+                            let ac = cmp_primary_desc(&arena, a, c, &root, false);
                             assert!(
                                 !ac.is_gt(),
                                 "transitivity violated for {a:?} <= {b:?} <= {c:?}"

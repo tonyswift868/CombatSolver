@@ -139,7 +139,7 @@ internal sealed class HotBeamRetention : IDisposable
         if (n <= limit)
         {
             candidates.CopyTo(output);
-            SortByPrimaryScoreDeterministic(output[..n], arena, useRolloutScores);
+            SortByPrimaryScoreDeterministic(output[..n], arena, useRolloutScores, policy.TheftPolicy == SolverTheftPolicy.PreserveResources);
             return n;
         }
 
@@ -214,7 +214,7 @@ internal sealed class HotBeamRetention : IDisposable
         }
 
         // 4. Deterministic final sort so subsequent expansion wave order is invariant.
-        SortByPrimaryScoreDeterministic(output[..totalSelected], arena, useRolloutScores);
+        SortByPrimaryScoreDeterministic(output[..totalSelected], arena, useRolloutScores, policy.TheftPolicy == SolverTheftPolicy.PreserveResources);
         return totalSelected;
     }
 
@@ -429,8 +429,8 @@ internal sealed class HotBeamRetention : IDisposable
             && policy.EffectivePotionPolicy == SolverPotionPolicy.RequireAtLeastOne;
         HpEvalContext hpCtx = new(in policy);
 
-        // Canonical primary ranking: index 0..count-1 is sorted descending by PrimaryScore.
-        SortByPrimaryScoreDeterministic(bucketNodes, arena, useRolloutScores);
+        // Primary ranking sorts by outcome rank, then by score.
+        SortByPrimaryScoreDeterministic(bucketNodes, arena, useRolloutScores, preserveTheft);
 
         // Precompute deterministic tactical signatures once per bucket (zero node IDs, zero DiscardPile order).
         Span<ulong> nodeSigs = _nodeSigs.AsSpan(0, count);
@@ -1527,6 +1527,8 @@ internal sealed class HotBeamRetention : IDisposable
             cmp = a.DeathSaveUseCount.CompareTo(b.DeathSaveUseCount);
             if (cmp != 0) return cmp;
         }
+        cmp = b.SearchRank(useRolloutScores, preserveTheft).CompareTo(a.SearchRank(useRolloutScores, preserveTheft));
+        if (cmp != 0) return cmp;
         if (preserveTheft)
         {
             cmp = CompareTheft(in a, in b);
@@ -1561,6 +1563,8 @@ internal sealed class HotBeamRetention : IDisposable
             cmp = a.DeathSaveUseCount.CompareTo(b.DeathSaveUseCount);
             if (cmp != 0) return cmp;
         }
+        cmp = b.SearchRank(useRolloutScores, preserveTheft).CompareTo(a.SearchRank(useRolloutScores, preserveTheft));
+        if (cmp != 0) return cmp;
         if (preserveTheft)
         {
             cmp = CompareTheft(in a, in b);
@@ -1606,6 +1610,8 @@ internal sealed class HotBeamRetention : IDisposable
             cmp = a.DeathSaveUseCount.CompareTo(b.DeathSaveUseCount);
             if (cmp != 0) return cmp;
         }
+        cmp = b.SearchRank(useRolloutScores, preserveTheft).CompareTo(a.SearchRank(useRolloutScores, preserveTheft));
+        if (cmp != 0) return cmp;
         if (preserveTheft)
         {
             cmp = CompareTheft(in a, in b);
@@ -1639,6 +1645,8 @@ internal sealed class HotBeamRetention : IDisposable
             cmp = a.DeathSaveUseCount.CompareTo(b.DeathSaveUseCount);
             if (cmp != 0) return cmp;
         }
+        cmp = b.SearchRank(useRolloutScores, preserveTheft).CompareTo(a.SearchRank(useRolloutScores, preserveTheft));
+        if (cmp != 0) return cmp;
         if (preserveTheft)
         {
             cmp = CompareTheft(in a, in b);
@@ -1673,6 +1681,8 @@ internal sealed class HotBeamRetention : IDisposable
             cmp = a.DeathSaveUseCount.CompareTo(b.DeathSaveUseCount);
             if (cmp != 0) return cmp;
         }
+        cmp = b.SearchRank(useRolloutScores, preserveTheft).CompareTo(a.SearchRank(useRolloutScores, preserveTheft));
+        if (cmp != 0) return cmp;
         if (preserveTheft)
         {
             cmp = CompareTheft(in a, in b);
@@ -1701,6 +1711,8 @@ internal sealed class HotBeamRetention : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int ComparePureRollout(in HotSearchNode a, in HotSearchNode b, bool useRolloutScores, bool preserveTheft)
     {
+        int outcome = b.SearchRank(useRolloutScores, preserveTheft).CompareTo(a.SearchRank(useRolloutScores, preserveTheft));
+        if (outcome != 0) return outcome;
         bool aHas = a.HasRolloutScore;
         bool bHas = b.HasRolloutScore;
         if (aHas != bHas)
@@ -1836,6 +1848,9 @@ internal sealed class HotBeamRetention : IDisposable
         {
             return false;
         }
+
+        if (other.SearchRank(useRolloutScores, preserveTheft) < candidate.SearchRank(useRolloutScores, preserveTheft))
+            return false;
 
         bool strictlyBetterSpecial = false;
 
@@ -2087,24 +2102,26 @@ internal sealed class HotBeamRetention : IDisposable
         }
     }
 
-    private readonly struct PrimaryScoreNodeComparer(HotNodeArena arena, bool useRolloutScores) : IComparer<int>
+    private readonly struct PrimaryScoreNodeComparer(HotNodeArena arena, bool useRolloutScores, bool preserveTheft) : IComparer<int>
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int Compare(int aId, int bId)
         {
             ref readonly HotSearchNode a = ref arena.GetRef(aId);
             ref readonly HotSearchNode b = ref arena.GetRef(bId);
-            int cmp = PrimaryScore(in b, useRolloutScores).CompareTo(PrimaryScore(in a, useRolloutScores));
+            int cmp = b.SearchRank(useRolloutScores, preserveTheft).CompareTo(a.SearchRank(useRolloutScores, preserveTheft));
+            if (cmp != 0) return cmp;
+            cmp = PrimaryScore(in b, useRolloutScores).CompareTo(PrimaryScore(in a, useRolloutScores));
             return cmp != 0 ? cmp : TieBreakDeterministic(in a, aId, in b, bId);
         }
     }
 
-    private static void SortByPrimaryScoreDeterministic(Span<int> nodeIds, HotNodeArena arena, bool useRolloutScores)
+    private static void SortByPrimaryScoreDeterministic(Span<int> nodeIds, HotNodeArena arena, bool useRolloutScores, bool preserveTheft)
     {
         if (nodeIds.Length <= 1)
             return;
 
-        nodeIds.Sort(new PrimaryScoreNodeComparer(arena, useRolloutScores));
+        nodeIds.Sort(new PrimaryScoreNodeComparer(arena, useRolloutScores, preserveTheft));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

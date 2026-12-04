@@ -25,6 +25,20 @@ internal enum HotNodeFlags : ushort
     TheftEscaped = 1 << 13,
 }
 
+internal static class HotOutcomeRank
+{
+    public static ushort Get(bool won, bool defeated, bool eventDefeat, byte deathSaves, bool theftLost)
+    {
+        if (defeated)
+            return 0;
+        if (eventDefeat)
+            return 1;
+        if (deathSaves != 0)
+            return (ushort)(8 + (byte.MaxValue - deathSaves) * 4 + (theftLost ? 0 : 2) + (won ? 1 : 0));
+        return theftLost ? (ushort)(1030 + (won ? 1 : 0)) : (ushort)(1032 + (won ? 1 : 0));
+    }
+}
+
 /// <summary>
 /// Compact value-type search node stored inside chunked rented arrays of 4,096 elements.
 /// Eliminates per-node heap objects, giant resize spikes, and Gen2 managed object chains.
@@ -81,6 +95,7 @@ internal struct HotSearchNode
     public byte DeathSaveUseCount;      // 1 B
     public byte FeedCount;              // 1 B (s.Growth[2] clamped for Feed MaxHp de-duplication)
     public HotCombatOutcome Outcome;    // 1 B
+    public ushort RolloutRank;          // Valid with HasRolloutScore.
     public readonly int PotionInventoryCreditHp => Cold?.PotionInventoryCreditHp ?? 0;
 
     public readonly bool IsVictory => Outcome == HotCombatOutcome.Victory && PlayerHp > 0;
@@ -96,6 +111,18 @@ internal struct HotSearchNode
     public readonly int StrategicHpCredit => GrowthHpCredit + RelicHpCredit + RelicHealingHpCredit;
     public readonly int StrategyGoalCount => GrowthRewardCount + RelicSatisfiedPriority;
     public readonly bool AllStrategyTargetsSatisfied => AllGrowthTargetsSatisfied && AllRelicTargetsSatisfied;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public readonly ushort SearchRank(bool useRollout, bool preserveTheft = false)
+    {
+        if (useRollout && HasRolloutScore)
+            return RolloutRank;
+        bool won = Outcome == HotCombatOutcome.Victory;
+        bool theftLost = preserveTheft && (HasTheftEscaped || (Flags & HotNodeFlags.ForfeitsGold) != 0
+            || (won && OutstandingStolen > 0));
+        return HotOutcomeRank.Get(won, Outcome == HotCombatOutcome.Defeat,
+            Outcome == HotCombatOutcome.EventDefeat, DeathSaveUseCount, theftLost);
+    }
 
     /// <summary>
     /// Overflow-safe exact integer evaluation of <c>0.35 * Score + 0.65 * RolloutScore</c>

@@ -1,4 +1,4 @@
-use crate::eval::{PowerRoutePriority, RareNodeEval, StoredFastEval, StoredNodeEval};
+use crate::eval::{PowerRoutePriority, RareNodeEval, SolverTheftPolicy, StoredFastEval, StoredNodeEval};
 use crate::hash::StateHash;
 use crate::por::PorActionClass;
 use crate::PlannedAction;
@@ -20,6 +20,7 @@ pub const NODE_FLAG_HAS_ROLLOUT_SCORE: u8 = 1 << 1;
 pub const NODE_FLAG_HAS_CHOICE_LOOKAHEAD: u8 = 1 << 2;
 pub const NODE_FLAG_HAS_EXTRA_END_TURN: u8 = 1 << 3;
 pub const NODE_FLAG_IS_TERMINAL: u8 = 1 << 4;
+const NODE_FLAG_HAS_ROLLOUT_RANK: u8 = 1 << 5;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
 pub struct PackedHandle {
@@ -460,7 +461,7 @@ impl ChoiceArena {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Ord, PartialOrd)]
 pub struct NodeId(pub u32);
 
-/// Flat 160-byte search node with inline `StoredFastEval` stored contiguously in `NodeArena`.
+/// Compact search node with inline `StoredFastEval` stored contiguously in `NodeArena`.
 #[derive(Clone, Debug)]
 pub struct SearchNode {
     pub state_hash: StateHash,
@@ -495,11 +496,12 @@ pub struct SearchNode {
     pub ambergris_count: u8,
     pub forced_ambergris_count: u8,
     pub boundary_rank: u8,
+    pub rollout_rank: u16,
     pub best_power_priority: PowerRoutePriority,
     pub node_flags: u8,
 }
 
-const _: () = assert!(std::mem::size_of::<SearchNode>() <= 160);
+const _: () = assert!(std::mem::size_of::<SearchNode>() <= 176);
 
 impl Default for SearchNode {
     #[inline]
@@ -537,6 +539,7 @@ impl Default for SearchNode {
             ambergris_count: 0,
             forced_ambergris_count: 0,
             boundary_rank: 0,
+            rollout_rank: 0,
             best_power_priority: PowerRoutePriority::Low,
             node_flags: 0,
         }
@@ -649,6 +652,7 @@ impl SearchNode {
             .clamp(i16::MIN as i32, i16::MAX as i32) as i16;
         self.best_power_priority = eval.best_power_priority;
         self.node_flags |= NODE_FLAG_HAS_FULL_EVAL;
+        self.node_flags &= !NODE_FLAG_HAS_ROLLOUT_RANK;
         if let Some(rs) = eval.rollout_score {
             self.rollout_score = rs;
             self.node_flags |= NODE_FLAG_HAS_ROLLOUT_SCORE;
@@ -667,7 +671,21 @@ impl SearchNode {
     pub fn set_rollout_score(&mut self, rs: f64) {
         self.rollout_score = rs;
         self.node_flags |= NODE_FLAG_HAS_ROLLOUT_SCORE;
-        self.node_flags &= !NODE_FLAG_HAS_CHOICE_LOOKAHEAD;
+        self.node_flags &= !(NODE_FLAG_HAS_CHOICE_LOOKAHEAD | NODE_FLAG_HAS_ROLLOUT_RANK);
+    }
+
+    pub(crate) fn set_ranked_rollout(&mut self, score: f64, rank: u16) {
+        self.set_rollout_score(score);
+        self.rollout_rank = rank;
+        self.node_flags |= NODE_FLAG_HAS_ROLLOUT_RANK;
+    }
+
+    pub(crate) fn outcome_rank(&self, use_rollout: bool, theft_policy: SolverTheftPolicy) -> u16 {
+        if use_rollout && (self.node_flags & NODE_FLAG_HAS_ROLLOUT_RANK) != 0 {
+            self.rollout_rank
+        } else {
+            self.fast_eval.outcome_rank(theft_policy)
+        }
     }
 }
 

@@ -523,6 +523,7 @@ impl PruneSource for WorkerCandidateSource<'_> {
             id,
             root,
             use_rollout_scores,
+            f.outcome_rank(root.theft_policy),
             f.enemy_hp,
             f.player_hp,
             f.player_max_hp,
@@ -558,6 +559,13 @@ impl PruneSource for WorkerCandidateSource<'_> {
     #[inline(always)]
     fn potion_count(&self, id: NodeId) -> u8 {
         self.accepted[id.0 as usize].potion_count
+    }
+
+    #[inline(always)]
+    fn outcome_rank(&self, id: NodeId, root: &RootEvalBaseline, _use_rollout: bool) -> u16 {
+        let acc = &self.accepted[id.0 as usize];
+        self.scratches[acc.w_idx as usize].candidates[acc.c_idx as usize]
+            .fast_eval.outcome_rank(root.theft_policy)
     }
 
     #[inline(always)]
@@ -5345,6 +5353,7 @@ fn run_beam_pass_with_resources_inner(
             ambergris_count,
             forced_ambergris_count,
             boundary_rank: 0,
+            rollout_rank: 0,
             best_power_priority,
             node_flags,
         })
@@ -6063,7 +6072,7 @@ fn run_beam_pass_with_resources_inner(
                 for (idx, maybe_rr) in rollout_results.drain(..).enumerate() {
                     let Some(rr) = maybe_rr else { continue };
                     let pid = shortlist_buf[idx];
-                    arena.get_mut(pid).set_rollout_score(rr.rollout_score);
+                    arena.get_mut(pid).set_ranked_rollout(rr.rollout_score, rr.rollout_rank);
                     if let Some(pv) = rr.promoted_victory {
                         let pnode = arena.get(pid).clone();
                         let mut cur_parent = pid;
@@ -6840,7 +6849,7 @@ fn run_beam_pass_with_resources_inner(
             for (idx, maybe_rr) in rollout_results.drain(..).enumerate() {
                 let Some(rr) = maybe_rr else { continue };
                 let pid = shortlist_buf[idx];
-                arena.get_mut(pid).set_rollout_score(rr.rollout_score);
+                arena.get_mut(pid).set_ranked_rollout(rr.rollout_score, rr.rollout_rank);
                 if let Some(pv) = rr.promoted_victory {
                     let pnode = arena.get(pid).clone();
                     let mut cur_parent = pid;

@@ -1550,6 +1550,27 @@ impl RareNodeEval {
     }
 }
 
+// Keep these tiers identical to C# HotOutcomeRank.Get.
+pub(crate) fn outcome_rank(
+    won: bool,
+    defeated: bool,
+    event_defeat: bool,
+    death_saves: u8,
+    theft_lost: bool,
+) -> u16 {
+    if defeated {
+        0
+    } else if event_defeat {
+        1
+    } else if death_saves != 0 {
+        let theft_bonus = if theft_lost { 0 } else { 2 };
+        8 + u16::from(u8::MAX - death_saves) * 4 + theft_bonus + u16::from(won)
+    } else {
+        let base = if theft_lost { 1030 } else { 1032 };
+        base + u16::from(won)
+    }
+}
+
 pub const FAST_FLAG_PLAYER_DEAD: u8 = 1 << 0;
 pub const FAST_FLAG_ALL_ENEMIES_DEAD: u8 = 1 << 1;
 pub const FAST_FLAG_WON: u8 = 1 << 2;
@@ -1691,6 +1712,19 @@ impl StoredFastEval {
     #[inline(always)]
     pub const fn has_pending_choice(&self) -> bool {
         (self.flags & FAST_FLAG_HAS_PENDING_CHOICE) != 0
+    }
+
+    pub(crate) fn outcome_rank(&self, theft_policy: SolverTheftPolicy) -> u16 {
+        let won = self.won();
+        let theft_lost = theft_policy == SolverTheftPolicy::PreserveResources
+            && (self.forfeits_gold() || (won && self.outstanding_stolen > 0));
+        outcome_rank(
+            won,
+            self.player_dead(),
+            self.is_event_defeat(),
+            self.death_save_use_count,
+            theft_lost,
+        )
     }
 
     #[inline(always)]
@@ -4203,6 +4237,27 @@ pub fn compute_beam_rank_score_with_mode(
     )
 }
 
+pub(crate) fn victory_net_hp_delta_centi(fast: &FastEvalSummary, root: &RootEvalBaseline) -> i32 {
+    let relic_heal = ActEndingBossPolicy::ranked_post_combat_relic_heal(
+        root.post_combat_relic_heal,
+        true,
+        fast.player_hp,
+        fast.player_max_hp,
+    );
+    ActEndingBossPolicy::compute_net_persistent_hp_delta_centi(
+        fast.player_hp,
+        relic_heal,
+        root.initial_player_hp,
+        fast.player_max_hp,
+        root.initial_player_max_hp,
+        fast.death_save_hp_restored,
+        fast.strategic_hp_credit,
+        root.boss_hp_relief,
+        root.ignore_long_term_rewards,
+        i32::from(fast.feed_count) * root.feed_max_hp_per_kill,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn compute_beam_rank_score_with_centi(
     fast: &FastEvalSummary,
@@ -4226,24 +4281,7 @@ pub fn compute_beam_rank_score_with_centi(
             - net_potion_cost_centi as f64 * 300.0;
     }
     if fast.won {
-        let relic_heal = ActEndingBossPolicy::ranked_post_combat_relic_heal(
-            root.post_combat_relic_heal,
-            true,
-            fast.player_hp,
-            fast.player_max_hp,
-        );
-        let net_hp_delta_centi = ActEndingBossPolicy::compute_net_persistent_hp_delta_centi(
-            fast.player_hp,
-            relic_heal,
-            root.initial_player_hp,
-            fast.player_max_hp,
-            root.initial_player_max_hp,
-            fast.death_save_hp_restored,
-            fast.strategic_hp_credit,
-            root.boss_hp_relief,
-            root.ignore_long_term_rewards,
-            i32::from(fast.feed_count) * root.feed_max_hp_per_kill,
-        );
+        let net_hp_delta_centi = victory_net_hp_delta_centi(fast, root);
         let v_centi = (net_hp_delta_centi as i64) - (net_potion_cost_centi as i64);
         let mut s = weights::VICTORY_BONUS
             - fast.death_save_use_count as f64 * 500_000_000.0
@@ -4936,6 +4974,26 @@ pub fn select_final_plan(
 mod tests {
     use super::*;
     use crate::arena::SearchNode;
+
+    #[test]
+    fn outcome_rank_orders_losses_death_saves_and_theft() {
+        let ranks = [
+            outcome_rank(false, true, false, 0, false),
+            outcome_rank(false, false, true, 0, false),
+            outcome_rank(false, false, false, u8::MAX, true),
+            outcome_rank(true, false, false, u8::MAX, false),
+            outcome_rank(true, false, false, 2, false),
+            outcome_rank(false, false, false, 1, true),
+            outcome_rank(true, false, false, 1, true),
+            outcome_rank(false, false, false, 1, false),
+            outcome_rank(true, false, false, 1, false),
+            outcome_rank(false, false, false, 0, true),
+            outcome_rank(true, false, false, 0, true),
+            outcome_rank(false, false, false, 0, false),
+            outcome_rank(true, false, false, 0, false),
+        ];
+        assert!(ranks.windows(2).all(|pair| pair[0] < pair[1]));
+    }
 
     #[test]
     fn final_plan_tracker_matches_select_final_plan_across_mixed_terminals() {

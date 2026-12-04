@@ -2,8 +2,9 @@ use crate::arena::{MainStateArena, NodeArena, NodeId};
 use crate::coordinator::clone_battle_state_into;
 use crate::eval::{
     compute_beam_rank_score_with_centi, evaluate_fast, evaluate_full_details_cached,
-    is_creature_reviving, BeamWeightTerm, EvalMode, FastEvalSummary, FullEvalDetails,
-    IntentHitsCache, PotionUsePolicy, RootEvalBaseline, SolverPotionPolicy,
+    is_creature_reviving, outcome_rank, victory_net_hp_delta_centi, BeamWeightTerm, EvalMode,
+    FastEvalSummary, FullEvalDetails, IntentHitsCache, PotionUsePolicy, RootEvalBaseline,
+    SolverPotionPolicy, SolverTheftPolicy,
 };
 use crate::hash::StateHash;
 use crate::packer::{empty_scratch_state, hash_canonical_key, unpack_state};
@@ -101,6 +102,7 @@ pub struct PromotedVictory {
 #[derive(Clone, Debug)]
 pub struct RolloutResult {
     pub rollout_score: f64,
+    pub(crate) rollout_rank: u16,
     pub promoted_victory: Option<PromotedVictory>,
 }
 
@@ -822,6 +824,7 @@ const TURN_ROLLOUT_SLOT_SOME: u8 = 2;
 const ROLLOUT_PILOT_VALID: u8 = 1 << 0;
 const ROLLOUT_PILOT_WON: u8 = 1 << 1;
 const ROLLOUT_PILOT_LINEAR_ADJ: u8 = 1 << 2;
+const ROLLOUT_PILOT_SCORE_WON: u8 = 1 << 3;
 
 #[inline]
 fn turn_rollout_cfg_hash(profile: &SolverSearchProfile, horizon_turns: usize) -> u64 {
@@ -843,11 +846,34 @@ fn turn_rollout_cfg_hash(profile: &SolverSearchProfile, horizon_turns: usize) ->
 }
 
 #[derive(Clone, Copy)]
+struct PilotVictoryTie {
+    net_hp_delta_centi: i32,
+    goal_credit: i32,
+    goal_count: i32,
+    end_turn: i32,
+    outstanding_stolen: i32,
+    forfeits_gold: bool,
+}
+
+impl PilotVictoryTie {
+    const EMPTY: Self = Self {
+        net_hp_delta_centi: 0,
+        goal_credit: 0,
+        goal_count: 0,
+        end_turn: 0,
+        outstanding_stolen: 0,
+        forfeits_gold: false,
+    };
+}
+
+#[derive(Clone, Copy)]
 pub(crate) struct TurnRolloutPilotEntry {
     pub scores_at_zero: [f64; 3],
     pub alchemize_count: u8,
     pub empty_potion_slots: u8,
     pub flags: u8,
+    outcome_rank: u16,
+    victory_tie: PilotVictoryTie,
 }
 
 impl TurnRolloutPilotEntry {
@@ -856,6 +882,8 @@ impl TurnRolloutPilotEntry {
         alchemize_count: 0,
         empty_potion_slots: 0,
         flags: 0,
+        outcome_rank: 0,
+        victory_tie: PilotVictoryTie::EMPTY,
     };
 
     #[inline(always)]
@@ -865,6 +893,7 @@ impl TurnRolloutPilotEntry {
         root_baseline: &RootEvalBaseline,
         profile: &SolverSearchProfile,
         total_steps: usize,
+        is_real_victory: bool,
     ) -> Self {
         let is_defeat = fast.player_dead || fast.projected_player_hp <= 0;
         let linear_adj = !(profile.base_score_only || is_defeat || fast.is_event_defeat);
@@ -872,18 +901,64 @@ impl TurnRolloutPilotEntry {
         let scores_at_zero =
             compute_scores_at_zero(fast, full, root_baseline, profile, linear_adj, step_actions);
         let mut flags = ROLLOUT_PILOT_VALID;
-        if fast.won {
+        if is_real_victory {
             flags |= ROLLOUT_PILOT_WON;
+        }
+        if fast.won {
+            flags |= ROLLOUT_PILOT_SCORE_WON;
         }
         if linear_adj {
             flags |= ROLLOUT_PILOT_LINEAR_ADJ;
         }
+        let preserve_theft = root_baseline.theft_policy == SolverTheftPolicy::PreserveResources;
+        let theft_lost = preserve_theft
+            && (fast.forfeits_gold || (is_real_victory && fast.outstanding_stolen > 0));
+        let death_saves = fast.death_save_use_count.clamp(0, i32::from(u8::MAX)) as u8;
         Self {
             scores_at_zero,
             alchemize_count: fast.alchemize_count,
             empty_potion_slots: fast.empty_potion_slots,
             flags,
+            outcome_rank: outcome_rank(
+                is_real_victory, is_defeat, fast.is_event_defeat, death_saves, theft_lost,
+            ),
+            victory_tie: if is_real_victory {
+                PilotVictoryTie {
+                    net_hp_delta_centi: victory_net_hp_delta_centi(fast, root_baseline),
+                    goal_credit: fast.strategy_goal_hp_credit,
+                    goal_count: fast.strategy_goal_count,
+                    end_turn: fast.combat_ended_turn.unwrap_or(root_baseline.start_turn_number),
+                    outstanding_stolen: fast.outstanding_stolen,
+                    forfeits_gold: fast.forfeits_gold,
+                }
+            } else {
+                PilotVictoryTie::EMPTY
+            },
         }
+    }
+
+    fn is_better_than(self, score: f64, other: Self, other_score: f64, theft_policy: SolverTheftPolicy) -> bool {
+        if self.outcome_rank != other.outcome_rank {
+            return self.outcome_rank > other.outcome_rank;
+        }
+        if self.won() && other.won() {
+            let a = self.victory_tie;
+            let b = other.victory_tie;
+            let theft = if theft_policy == SolverTheftPolicy::PreserveResources {
+                b.outstanding_stolen.cmp(&a.outstanding_stolen)
+                    .then_with(|| b.forfeits_gold.cmp(&a.forfeits_gold))
+            } else {
+                std::cmp::Ordering::Equal
+            };
+            let victory = theft.then_with(|| a.net_hp_delta_centi.cmp(&b.net_hp_delta_centi))
+                .then_with(|| a.goal_credit.cmp(&b.goal_credit))
+                .then_with(|| a.goal_count.cmp(&b.goal_count))
+                .then_with(|| b.end_turn.cmp(&a.end_turn));
+            if !victory.is_eq() {
+                return victory.is_gt();
+            }
+        }
+        score > other_score
     }
 
     #[inline(always)]
@@ -912,7 +987,7 @@ impl TurnRolloutPilotEntry {
                 optional_paid_potion_count as i32,
                 root_baseline,
             );
-            let act_coeff = if self.won() { 10.0 } else { 5.0 };
+            let act_coeff = if (self.flags & ROLLOUT_PILOT_SCORE_WON) != 0 { 10.0 } else { 5.0 };
             base - (net_c as f64) * 300.0 - (parent_action_count as f64) * act_coeff
         } else {
             base
@@ -930,53 +1005,24 @@ pub(crate) struct TurnRolloutEntry {
 struct TurnRolloutSlot {
     state_hash: StateHash,
     cfg_hash: u64,
-    a_scores_at_zero: [f64; 3],
-    b_scores_at_zero: [f64; 3],
+    entry: TurnRolloutEntry,
     epoch: u32,
-    a_alchemize_count: u8,
-    a_empty_potion_slots: u8,
-    a_flags: u8,
-    b_alchemize_count: u8,
-    b_empty_potion_slots: u8,
-    b_flags: u8,
     slot_state: u8,
 }
 
-const _: () = assert!(std::mem::size_of::<TurnRolloutSlot>() == 96);
+const _: () = assert!(std::mem::size_of::<TurnRolloutSlot>() <= 144);
 
 impl TurnRolloutSlot {
     const EMPTY: Self = Self {
         state_hash: StateHash(0),
         cfg_hash: 0,
-        a_scores_at_zero: [0.0; 3],
-        b_scores_at_zero: [0.0; 3],
+        entry: TurnRolloutEntry {
+            a: TurnRolloutPilotEntry::EMPTY,
+            b: TurnRolloutPilotEntry::EMPTY,
+        },
         epoch: 0,
-        a_alchemize_count: 0,
-        a_empty_potion_slots: 0,
-        a_flags: 0,
-        b_alchemize_count: 0,
-        b_empty_potion_slots: 0,
-        b_flags: 0,
         slot_state: 0,
     };
-
-    #[inline(always)]
-    fn into_entry(self) -> TurnRolloutEntry {
-        TurnRolloutEntry {
-            a: TurnRolloutPilotEntry {
-                scores_at_zero: self.a_scores_at_zero,
-                alchemize_count: self.a_alchemize_count,
-                empty_potion_slots: self.a_empty_potion_slots,
-                flags: self.a_flags,
-            },
-            b: TurnRolloutPilotEntry {
-                scores_at_zero: self.b_scores_at_zero,
-                alchemize_count: self.b_alchemize_count,
-                empty_potion_slots: self.b_empty_potion_slots,
-                flags: self.b_flags,
-            },
-        }
-    }
 }
 
 struct TurnRolloutShard {
@@ -1067,7 +1113,7 @@ impl TurnRolloutCache {
                 if s.slot_state == TURN_ROLLOUT_SLOT_NONE {
                     return Some(None);
                 }
-                return Some(Some(s.into_entry()));
+                return Some(Some(s.entry));
             }
         }
         None
@@ -1086,29 +1132,15 @@ impl TurnRolloutCache {
             None => TurnRolloutSlot {
                 state_hash: exact_state_hash,
                 cfg_hash,
-                a_scores_at_zero: [0.0; 3],
-                b_scores_at_zero: [0.0; 3],
                 epoch,
-                a_alchemize_count: 0,
-                a_empty_potion_slots: 0,
-                a_flags: 0,
-                b_alchemize_count: 0,
-                b_empty_potion_slots: 0,
-                b_flags: 0,
                 slot_state: TURN_ROLLOUT_SLOT_NONE,
+                ..TurnRolloutSlot::EMPTY
             },
-            Some(e) => TurnRolloutSlot {
+            Some(entry) => TurnRolloutSlot {
                 state_hash: exact_state_hash,
                 cfg_hash,
-                a_scores_at_zero: e.a.scores_at_zero,
-                b_scores_at_zero: e.b.scores_at_zero,
+                entry,
                 epoch,
-                a_alchemize_count: e.a.alchemize_count,
-                a_empty_potion_slots: e.a.empty_potion_slots,
-                a_flags: e.a.flags,
-                b_alchemize_count: e.b.alchemize_count,
-                b_empty_potion_slots: e.b.empty_potion_slots,
-                b_flags: e.b.flags,
                 slot_state: TURN_ROLLOUT_SLOT_SOME,
             },
         };
@@ -4920,6 +4952,22 @@ struct PilotOutcomeMeta {
     won_key: Option<(StateHash, i32)>,
 }
 
+fn choose_promotable_victory<'a>(
+    winner_is_b: bool,
+    a: Option<&'a PilotOutcomeMeta>,
+    b: Option<&'a PilotOutcomeMeta>,
+    has_steps_a: bool,
+    has_steps_b: bool,
+) -> Option<(bool, &'a PilotOutcomeMeta)> {
+    let victory_a = a.filter(|pilot| pilot.won && has_steps_a);
+    let victory_b = b.filter(|pilot| pilot.won && has_steps_b);
+    if victory_b.is_some() && (winner_is_b || victory_a.is_none()) {
+        victory_b.map(|pilot| (true, pilot))
+    } else {
+        victory_a.map(|pilot| (false, pilot))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_pilot_from_base(
     ws: &mut RolloutWorkspace,
@@ -4981,12 +5029,14 @@ fn run_pilot_from_base(
             Some(&mut ws.intent_cache),
         )
     };
+    let won = final_fast.won && ws.pilot_state.won && !ws.pilot_state.is_in_progress;
     let pilot_entry = TurnRolloutPilotEntry::from_eval(
         &final_fast,
         &final_full,
         root_baseline,
         profile,
         total_steps,
+        won,
     );
     let score = pilot_entry.materialize_score(
         root_baseline,
@@ -4995,7 +5045,7 @@ fn run_pilot_from_base(
         optional_paid_potion_count,
         parent_action_count,
     );
-    let won_key = if compute_won_key && final_fast.won {
+    let won_key = if compute_won_key && won {
         Some((
             hash_canonical_key(&ws.pilot_state),
             ws.pilot_state.player.turn_number,
@@ -5006,7 +5056,7 @@ fn run_pilot_from_base(
     Some(PilotOutcomeMeta {
         pilot_entry,
         score,
-        won: final_fast.won,
+        won,
         final_fast,
         auto_potions_used,
         won_key,
@@ -5046,50 +5096,26 @@ fn evaluate_single_candidate(
             };
             let any_won = entry.a.won() || entry.b.won();
             if !(can_promote && any_won) {
-                let score_a = entry.a.is_valid().then(|| {
-                    (
-                        entry.a.won(),
-                        entry.a.materialize_score(
-                            root_baseline,
-                            eval_mode,
-                            opt_cost,
-                            opt_count,
-                            parent_act,
-                        ),
-                    )
-                });
-                let score_b = entry.b.is_valid().then(|| {
-                    (
-                        entry.b.won(),
-                        entry.b.materialize_score(
-                            root_baseline,
-                            eval_mode,
-                            opt_cost,
-                            opt_count,
-                            parent_act,
-                        ),
-                    )
-                });
-                let chosen_score = match (score_a, score_b) {
-                    (Some((aw, as_)), Some((bw, bs_))) => {
-                        if aw != bw {
-                            if bw {
-                                bs_
-                            } else {
-                                as_
-                            }
-                        } else if bs_ > as_ {
-                            bs_
+                let score = |pilot: TurnRolloutPilotEntry| {
+                    pilot.materialize_score(root_baseline, eval_mode, opt_cost, opt_count, parent_act)
+                };
+                let (chosen, chosen_score) = match (entry.a.is_valid(), entry.b.is_valid()) {
+                    (true, true) => {
+                        let score_a = score(entry.a);
+                        let score_b = score(entry.b);
+                        if entry.b.is_better_than(score_b, entry.a, score_a, root_baseline.theft_policy) {
+                            (entry.b, score_b)
                         } else {
-                            as_
+                            (entry.a, score_a)
                         }
                     }
-                    (Some((_, as_)), None) => as_,
-                    (None, Some((_, bs_))) => bs_,
-                    (None, None) => return None,
+                    (true, false) => (entry.a, score(entry.a)),
+                    (false, true) => (entry.b, score(entry.b)),
+                    (false, false) => return None,
                 };
                 return Some(RolloutResult {
                     rollout_score: chosen_score,
+                    rollout_rank: chosen.outcome_rank,
                     promoted_victory: None,
                 });
             }
@@ -5159,15 +5185,9 @@ fn evaluate_single_candidate(
         cache.insert(pnode_hash, cfg_hash, entry_opt);
     }
 
-    let (winner_is_b, chosen) = match (res_a, res_b) {
+    let (winner_is_b, chosen) = match (res_a.as_ref(), res_b.as_ref()) {
         (Some(a), Some(b)) => {
-            if a.won != b.won {
-                if b.won {
-                    (true, b)
-                } else {
-                    (false, a)
-                }
-            } else if b.score > a.score {
+            if b.pilot_entry.is_better_than(b.score, a.pilot_entry, a.score, root_baseline.theft_policy) {
                 (true, b)
             } else {
                 (false, a)
@@ -5178,25 +5198,34 @@ fn evaluate_single_candidate(
         (None, None) => return None,
     };
 
-    let (win_steps, win_choices) = if winner_is_b {
-        (&ws.steps_b, &ws.choices_b)
-    } else {
-        (&ws.steps_a, &ws.choices_a)
-    };
-    let promoted_victory = if can_promote && chosen.won && !win_steps.is_empty() {
-        let (final_state_hash, final_turn) = chosen.won_key?;
-        let choices = if win_choices.steps_meta.is_empty() {
-            RolloutChoiceSlab::default()
-        } else {
-            win_choices.clone()
-        };
-        Some(PromotedVictory {
-            steps: SmallVec::from_slice(win_steps),
-            choices,
-            final_fast: chosen.final_fast,
-            final_turn,
-            final_state_hash,
-            auto_potions_used: chosen.auto_potions_used,
+    // A pilot can supply a legal victory even when its outcome rank loses to an ongoing pilot.
+    let promoted_victory = if can_promote {
+        choose_promotable_victory(
+            winner_is_b,
+            res_a.as_ref(),
+            res_b.as_ref(),
+            !ws.steps_a.is_empty(),
+            !ws.steps_b.is_empty(),
+        )
+        .and_then(|(promote_b, pilot)| {
+            let (final_state_hash, final_turn) = pilot.won_key?;
+            let (steps, choices) = if promote_b {
+                (&ws.steps_b, &ws.choices_b)
+            } else {
+                (&ws.steps_a, &ws.choices_a)
+            };
+            Some(PromotedVictory {
+                steps: SmallVec::from_slice(steps),
+                choices: if choices.steps_meta.is_empty() {
+                    RolloutChoiceSlab::default()
+                } else {
+                    choices.clone()
+                },
+                final_fast: pilot.final_fast,
+                final_turn,
+                final_state_hash,
+                auto_potions_used: pilot.auto_potions_used,
+            })
         })
     } else {
         None
@@ -5204,6 +5233,7 @@ fn evaluate_single_candidate(
 
     Some(RolloutResult {
         rollout_score: chosen.score,
+        rollout_rank: chosen.pilot_entry.outcome_rank,
         promoted_victory,
     })
 }
@@ -5517,6 +5547,61 @@ mod tests {
     }
 
     #[test]
+    fn outcome_rank_survives_turn_rollout_cache_and_victory_ties() {
+        let mut ongoing = TurnRolloutPilotEntry::EMPTY;
+        ongoing.flags = ROLLOUT_PILOT_VALID;
+        ongoing.outcome_rank = outcome_rank(false, false, false, 0, false);
+        let mut saved = ongoing;
+        saved.flags |= ROLLOUT_PILOT_WON;
+        saved.outcome_rank = outcome_rank(true, false, false, 1, false);
+        let cache = TurnRolloutCache::new();
+        let hash = StateHash(42);
+        cache.insert(hash, 0, Some(TurnRolloutEntry { a: saved, b: ongoing }));
+        let hit = cache.get(hash, 0).flatten().unwrap();
+        assert_eq!(hit.a.outcome_rank, saved.outcome_rank);
+        assert_eq!(hit.b.outcome_rank, ongoing.outcome_rank);
+        assert!(hit.b.is_better_than(-10.0, hit.a, 10.0, SolverTheftPolicy::Ignore));
+
+        let mut higher_value = saved;
+        higher_value.victory_tie.net_hp_delta_centi = 1;
+        cache.insert(hash, 0, Some(TurnRolloutEntry { a: saved, b: higher_value }));
+        let hit = cache.get(hash, 0).flatten().unwrap();
+        assert!(hit.b.is_better_than(-10.0, hit.a, 10.0, SolverTheftPolicy::Ignore));
+        assert!(!hit.a.is_better_than(10.0, hit.a, 10.0, SolverTheftPolicy::Ignore));
+    }
+
+    #[test]
+    fn outcome_rank_keeps_promotable_fairy_victory_when_clean_ongoing_wins_rank() {
+        let make_pilot = |won, death_saves| PilotOutcomeMeta {
+            pilot_entry: TurnRolloutPilotEntry {
+                outcome_rank: outcome_rank(won, false, false, death_saves, false),
+                ..TurnRolloutPilotEntry::EMPTY
+            },
+            score: 0.0,
+            won,
+            final_fast: FastEvalSummary::default(),
+            auto_potions_used: u16::from(death_saves),
+            won_key: won.then_some((StateHash(42), 1)),
+        };
+        let saved_victory_a = make_pilot(true, 1);
+        let clean_ongoing_b = make_pilot(false, 0);
+        let winner_is_b = clean_ongoing_b.pilot_entry.is_better_than(
+            clean_ongoing_b.score,
+            saved_victory_a.pilot_entry,
+            saved_victory_a.score,
+            SolverTheftPolicy::Ignore,
+        );
+        assert!(winner_is_b);
+
+        let (promote_b, promoted) =
+            choose_promotable_victory(winner_is_b, Some(&saved_victory_a), Some(&clean_ongoing_b), true, true)
+                .unwrap();
+        assert!(!promote_b);
+        assert_eq!(promoted.auto_potions_used, 1);
+        assert_eq!(promoted.won_key, saved_victory_a.won_key);
+    }
+
+    #[test]
     fn turn_rollout_cache_cross_mode_and_linear_materialization() {
         let root = RootEvalBaseline {
             initial_player_hp: 70,
@@ -5550,7 +5635,7 @@ mod tests {
             ..Default::default()
         };
         let profile = SolverSearchProfile::default();
-        let entry_a = TurnRolloutPilotEntry::from_eval(&fast_ongoing, &full_ongoing, &root, &profile, 6);
+        let entry_a = TurnRolloutPilotEntry::from_eval(&fast_ongoing, &full_ongoing, &root, &profile, 6, false);
         let cache = TurnRolloutCache::new();
         let hash = StateHash(0x1234_5678_9ABC_DEF0u128);
         let cfg = turn_rollout_cfg_hash(&profile, 4);

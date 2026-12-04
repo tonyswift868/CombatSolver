@@ -107,6 +107,7 @@ internal sealed class HotRolloutEvaluator : IDisposable
     private struct HotRolloutCandidateResult
     {
         public long RolloutScore;
+        public ushort RolloutRank;
         public int OwnerWorker;
         public int PromotedStepStart;
         public int PromotedStepCount;
@@ -384,6 +385,7 @@ internal sealed class HotRolloutEvaluator : IDisposable
 
             ref HotSearchNode node = ref nodeArena.GetRef(nodeId);
             node.RolloutScore = res.RolloutScore;
+            node.RolloutRank = res.RolloutRank;
             node.Flags |= HotNodeFlags.HasRolloutScore;
 
             if (res.HasPromotableVictory && res.PromotedStepCount > 0)
@@ -643,6 +645,8 @@ internal sealed class HotRolloutEvaluator : IDisposable
         if (!okA && !okB)
             return;
 
+        ushort rankA = GetPilotOutcomeRank(preserveTheft, victoryA, defeatA, eventDefeatA, deathSavesA, theftLostA, ongoingIrrecoverableTheftA);
+        ushort rankB = GetPilotOutcomeRank(preserveTheft, victoryB, defeatB, eventDefeatB, deathSavesB, theftLostB, ongoingIrrecoverableTheftB);
         bool chooseB;
         if (!okA)
         {
@@ -654,8 +658,6 @@ internal sealed class HotRolloutEvaluator : IDisposable
         }
         else
         {
-            int rankA = GetPilotOutcomeRank(preserveTheft, victoryA, defeatA, eventDefeatA, deathSavesA, theftLostA, ongoingIrrecoverableTheftA);
-            int rankB = GetPilotOutcomeRank(preserveTheft, victoryB, defeatB, eventDefeatB, deathSavesB, theftLostB, ongoingIrrecoverableTheftB);
             if (rankA != rankB)
                 chooseB = rankB > rankA;
             else if (victoryA && victoryB)
@@ -706,6 +708,7 @@ internal sealed class HotRolloutEvaluator : IDisposable
         result = new HotRolloutCandidateResult
         {
             RolloutScore = bestScore,
+            RolloutRank = chooseB ? rankB : rankA,
             OwnerWorker = workerIdx,
             PromotedStepStart = promotedStart,
             PromotedStepCount = promotedCount,
@@ -715,14 +718,10 @@ internal sealed class HotRolloutEvaluator : IDisposable
     }
 
     /// <summary>
-    /// Strict total-order pilot outcome rank aligned 1:1 with <see cref="HotRouteQuality.Compare"/>
-    /// (exact <c>DeathSaveUseCount</c> BEFORE <c>TheftLoss</c>) and with non-overlapping rollout score bands.
-    /// On ordinary / <see cref="SolverTheftPolicy.LetEscape"/> fights, preserves original priority where any
-    /// confirmed victory outranks an unconfirmed ongoing pilot; under <see cref="SolverTheftPolicy.PreserveResources"/>,
-    /// keeps Escape Victory (0 DS) strictly below Ongoing Clean so chase lines are never crushed by escape wins.
+    /// Rank a pilot at the evaluated boundary using the same categories as beam retention.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int GetPilotOutcomeRank(
+    private static ushort GetPilotOutcomeRank(
         bool preserveTheft,
         bool isVictory,
         bool isDefeat,
@@ -730,28 +729,8 @@ internal sealed class HotRolloutEvaluator : IDisposable
         byte deathSaveUseCount,
         bool theftLost,
         bool ongoingIrrecoverableTheft)
-    {
-        if (isDefeat)
-            return -1;
-        if (isEventDefeat)
-            return 0;
-
-        int ds = Math.Min((int)deathSaveUseCount, 100);
-        if (!preserveTheft)
-            return isVictory ? (2000 - ds) : (1000 - ds);
-
-        if (ds == 0)
-        {
-            if (isVictory)
-                return theftLost ? 1800 : 2000;
-            return ongoingIrrecoverableTheft ? 1700 : 1900;
-        }
-
-        int dsBase = 1600 - (ds - 1) * 10;
-        if (isVictory)
-            return theftLost ? (dsBase - 4) : dsBase;
-        return ongoingIrrecoverableTheft ? (dsBase - 6) : (dsBase - 2);
-    }
+        => HotOutcomeRank.Get(isVictory, isDefeat, isEventDefeat, deathSaveUseCount,
+            preserveTheft && (isVictory ? theftLost : ongoingIrrecoverableTheft));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool IsBetterVictory(
