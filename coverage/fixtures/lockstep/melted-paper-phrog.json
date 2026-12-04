@@ -1,0 +1,57 @@
+{
+  "Scenario": {
+    "Tag": "melted-paper-phrog",
+    "Setup": {
+      "CharacterId": "SILENT",
+      "EncounterId": "FUZZY_WURM_CRAWLER_WEAK",
+      "Seed": "PAPER559",
+      "Ascension": 10,
+      "ActIndex": 2,
+      "PlayerMaxHp": 80,
+      "PlayerHp": 80,
+      "ClearStarterRelics": true,
+      "RelicSpecs": [
+        {
+          "RelicId": "CENTENNIAL_PUZZLE",
+          "BooleanMembers": {
+            "_isWax": true,
+            "_isMelted": true
+          }
+        },
+        {
+          "RelicId": "PAPER_PHROG",
+          "BooleanMembers": {
+            "_isWax": true,
+            "_isMelted": true
+          }
+        }
+      ],
+      "InitialPowers": [
+        {
+          "PowerId": "VULNERABLE_POWER",
+          "Amount": 2,
+          "OnPlayer": false,
+          "EnemyIndex": 0
+        }
+      ]
+    },
+    "OpeningPiles": {
+      "Hand": [
+        {
+          "CardId": "STRIKE_SILENT"
+        }
+      ]
+    }
+  },
+  "Steps": [
+    {
+      "StepIndex": 0,
+      "Turn": 1,
+      "Kind": "PlayCard",
+      "SlotOrHandIdx": 0,
+      "TargetEnemySlot": 0,
+      "EntityId": "STRIKE_SILENT",
+      "Choices": []
+    }
+  ]
+}
