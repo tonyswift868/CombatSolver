@@ -45,6 +45,13 @@ pub enum CardSelectActionKind {
     },
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DrawStage {
+    Start,
+    Drawing,
+    AfterShuffle,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ContinuationFrame {
     CardPlayResume {
@@ -72,13 +79,24 @@ pub enum ContinuationFrame {
         side_turn_start_done: bool,
     },
     AfterShuffleResume {
-        paused_listener: HookListener,
+        paused_listener: Option<HookListener>,
         remaining_listeners: Vec<HookListener>,
+    },
+    AfterCardDrawnResume {
+        card: CardHandle,
+        from_hand_draw: bool,
+        early: bool,
+        remaining_listeners: Vec<HookListener>,
+    },
+    DrawResume {
         remaining_draws: i32,
         from_hand_draw: bool,
-        resume_turn_start: Option<bool>,
-        side_turn_start_done: bool,
+        stage: DrawStage,
         nonzero_draw_discard: Option<Vec<CardHandle>>,
+    },
+    FinishHandDrawResume {
+        is_extra_turn: bool,
+        side_turn_start_done: bool,
     },
     AfterPlayerTurnStartResume {
         paused_listener: HookListener,

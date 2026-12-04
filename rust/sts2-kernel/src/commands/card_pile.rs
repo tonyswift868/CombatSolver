@@ -1,6 +1,6 @@
 use crate::commands::card;
 use crate::content_dispatch::ContentDispatcher;
-use crate::continuation::{ContinuationFrame, PendingContinuation};
+use crate::continuation::{ContinuationFrame, DrawStage};
 use crate::error::KernelError;
 use crate::hooks;
 use crate::ordering;
@@ -560,22 +560,7 @@ pub fn shuffle(
             crate::state::HOOK_DIRTY_DRAW | crate::state::HOOK_DIRTY_DISCARD,
         );
     }
-    if let Some((req, paused_listener, remaining_listeners)) =
-        hooks::after_shuffle(state, content)?
-    {
-        state.pending = Some(PendingContinuation {
-            request: *req,
-            frames: smallvec::smallvec![ContinuationFrame::AfterShuffleResume {
-                paused_listener,
-                remaining_listeners,
-                remaining_draws: 0,
-                from_hand_draw: false,
-                resume_turn_start: None,
-                side_turn_start_done: false,
-                nonzero_draw_discard: None,
-            }],
-        });
-    }
+    hooks::after_shuffle(state, content)?;
     Ok(())
 }
 
@@ -584,24 +569,11 @@ pub fn draw_and_discard_nonzero_cost(
     content: &dyn ContentDispatcher,
     count: i32,
 ) -> Result<(), KernelError> {
-    let drawn = draw(state, content, count, false)?;
-    if let Some(pending) = state.pending.as_mut() {
-        let Some(ContinuationFrame::AfterShuffleResume {
-            nonzero_draw_discard, ..
-        }) = pending.frames.last_mut()
-        else {
-            return Err(KernelError::unsupported(
-                "DrawContinuation",
-                "nonzero cost discard".to_owned(),
-            ));
-        };
-        *nonzero_draw_discard = Some(drawn.into_vec());
-        return Ok(());
-    }
-    discard_nonzero_cost_draws(state, content, &drawn)
+    resume_draw(state, content, count, false, DrawStage::Start, Some(Vec::new()))?;
+    Ok(())
 }
 
-pub(crate) fn discard_nonzero_cost_draws(
+fn discard_nonzero_cost_draws(
     state: &mut BattleState,
     content: &dyn ContentDispatcher,
     drawn: &[CardHandle],
@@ -628,15 +600,60 @@ pub fn draw(
     count: i32,
     from_hand_draw: bool,
 ) -> Result<SmallVec<[CardHandle; 10]>, KernelError> {
+    resume_draw(state, content, count, from_hand_draw, DrawStage::Start, None)
+}
+
+pub(crate) fn resume_draw(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+    count: i32,
+    from_hand_draw: bool,
+    stage: DrawStage,
+    mut nonzero_draw_discard: Option<Vec<CardHandle>>,
+) -> Result<SmallVec<[CardHandle; 10]>, KernelError> {
+    let (drawn, remaining_draws, stage) = if state.pending.is_some() {
+        (SmallVec::new(), count, stage)
+    } else if count <= 0
+        || hooks::is_over_or_ending_checked(state, content)?
+        || (stage == DrawStage::Start && !hooks::should_draw(state, content, from_hand_draw)?)
+        || (stage == DrawStage::AfterShuffle && state.player.draw.is_empty())
+    {
+        (SmallVec::new(), 0, stage)
+    } else {
+        draw_directly(state, content, count, from_hand_draw)?
+    };
+
+    if let Some(pending) = state.pending.as_mut() {
+        if let Some(cards) = &mut nonzero_draw_discard {
+            cards.extend_from_slice(&drawn);
+        }
+        // A hook can start a second draw. Each invocation resumes only its own draw loop.
+        pending.frames.insert(0, ContinuationFrame::DrawResume {
+            remaining_draws,
+            from_hand_draw,
+            stage,
+            nonzero_draw_discard,
+        });
+    } else if let Some(mut cards) = nonzero_draw_discard {
+        if cards.is_empty() {
+            discard_nonzero_cost_draws(state, content, &drawn)?;
+        } else {
+            cards.extend_from_slice(&drawn);
+            discard_nonzero_cost_draws(state, content, &cards)?;
+        }
+    }
+    Ok(drawn)
+}
+
+fn draw_directly(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+    count: i32,
+    from_hand_draw: bool,
+) -> Result<(SmallVec<[CardHandle; 10]>, i32, DrawStage), KernelError> {
     const DRAW_HOOK_MASK: HookMask = HookMask::EMPTY
         .with(HookSlot::AfterCardDrawnEarly)
         .with(HookSlot::AfterCardDrawn);
-    if count <= 0 || hooks::is_over_or_ending_checked(state, content)? {
-        return Ok(SmallVec::new());
-    }
-    if !hooks::should_draw(state, content, from_hand_draw)? {
-        return Ok(SmallVec::new());
-    }
     let tables = state
         .hook_cache
         .cached_tables
@@ -655,17 +672,8 @@ pub fn draw(
                     break;
                 }
                 shuffle(state, content)?;
-                if let Some(pending) = state.pending.as_mut() {
-                    if let Some(ContinuationFrame::AfterShuffleResume {
-                        remaining_draws,
-                        from_hand_draw: fhd,
-                        ..
-                    }) = pending.frames.last_mut()
-                    {
-                        *remaining_draws = remaining as i32;
-                        *fhd = from_hand_draw;
-                    }
-                    break;
+                if state.pending.is_some() {
+                    return Ok((drawn, remaining as i32, DrawStage::AfterShuffle));
                 }
                 if hooks::is_over_or_ending_checked(state, content)? {
                     break;
@@ -763,7 +771,7 @@ pub fn draw(
             remaining -= batch_n;
         }
         if !need_slow_loop || remaining == 0 {
-            return Ok(drawn);
+            return Ok((drawn, 0, DrawStage::Drawing));
         }
     }
 
@@ -775,17 +783,8 @@ pub fn draw(
             break;
         }
         shuffle_if_necessary(state, content)?;
-        if let Some(pending) = state.pending.as_mut() {
-            if let Some(ContinuationFrame::AfterShuffleResume {
-                remaining_draws,
-                from_hand_draw: fhd,
-                ..
-            }) = pending.frames.last_mut()
-            {
-                *remaining_draws = rem_i32 - i;
-                *fhd = from_hand_draw;
-            }
-            break;
+        if state.pending.is_some() {
+            return Ok((drawn, rem_i32 - i, DrawStage::AfterShuffle));
         }
         let Some(&card) = state.player.draw.first() else {
             break;
@@ -841,8 +840,11 @@ pub fn draw(
         }
         drawn.push(card);
         hooks::after_card_drawn(state, content, card, from_hand_draw)?;
+        if state.pending.is_some() {
+            return Ok((drawn, rem_i32 - i - 1, DrawStage::Drawing));
+        }
     }
-    Ok(drawn)
+    Ok((drawn, 0, DrawStage::Drawing))
 }
 
 #[inline(never)]

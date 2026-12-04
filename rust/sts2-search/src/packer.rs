@@ -5,7 +5,7 @@ use std::sync::Arc;
 use sts2_kernel::content_dispatch::HookListener;
 use sts2_kernel::continuation::{
     CardPlayResources, CardSelectActionKind, ChoiceRequest, ChoiceTiming, ContinuationFrame,
-    PendingContinuation,
+    DrawStage, PendingContinuation,
 };
 use sts2_kernel::state::{
     intern_str, sym_str, AfflictionInst, ArrowSlotInst, BattleState, CardExtension,
@@ -1855,29 +1855,15 @@ fn write_pending(w: &mut ByteWriter<'_>, pending: &Option<PendingContinuation>) 
             ContinuationFrame::AfterShuffleResume {
                 paused_listener,
                 remaining_listeners,
-                remaining_draws,
-                from_hand_draw,
-                resume_turn_start,
-                side_turn_start_done,
-                nonzero_draw_discard,
             } => {
                 w.u8(3);
-                write_hook_listener(w, *paused_listener);
+                w.bool(paused_listener.is_some());
+                if let Some(listener) = paused_listener {
+                    write_hook_listener(w, *listener);
+                }
                 w.var_u32(remaining_listeners.len() as u32);
                 for &l in remaining_listeners {
                     write_hook_listener(w, l);
-                }
-                w.i32(*remaining_draws);
-                w.bool(*from_hand_draw);
-                w.u8(match resume_turn_start {
-                    None => 0,
-                    Some(false) => 1,
-                    Some(true) => 2,
-                });
-                w.bool(*side_turn_start_done);
-                w.bool(nonzero_draw_discard.is_some());
-                if let Some(cards) = nonzero_draw_discard {
-                    write_card_handles(w, cards);
                 }
             }
             ContinuationFrame::AfterPlayerTurnStartResume {
@@ -1979,6 +1965,48 @@ fn write_pending(w: &mut ByteWriter<'_>, pending: &Option<PendingContinuation>) 
                 w.u16(*power_id as u16);
                 w.i32(*remaining_iterations);
             }
+            ContinuationFrame::DrawResume {
+                remaining_draws,
+                from_hand_draw,
+                stage,
+                nonzero_draw_discard,
+            } => {
+                w.u8(13);
+                w.i32(*remaining_draws);
+                w.bool(*from_hand_draw);
+                w.u8(match stage {
+                    DrawStage::Start => 0,
+                    DrawStage::Drawing => 1,
+                    DrawStage::AfterShuffle => 2,
+                });
+                w.bool(nonzero_draw_discard.is_some());
+                if let Some(cards) = nonzero_draw_discard {
+                    write_card_handles(w, cards);
+                }
+            }
+            ContinuationFrame::FinishHandDrawResume {
+                is_extra_turn,
+                side_turn_start_done,
+            } => {
+                w.u8(14);
+                w.bool(*is_extra_turn);
+                w.bool(*side_turn_start_done);
+            }
+            ContinuationFrame::AfterCardDrawnResume {
+                card,
+                from_hand_draw,
+                early,
+                remaining_listeners,
+            } => {
+                w.u8(15);
+                w.u32(card.0);
+                w.bool(*from_hand_draw);
+                w.bool(*early);
+                w.var_u32(remaining_listeners.len() as u32);
+                for &l in remaining_listeners {
+                    write_hook_listener(w, l);
+                }
+            }
         }
     }
 }
@@ -2034,36 +2062,19 @@ fn read_pending(r: &mut ByteReader<'_>) -> Result<Option<PendingContinuation>, (
                 }
             }
             3 => {
-                let paused_listener = read_hook_listener(r)?;
+                let paused_listener = if r.bool()? {
+                    Some(read_hook_listener(r)?)
+                } else {
+                    None
+                };
                 let len = r.var_u32()? as usize;
                 let mut remaining_listeners = Vec::with_capacity(len);
                 for _ in 0..len {
                     remaining_listeners.push(read_hook_listener(r)?);
                 }
-                let remaining_draws = r.i32()?;
-                let from_hand_draw = r.bool()?;
-                let resume_turn_start = match r.u8()? {
-                    0 => None,
-                    1 => Some(false),
-                    2 => Some(true),
-                    _ => return Err(()),
-                };
-                let side_turn_start_done = r.bool()?;
-                let nonzero_draw_discard = if r.bool()? {
-                    let mut cards = Vec::new();
-                    read_card_handles_vec(r, &mut cards)?;
-                    Some(cards)
-                } else {
-                    None
-                };
                 ContinuationFrame::AfterShuffleResume {
                     paused_listener,
                     remaining_listeners,
-                    remaining_draws,
-                    from_hand_draw,
-                    resume_turn_start,
-                    side_turn_start_done,
-                    nonzero_draw_discard,
                 }
             }
             4 => {
@@ -2165,6 +2176,49 @@ fn read_pending(r: &mut ByteReader<'_>) -> Result<Option<PendingContinuation>, (
                     creature,
                     power_id,
                     remaining_iterations,
+                }
+            }
+            13 => {
+                let remaining_draws = r.i32()?;
+                let from_hand_draw = r.bool()?;
+                let stage = match r.u8()? {
+                    0 => DrawStage::Start,
+                    1 => DrawStage::Drawing,
+                    2 => DrawStage::AfterShuffle,
+                    _ => return Err(()),
+                };
+                let nonzero_draw_discard = if r.bool()? {
+                    let mut cards = Vec::new();
+                    read_card_handles_vec(r, &mut cards)?;
+                    Some(cards)
+                } else {
+                    None
+                };
+                ContinuationFrame::DrawResume {
+                    remaining_draws,
+                    from_hand_draw,
+                    stage,
+                    nonzero_draw_discard,
+                }
+            }
+            14 => ContinuationFrame::FinishHandDrawResume {
+                is_extra_turn: r.bool()?,
+                side_turn_start_done: r.bool()?,
+            },
+            15 => {
+                let card = CardHandle(r.u32()?);
+                let from_hand_draw = r.bool()?;
+                let early = r.bool()?;
+                let len = r.var_u32()? as usize;
+                let mut remaining_listeners = Vec::with_capacity(len);
+                for _ in 0..len {
+                    remaining_listeners.push(read_hook_listener(r)?);
+                }
+                ContinuationFrame::AfterCardDrawnResume {
+                    card,
+                    from_hand_draw,
+                    early,
+                    remaining_listeners,
                 }
             }
             _ => return Err(()),
@@ -8106,26 +8160,43 @@ mod tests {
     }
 
     #[test]
-    fn pack_unpack_turn_start_resume_preserves_side_turn_start_done() {
+    fn pack_unpack_nested_draw_and_turn_start_continuations() {
         use sts2_kernel::content_dispatch::HookListener;
         use sts2_kernel::continuation::{ChoiceRequest, ChoiceTiming, ContinuationFrame, PendingContinuation};
 
         for side_done in [false, true] {
-            for frame in [
+            let frames: SmallVec<[ContinuationFrame; 2]> = smallvec::smallvec![
                 ContinuationFrame::BeforeHandDrawResume {
                     paused_listener: HookListener::Relic(0),
                     remaining_listeners: vec![HookListener::Relic(1)],
                     is_extra_turn: true,
                     side_turn_start_done: side_done,
                 },
-                ContinuationFrame::AfterShuffleResume {
-                    paused_listener: HookListener::Relic(0),
-                    remaining_listeners: vec![],
+                ContinuationFrame::FinishHandDrawResume {
+                    is_extra_turn: false,
+                    side_turn_start_done: side_done,
+                },
+                ContinuationFrame::DrawResume {
                     remaining_draws: 3,
                     from_hand_draw: true,
-                    resume_turn_start: Some(false),
-                    side_turn_start_done: side_done,
-                    nonzero_draw_discard: side_done.then(|| vec![CardHandle(7), CardHandle(11)]),
+                    stage: DrawStage::Drawing,
+                    nonzero_draw_discard: None,
+                },
+                ContinuationFrame::AfterCardDrawnResume {
+                    card: CardHandle(5),
+                    from_hand_draw: true,
+                    early: false,
+                    remaining_listeners: vec![HookListener::Card(CardHandle(5))],
+                },
+                ContinuationFrame::DrawResume {
+                    remaining_draws: 1,
+                    from_hand_draw: false,
+                    stage: DrawStage::AfterShuffle,
+                    nonzero_draw_discard: Some(vec![CardHandle(7), CardHandle(11)]),
+                },
+                ContinuationFrame::AfterShuffleResume {
+                    paused_listener: side_done.then_some(HookListener::Relic(0)),
+                    remaining_listeners: vec![HookListener::Relic(1)],
                 },
                 ContinuationFrame::AfterPlayerTurnStartResume {
                     paused_listener: HookListener::Power {
@@ -8136,28 +8207,26 @@ mod tests {
                     is_extra_turn: false,
                     side_turn_start_done: side_done,
                 },
-            ] {
-                let mut s = empty_scratch_state(dummy_ctx());
-                s.pending = Some(PendingContinuation {
-                    request: ChoiceRequest {
-                        timing: ChoiceTiming::PlayerTurnStart,
-                        source_id: "POWER.TOOLS_OF_THE_TRADE_POWER".into(),
-                        source_pile: PileType::Hand,
-                        min_count: 1,
-                        max_count: 1,
-                        candidates: smallvec::smallvec![],
-                        can_skip: false,
-                    },
-                    frames: smallvec::smallvec![frame.clone()],
-                });
-                let mut packed = Vec::new();
-                pack_state(&s, &mut packed);
-                let mut unpacked = empty_scratch_state(Arc::clone(&s.static_ctx));
-                unsafe { unpack_state(&packed, &s.static_ctx, &mut unpacked) }.unwrap();
-                let pending = unpacked.pending.expect("pending round-trip");
-                assert_eq!(pending.frames.len(), 1);
-                assert_eq!(pending.frames[0], frame);
-            }
+            ];
+            let mut s = empty_scratch_state(dummy_ctx());
+            s.pending = Some(PendingContinuation {
+                request: ChoiceRequest {
+                    timing: ChoiceTiming::PlayerTurnStart,
+                    source_id: "POWER.TOOLS_OF_THE_TRADE_POWER".into(),
+                    source_pile: PileType::Hand,
+                    min_count: 1,
+                    max_count: 1,
+                    candidates: smallvec::smallvec![],
+                    can_skip: false,
+                },
+                frames: frames.clone(),
+            });
+            let mut packed = Vec::new();
+            pack_state(&s, &mut packed);
+            let mut unpacked = empty_scratch_state(Arc::clone(&s.static_ctx));
+            unsafe { unpack_state(&packed, &s.static_ctx, &mut unpacked) }.unwrap();
+            let pending = unpacked.pending.expect("pending round-trip");
+            assert_eq!(pending.frames, frames);
         }
     }
 }

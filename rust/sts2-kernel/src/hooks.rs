@@ -1,4 +1,5 @@
 use crate::content_dispatch::{CachedHookListener, ContentDispatcher, HookArgs, HookListener};
+use crate::continuation::{ContinuationFrame, PendingContinuation};
 use crate::error::KernelError;
 use crate::state::{BattleState, CardHandle, CreatureHandle, DamageResult, PowerInst};
 use bitflags::bitflags;
@@ -5751,34 +5752,68 @@ pub fn after_card_drawn(
     card: CardHandle,
     from_hand_draw: bool,
 ) -> Result<(), KernelError> {
-    const MASK_EARLY: HookMask = HookMask::EMPTY.with(HookSlot::AfterCardDrawnEarly);
-    const MASK_NORMAL: HookMask = HookMask::EMPTY.with(HookSlot::AfterCardDrawn);
-    const MASK_BOTH: HookMask = MASK_EARLY.union(MASK_NORMAL);
-    if skip_combat_hook_mask_checked(state, content, MASK_BOTH)? {
+    const EARLY: HookMask = HookMask::EMPTY.with(HookSlot::AfterCardDrawnEarly);
+    const NORMAL: HookMask = HookMask::EMPTY.with(HookSlot::AfterCardDrawn);
+    if skip_combat_hook_mask_checked(state, content, EARLY.union(NORMAL))? {
         return Ok(());
     }
-    #[cfg(not(debug_assertions))]
-    let has_cache = state.hook_cache.masks_are_valid();
-    #[cfg(debug_assertions)]
-    let has_cache = state.hook_cache.dirty_mask == 0 && state.hook_cache.cached_tables.is_some();
-    let (run_early, run_normal) = if has_cache {
-        let comb = state.hook_cache.masks.combat_combined;
-        (
-            comb.contains(HookSlot::AfterCardDrawnEarly),
-            comb.contains(HookSlot::AfterCardDrawn),
-        )
-    } else {
-        (true, true)
-    };
-    let args = HookArgs::CardDrawn {
-        card,
-        from_hand_draw,
-    };
-    if run_early {
-        dispatch_void_combat_slot(state, content, HookSlot::AfterCardDrawnEarly, &args, true)?;
+    if state.hook_cache.masks_are_valid() && !state.hook_cache.masks.combat_combined.intersects(EARLY) {
+        return after_card_drawn_normal(state, content, card, from_hand_draw);
     }
-    if run_normal {
-        dispatch_void_combat_slot(state, content, HookSlot::AfterCardDrawn, &args, true)?;
+
+    let early = collect_combat_only_listeners_for_mask(state, content, EARLY)?;
+    continue_after_card_drawn(state, content, card, from_hand_draw, true, &early)
+}
+
+fn after_card_drawn_normal(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+    card: CardHandle,
+    from_hand_draw: bool,
+) -> Result<(), KernelError> {
+    let slot = HookSlot::AfterCardDrawn;
+    let cache = &state.hook_cache;
+    if cache.is_valid()
+        && cache.flat_uses_single_word_masks()
+        && cache.slot_listener_mask(slot as usize).count_ones() <= 1
+    {
+        let args = HookArgs::CardDrawn { card, from_hand_draw };
+        return dispatch_void_combat_slot(state, content, slot, &args, true);
+    }
+
+    let normal = collect_combat_hook_listeners_checked_for_mask(
+        state, content, HookMask::EMPTY.with(slot),
+    )?;
+    continue_after_card_drawn(state, content, card, from_hand_draw, false, &normal)
+}
+
+pub(crate) fn continue_after_card_drawn(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+    card: CardHandle,
+    from_hand_draw: bool,
+    early: bool,
+    remaining: &[HookListener],
+) -> Result<(), KernelError> {
+    let args = HookArgs::CardDrawn { card, from_hand_draw };
+    let slot = if early { HookSlot::AfterCardDrawnEarly } else { HookSlot::AfterCardDrawn };
+    for (i, &listener) in remaining.iter().enumerate() {
+        let _ = dispatch_if_eligible_known_slot(state, content, listener, slot, &args)?;
+        if let Some(pending) = state.pending.as_mut() {
+            let rest = &remaining[i + 1..];
+            if early || !rest.is_empty() {
+                pending.frames.insert(0, ContinuationFrame::AfterCardDrawnResume {
+                    card,
+                    from_hand_draw,
+                    early,
+                    remaining_listeners: rest.to_vec(),
+                });
+            }
+            return Ok(());
+        }
+    }
+    if early {
+        after_card_drawn_normal(state, content, card, from_hand_draw)?;
     }
     Ok(())
 }
@@ -5940,7 +5975,7 @@ pub fn after_hand_emptied(
 pub fn after_shuffle(
     state: &mut BattleState,
     content: &dyn ContentDispatcher,
-) -> Result<Option<(Box<crate::continuation::ChoiceRequest>, HookListener, Vec<HookListener>)>, KernelError> {
+) -> Result<(), KernelError> {
     let listeners = collect_combat_hook_listeners_checked_for_mask(
         state,
         content,
@@ -5953,7 +5988,7 @@ pub fn continue_after_shuffle(
     state: &mut BattleState,
     content: &dyn ContentDispatcher,
     remaining: &[HookListener],
-) -> Result<Option<(Box<crate::continuation::ChoiceRequest>, HookListener, Vec<HookListener>)>, KernelError> {
+) -> Result<(), KernelError> {
     for (idx, &listener) in remaining.iter().enumerate() {
         if let Some(res) = dispatch_if_eligible_known_slot(
             state,
@@ -5963,12 +5998,28 @@ pub fn continue_after_shuffle(
             &HookArgs::Player,
         )? {
             if let Some(req) = res.needs_choice {
-                let rest = remaining[idx + 1..].to_vec();
-                return Ok(Some((req, listener, rest)));
+                state.pending = Some(PendingContinuation {
+                    request: *req,
+                    frames: smallvec::smallvec![ContinuationFrame::AfterShuffleResume {
+                        paused_listener: Some(listener),
+                        remaining_listeners: remaining[idx + 1..].to_vec(),
+                    }],
+                });
+                break;
             }
         }
+        if let Some(pending) = state.pending.as_mut() {
+            let rest = &remaining[idx + 1..];
+            if !rest.is_empty() {
+                pending.frames.insert(0, ContinuationFrame::AfterShuffleResume {
+                    paused_listener: None,
+                    remaining_listeners: rest.to_vec(),
+                });
+            }
+            break;
+        }
     }
-    Ok(None)
+    Ok(())
 }
 
 pub fn after_energy_spent(
