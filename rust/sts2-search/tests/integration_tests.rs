@@ -3634,3 +3634,39 @@ fn dampen_key_uses_caster_set_and_pre_downgrade_level() {
     assert_ne!(left, other_caster);
     assert_ne!(left, other_level);
 }
+
+#[test]
+fn removed_history_course_source_can_resume_from_a_live_snapshot() {
+    use sts2_kernel::{commands::{card_pile, power}, hooks, snapshot::import_live_state};
+    use sts2_types::{Dec, PowerId};
+
+    let content = Sts2Content;
+    let mut state = build_combat(
+        CharacterId::Ironclad, &[], &[RelicId::HistoryCourse], &[],
+        &[(MonsterId::Nibbit, 80)], RoomType::Monster, "HISTORY-COURSE-REMOVED",
+    );
+    let player = state.player.creature_handle;
+    let enemy = state.enemy_handles[0];
+    let thrash = review_559d_make_card(&mut state, CardId::Thrash, PileType::Hand);
+    let strike = review_559d_make_card(&mut state, CardId::StrikeIronclad, PileType::Hand);
+    power::apply(&mut state, &content, PowerId::WeakPower, player, Dec::ONE, Some(enemy), None).unwrap();
+    CombatEngine::play_card(&mut state, &content, thrash, Some(enemy), &mut Default::default()).unwrap();
+    assert_eq!(state.player.exhaust.as_slice(), &[strike]);
+    card_pile::remove(&mut state, thrash);
+    power::remove_by_id(&mut state, &content, player, PowerId::WeakPower).unwrap();
+    power::apply(&mut state, &content, PowerId::DoubleDamagePower, player, Dec::ONE, Some(player), None).unwrap();
+    state.player.turn_number += 1;
+
+    let packed = review_559d_pack_restore(&state);
+    let snapshot = export_live_state(&packed).unwrap();
+    let imported = import_live_state(&snapshot, &content).unwrap();
+    for (label, mut resumed) in [("packed", packed), ("snapshot", imported)] {
+        let before = resumed.creature(enemy).unwrap().current_hp;
+        let has_source = resumed.card(thrash).is_some_and(|c| c.removed_from_state && c.pile == PileType::None);
+        let outcome = hooks::after_auto_pre_play_phase_entered(&mut resumed, &content);
+        let lost = before - resumed.creature(enemy).unwrap().current_hp;
+        eprintln!("{label}: removed source retained={has_source}, outcome={outcome:?}, damage={lost}");
+        assert!(has_source && !outcome.unwrap());
+        assert_eq!(lost, 34);
+    }
+}
