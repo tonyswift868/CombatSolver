@@ -12,6 +12,7 @@ using MegaCrit.Sts2.Core.Models.Enchantments;
 using MegaCrit.Sts2.Core.Models.Relics;
 using MegaCrit.Sts2.Core.Odds;
 using MegaCrit.Sts2.Core.Random;
+using MegaCrit.Sts2.Core.Rewards;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 
@@ -76,7 +77,7 @@ internal readonly record struct PotionRewardOutlook(
         bool procureBlocked = relics.OfType<Sozu>().Any();
         if (player.RunState.GameMode == GameMode.Blitz)
             return CaptureBlitz(player, state, beltFull, procureBlocked, effectiveThresholds);
-        bool forced = Hook.ShouldForcePotionReward(player.RunState, player, room);
+        bool forced = relics.OfType<WhiteBeastStatue>().Any();
         float chance = forced ? 1f : DropChanceFor(player.PlayerOdds.PotionReward.CurrentValue, room);
         PotionRewardOutlook odds = new(chance, beltFull, procureBlocked) { Enabled = true };
 
@@ -86,11 +87,15 @@ internal readonly record struct PotionRewardOutlook(
         if (IsTutorialRewardSet(player, room, runState))
             return odds;
 
+        CombatRoom? combatRoom = runState.CurrentRoom as CombatRoom;
         Rng rewards = new(player.PlayerRng.Rewards.ToSerializable());
+        if (!TryAdvanceCombatEndRewards(player, state, combatRoom, rewards))
+            return odds;
+
         bool drop = forced || rewards.NextFloat() < chance;
         if (!drop)
             return odds with { Forecast = PotionRewardForecast.NoDrop };
-        ReplayGoldPopulate(rewards, state.Encounter, room, runState.CurrentRoom as CombatRoom);
+        ReplayGoldPopulate(player, rewards, state.Encounter, room, combatRoom);
         PotionModel potion = PotionFactory.CreateRandomPotionOutOfCombat(player, rewards);
         return odds with
         {
@@ -117,6 +122,9 @@ internal readonly record struct PotionRewardOutlook(
             return new(0, beltFull, procureBlocked, PotionRewardForecast.NoDrop, null, 0) { Enabled = true };
 
         Rng rewards = new(player.PlayerRng.Rewards.ToSerializable());
+        if (!TryAdvanceCombatEndRewards(player, state, run.CurrentRoom as CombatRoom, rewards))
+            return new(1, beltFull, procureBlocked) { Enabled = true };
+
         CardRarity rarity = room == RoomType.Boss ? CardRarity.Rare : CardRarity.Common;
         CardCreationOptions options = CardCreationOptions.ForNonCombatWithUniformOdds(
             [player.Character.CardPool], card => card.Rarity == rarity)
@@ -192,7 +200,58 @@ internal readonly record struct PotionRewardOutlook(
         return monsterRooms <= 7;
     }
 
-    private static void ReplayGoldPopulate(Rng rewards, EncounterModel encounter, RoomType room, CombatRoom? combatRoom)
+    private static bool TryAdvanceCombatEndRewards(
+        Player player,
+        CombatState state,
+        CombatRoom? room,
+        Rng rewards)
+    {
+        if (room != null && room.ExtraRewards.TryGetValue(player, out var extras)
+            && extras.Any(reward => reward is PotionReward || reward.GetType().Assembly != typeof(Reward).Assembly))
+        {
+            return false;
+        }
+
+        foreach (AbstractModel listener in player.RunState.IterateHookListeners(state))
+        {
+            if (listener is RelicModel { IsMelted: true })
+                continue;
+            if (listener is PaelsTooth tooth && tooth.Owner == player && !player.Creature.IsDead)
+            {
+                // The native hook returns a stored card before room rewards roll on this same stream.
+                _ = rewards.NextItem(tooth.SerializableCards);
+            }
+            else if (listener is ToyBox { IsUsedUp: false } toyBox
+                && toyBox.Owner == player
+                && (toyBox.CombatsSeen + 1) % toyBox.DynamicVars["Combats"].IntValue == 0)
+            {
+                // A relic can melt before the reward roll, changing a later hook or the drop eligibility.
+                return false;
+            }
+            else if (listener.GetType().Assembly != typeof(AbstractModel).Assembly
+                && listener.GetType().GetMethods().Any(static method =>
+                    method.DeclaringType?.Assembly != typeof(AbstractModel).Assembly
+                    && method.GetBaseDefinition().DeclaringType == typeof(AbstractModel)
+                    && method.Name is nameof(AbstractModel.AfterCombatEnd)
+                        or nameof(AbstractModel.TryReplaceDefaultRoomRewards)
+                        or nameof(AbstractModel.ShouldForcePotionReward)
+                        or nameof(AbstractModel.TryModifyRewards)
+                        or nameof(AbstractModel.TryModifyRewardsLate)
+                        or nameof(AbstractModel.AfterModifyingRewards)
+                        or nameof(AbstractModel.BeforeCombatRewardOffered)))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static void ReplayGoldPopulate(
+        Player player,
+        Rng rewards,
+        EncounterModel encounter,
+        RoomType room,
+        CombatRoom? combatRoom)
     {
         int min = encounter.MinGoldReward;
         int max = encounter.MaxGoldReward;
@@ -204,6 +263,6 @@ internal readonly record struct PotionRewardOutlook(
             min = (int)Math.Round(min * proportion);
             max = (int)Math.Round(max * proportion);
         }
-        rewards.NextInt(min, max + 1);
+        new GoldReward(min, max, player, false).SetRng(rewards).Populate();
     }
 }
