@@ -1398,6 +1398,21 @@ pub struct PowerInst {
     pub ext_index: Option<u32>,
 }
 
+impl PowerInst {
+    #[inline]
+    pub const fn revival_flag(self) -> Option<&'static str> {
+        match self.id {
+            // Reattach: the remaining segments keep each other in combat.
+            PowerId::ReattachPower => Some(hot_keys::REATTACH_IS_REVIVING),
+            // Adaptable: the Test Subject returns during its next enemy move.
+            PowerId::AdaptablePower => Some(hot_keys::ADAPTABLE_IS_REVIVING),
+            // Illusion: the illusion returns while its primary encounter survives.
+            PowerId::IllusionPower => Some(hot_keys::ILLUSION_IS_REVIVING),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MonsterInst {
     pub monster_id: MonsterId,
@@ -3714,7 +3729,7 @@ impl BattleState {
         if enemy_pos.is_some() {
             let add_flag = match power.id {
                 PowerId::ThieveryPower | PowerId::SwipePower => ENEMY_POWER_FLAG_GOLD_THEFT,
-                PowerId::ReattachPower | PowerId::AdaptablePower => ENEMY_POWER_FLAG_REVIVING,
+                _ if power.revival_flag().is_some() => ENEMY_POWER_FLAG_REVIVING,
                 _ => 0,
             };
             if add_flag != 0 && (self.hook_cache.enemy_power_flags & add_flag) != add_flag {
@@ -4905,7 +4920,7 @@ impl BattleState {
                         PowerId::ThieveryPower | PowerId::SwipePower => {
                             enemy_power_flags |= ENEMY_POWER_FLAG_GOLD_THEFT;
                         }
-                        PowerId::ReattachPower | PowerId::AdaptablePower => {
+                        _ if p.revival_flag().is_some() => {
                             enemy_power_flags |= ENEMY_POWER_FLAG_REVIVING;
                         }
                         _ => {}
