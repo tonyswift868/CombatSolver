@@ -15,7 +15,7 @@ use crate::early_turn::{
 use crate::eval::{
     allows_brightest_flame, compute_beam_rank_score_with_centi, evaluate_fast, evaluate_full,
     evaluate_full_details_cached, select_final_plan, ActEndingBossPolicy, EvalMode,
-    FastEvalSummary, FullEvalDetails, IntentHitsCache, PotionUsePolicy, PotionValuationRegistry,
+    FastEvalSummary, FullEvalDetails, IntentHitsCache, PotionSpend, PotionUsePolicy,
     PowerCardValuationRegistry, PowerRoutePriority, RareNodeEval, RelicCounterEvaluation,
     RootEvalBaseline, SolverPotionPolicy, SolverTheftPolicy, StoredFastEval, StoredNodeEval,
 };
@@ -126,9 +126,7 @@ enum ActionSpec {
         potion_slot: usize,
         potion_id: PotionId,
         target_handle: Option<CreatureHandle>,
-        is_generated: bool,
-        is_forced: bool,
-        optional_paid_cost_delta: i32,
+        spend: PotionSpend,
         optional_paid_count_delta: u16,
         root_potion_slot_bit: u16,
         forced_bit: Option<u32>,
@@ -1640,6 +1638,7 @@ fn enumerate_parent_tasks(
                 if !policy.allow_random_cards && meta.uses_rng {
                     continue;
                 }
+                let spend = PotionSpend::before_use(state, slot, root_baseline);
                 let targets = target_candidates_for(state, meta.target_type);
                 for target_handle in targets {
                     tasks_out.push(make_task(
@@ -1648,9 +1647,7 @@ fn enumerate_parent_tasks(
                             potion_slot: slot,
                             potion_id: pid,
                             target_handle,
-                            is_generated: cls.is_generated,
-                            is_forced: cls.is_forced,
-                            optional_paid_cost_delta: cls.optional_paid_cost_delta,
+                            spend,
                             optional_paid_count_delta: cls.optional_paid_count_delta,
                             root_potion_slot_bit: cls.root_potion_slot_bit,
                             forced_bit: cls.forced_bit,
@@ -1722,6 +1719,10 @@ fn prepare_staged_candidate(
     {
         return None;
     }
+    let potion_spend_hp = match task.spec {
+        ActionSpec::UsePotion { spend, .. } => spend.after_use(&scratch.state, root_baseline),
+        _ => 0,
+    };
     let mut final_extra_end = has_extra_end_turn;
     if !final_extra_end
         && policy.accelerations.enable_forced_end_turn_compression
@@ -1776,8 +1777,6 @@ fn prepare_staged_candidate(
     let (
         explicit_delta,
         optional_paid_count_delta,
-        optional_paid_cost_delta,
-        slot_cost_raw,
         ambergris_delta,
         slot_mask_bit,
         forced_mask_bit,
@@ -1785,43 +1784,24 @@ fn prepare_staged_candidate(
     ) = match task.spec {
         ActionSpec::UsePotion {
             potion_id,
-            is_generated,
-            is_forced,
-            optional_paid_cost_delta,
             optional_paid_count_delta,
             root_potion_slot_bit,
             forced_bit,
             ..
         } => {
-            if is_generated {
-                (1u16, 0u16, 0i32, 0i32, 0u16, 0u16, 0u64, 0u16)
-            } else {
-                let cost = if is_forced {
-                    PotionValuationRegistry::strategic_hp_cost_for_root(
-                        potion_id,
-                        root_baseline.renewable_potion_shaped_rock,
-                        root_baseline.initial_player_max_hp,
-                        &policy.potion_hp_threshold_overrides,
-                    )
-                } else {
-                    optional_paid_cost_delta
-                };
-                let amb = u16::from(potion_id == PotionId::Ambergris);
-                let f_bit = forced_bit.filter(|&b| b < 64).map_or(0u64, |b| 1u64 << b);
-                let newly_forced = f_bit != 0 && (task.parent_forced_used_mask & f_bit) == 0;
-                (
-                    1u16,
-                    optional_paid_count_delta,
-                    optional_paid_cost_delta,
-                    cost,
-                    amb,
-                    root_potion_slot_bit,
-                    f_bit,
-                    if newly_forced { amb } else { 0 },
-                )
-            }
+            let amb = u16::from(potion_id == PotionId::Ambergris && root_potion_slot_bit != 0);
+            let f_bit = forced_bit.filter(|&b| b < 64).map_or(0u64, |b| 1u64 << b);
+            let newly_forced = f_bit != 0 && (task.parent_forced_used_mask & f_bit) == 0;
+            (
+                1u16,
+                optional_paid_count_delta,
+                amb,
+                root_potion_slot_bit,
+                f_bit,
+                if newly_forced { amb } else { 0 },
+            )
         }
-        _ => (0u16, 0u16, 0i32, 0i32, 0u16, 0u16, 0u64, 0u16),
+        _ => (0u16, 0u16, 0u16, 0u16, 0u64, 0u16),
     };
 
     let after_filled = scratch
@@ -1840,9 +1820,8 @@ fn prepare_staged_candidate(
         task.parent_optional_paid_potion_count + optional_paid_count_delta;
     let automatic_potion_count = task.parent_automatic_potion_count + auto_delta;
     let used_potion_slot_mask = task.parent_used_potion_slot_mask | slot_mask_bit;
-    let potion_strategic_cost = task.parent_potion_cost + slot_cost_raw;
-    let optional_paid_potion_cost =
-        task.parent_optional_paid_potion_cost + optional_paid_cost_delta;
+    let potion_strategic_cost = task.parent_potion_cost + potion_spend_hp;
+    let optional_paid_potion_cost = task.parent_optional_paid_potion_cost + potion_spend_hp;
     let ambergris_count = task.parent_ambergris_count + ambergris_delta;
     let forced_used_mask = task.parent_forced_used_mask | forced_mask_bit;
     let forced_ambergris_count = task.parent_forced_ambergris_count + forced_amb_delta;
@@ -1860,8 +1839,6 @@ fn prepare_staged_candidate(
     let net_potion_cost_centi = PotionUsePolicy::compute_net_potion_opportunity_cost_centi(
         optional_paid_potion_cost,
         optional_paid_potion_count as i32,
-        fast_eval.alchemize_count as i32,
-        fast_eval.empty_potion_slots as i32,
         root_baseline,
     );
 
@@ -2280,8 +2257,6 @@ fn stage_resolved_choice(
             PotionUsePolicy::compute_net_potion_opportunity_cost_centi(
                 s.optional_paid_potion_cost,
                 s.optional_paid_potion_count as i32,
-                s.fast_eval.alchemize_count as i32,
-                s.fast_eval.empty_potion_slots as i32,
                 root_baseline,
             );
         compute_beam_rank_score_with_centi(
@@ -2406,11 +2381,11 @@ fn probe_choice_selection_1t(
 
     let (opt_cost, opt_count) = match task.spec {
         ActionSpec::UsePotion {
-            optional_paid_cost_delta,
+            spend,
             optional_paid_count_delta,
             ..
         } => (
-            task.parent_optional_paid_potion_cost + optional_paid_cost_delta,
+            task.parent_optional_paid_potion_cost + spend.after_use(&scratch.state, root_baseline),
             task.parent_optional_paid_potion_count + optional_paid_count_delta,
         ),
         _ => (
@@ -4497,6 +4472,7 @@ fn replay_fixed_prefix(
                 target_handle,
                 choices,
             } => {
+                let spend = PotionSpend::before_use(&state, *potion_slot, root_baseline);
                 let slot_bit = if *potion_slot < 16 {
                     1u16 << *potion_slot
                 } else {
@@ -4504,20 +4480,10 @@ fn replay_fixed_prefix(
                 };
                 let is_generated = (state.player.combat_generated_potion_mask & slot_bit) != 0;
                 potion_count += 1;
-                if !is_generated {
-                    let cost = if *potion_slot < 16 && root_baseline.root_slot_costs[*potion_slot] >= 0
-                    {
-                        root_baseline.root_slot_costs[*potion_slot] as i32
-                    } else {
-                        PotionValuationRegistry::strategic_hp_cost_for_root(
-                            *potion_id,
-                            root_baseline.renewable_potion_shaped_rock,
-                            root_baseline.initial_player_max_hp,
-                            &policy.potion_hp_threshold_overrides,
-                        )
-                    };
+                if is_generated {
+                    optional_paid_count += u16::from(*potion_id != PotionId::PotionShapedRock);
+                } else {
                     let amb = u16::from(*potion_id == PotionId::Ambergris);
-                    potion_cost += cost;
                     ambergris_count += amb;
                     used_potion_slot_mask |= slot_bit;
                     if let Some(bit_idx) = policy.forced_bit_for(*potion_slot, *potion_id) {
@@ -4526,9 +4492,8 @@ fn replay_fixed_prefix(
                             forced_used_mask |= bit;
                             forced_ambergris_count += amb;
                         }
-                    } else if cost > 0 {
+                    } else if root_baseline.root_slot_costs.get(*potion_slot).is_some_and(|&cost| cost > 0) {
                         optional_paid_count += 1;
-                        optional_paid_cost += cost;
                     }
                 }
                 let mut q: SmallVec<[Vec<usize>; 2]> =
@@ -4544,6 +4509,9 @@ fn replay_fixed_prefix(
                     let sel = q.remove(0);
                     out = CombatEngine::resume_choice(&mut state, content, &sel)?;
                 }
+                let spend_hp = spend.after_use(&state, root_baseline);
+                potion_cost += spend_hp;
+                optional_paid_cost += spend_hp;
             }
             PlannedAction::EndTurn { choices } => {
                 let mut q: SmallVec<[Vec<usize>; 2]> =
@@ -4792,8 +4760,6 @@ fn record_victory_and_tighten(
     let net_potion_cost_centi = PotionUsePolicy::compute_net_potion_opportunity_cost_centi(
         optional_paid_potion_cost,
         optional_paid_potion_count as i32,
-        fast_eval.alchemize_count as i32,
-        fast_eval.empty_potion_slots as i32,
         root_baseline,
     );
     let deficit = ActEndingBossPolicy::round_centi_to_hp(-net_hp_delta_centi);
@@ -5026,8 +4992,6 @@ fn run_beam_pass_with_resources_inner(
     let prefix_net_potion_cost_centi = PotionUsePolicy::compute_net_potion_opportunity_cost_centi(
         prefix_optional_paid_cost,
         prefix_optional_paid_potions as i32,
-        root_fast.alchemize_count as i32,
-        root_fast.empty_potion_slots as i32,
         &root_baseline,
     );
     root_full.beam_rank_score = compute_beam_rank_score_with_centi(

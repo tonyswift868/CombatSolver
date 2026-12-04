@@ -560,7 +560,7 @@ internal sealed class HotParallelExpander : IDisposable
                     Hash = staged.Hash,
                     Score = staged.Eval.Score,
                     RolloutScore = (flags & HotNodeFlags.HasChoiceLookahead) != 0 ? staged.RolloutScore : 0,
-                    Cold = staged.Cold,
+                    Cold = HotColdSidecar.WithPotionInventory(staged.Cold, staged.Summary.PotionInventoryCreditHp, parentNode.Cold),
                     StateHandle = committedHandle,
                     ParentId = parentNodeId,
                     ChoiceOffset = choiceOffset,
@@ -889,7 +889,7 @@ internal sealed class HotParallelExpander : IDisposable
                 Hash = cached.Hash,
                 Score = eval.Score,
                 RolloutScore = 0,
-                Cold = cached.Cold,
+                Cold = HotColdSidecar.WithPotionInventory(cached.Cold, summary.PotionInventoryCreditHp, parent.Cold),
                 StateHandle = committed,
                 ParentId = parentId,
                 ChoiceOffset = -1,
@@ -1855,6 +1855,14 @@ internal sealed class HotParallelExpander : IDisposable
 
         if (!firstRes.Executed)
             return;
+
+        if (action.Kind == HotActionKind.UsePotion)
+        {
+            // Brew prices its full output on the initial action; selectable potions have no output-dependent price.
+            int spend = HotPotionPolicy.ComputePotionSpendHp(in ws.ParentState, in ws.WorkingState,
+                action.SlotOrHandIdx, rules, policy.RootPotionCosts, in policy);
+            potionCostDelta = (short)Math.Min(short.MaxValue, spend);
+        }
 
         if (!firstRes.NeedsChoice)
         {

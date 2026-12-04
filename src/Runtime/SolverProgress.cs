@@ -164,6 +164,8 @@ internal sealed record SolverInterimResult(
     public int DeathSaveUseCount { get; init; }
     public int GrowthHpCredit { get; init; }
     public int GrowthRewardCount { get; init; }
+    public int? NetPersistentHpDeltaCenti { get; init; }
+    public int? NetPotionOpportunityCostCenti { get; init; }
 }
 
 internal sealed record SolverFrontierTurn(

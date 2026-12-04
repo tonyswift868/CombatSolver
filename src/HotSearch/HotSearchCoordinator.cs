@@ -1348,7 +1348,7 @@ internal static class HotSearchCoordinator
             Hash = rootHash,
             Score = rootEval.Score,
             RolloutScore = 0,
-            Cold = rootCold,
+            Cold = HotColdSidecar.WithPotionInventory(rootCold, rootSummary.PotionInventoryCreditHp),
             StateHandle = rootHandle,
             ParentId = -1,
             ChoiceOffset = -1,

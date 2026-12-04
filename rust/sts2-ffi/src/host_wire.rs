@@ -12,14 +12,14 @@ use sts2_kernel::{
     CreatureHandle, KernelErrorKind, StepOutcome,
 };
 use sts2_search::eval::{
-    BossHpStrategy, PostCombatRelicHealProfile, PotionSlotDirective, PotionValuationRegistry,
-    RelicCounterId, RelicCounterRule, SolverPotionDirective, SolverPotionPolicy, SolverTheftPolicy,
-    enemy_hp_for_progress,
+    BossHpStrategy, PostCombatRelicHealProfile, PotionSlotDirective, PotionSpend, PotionUsePolicy,
+    RelicCounterId, RelicCounterRule, RootEvalBaseline, SolverPotionDirective, SolverPotionPolicy,
+    SolverTheftPolicy, enemy_hp_for_progress,
 };
 use sts2_search::novelty::{NoveltyPortfolioBudget, NoveltySearchOptions};
 use sts2_search::portfolio::PortfolioSchedulingMode;
 use sts2_search::{PlannedAction, SearchEngine, SearchPolicy, SearchProgress};
-use sts2_types::{CombatSide, PileType, PotionId, RelicId, RunRngType};
+use sts2_types::{CombatSide, PileType, PotionId, RunRngType};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -256,6 +256,8 @@ pub struct HostTerminalSnapshotDto {
     pub turn: i32,
     pub shuffles_crossed: i32,
     pub post_combat_relic_heal: i32,
+    #[serde(default)]
+    pub potion_inventory_credit_hp: i32,
     pub projected_battle_hp_lost: i32,
     pub combat_ended_turn: Option<i32>,
     pub death_turn: Option<i32>,
@@ -956,20 +958,12 @@ struct TurnAcc {
     combat_ended: bool,
 }
 
-fn has_renewable_potion_shaped_rock(state: &BattleState) -> bool {
-    state
-        .player
-        .relics
-        .iter()
-        .any(|r| !r.is_melted && r.id == RelicId::PetrifiedToad)
-}
-
 fn replay_solution_trace(
     root: &BattleState,
     sol: &sts2_search::InCombatSolveResponse,
     prior_battle_hp_lost: i32,
     effective_dop: i32,
-    potion_hp_threshold_overrides: &BTreeMap<PotionId, i32>,
+    policy: &SearchPolicy,
     content: &dyn ContentDispatcher,
 ) -> Result<HostResultDto, String> {
     let mut sim = root.clone();
@@ -977,7 +971,7 @@ fn replay_solution_trace(
     let root_initial_cum_hp_lost = root.player.cumulative_hp_lost;
     let root_initial_hp = root.player.current_hp;
     let root_shuffle_counter = root.run_rngs.get(RunRngType::Shuffle).counter;
-    let renewable_rock = has_renewable_potion_shaped_rock(root);
+    let baseline = RootEvalBaseline::from_state_with_policy(root, content, policy);
 
     let mut turn_accs: BTreeMap<i32, TurnAcc> = BTreeMap::new();
     turn_accs.insert(
@@ -1007,6 +1001,12 @@ fn replay_solution_trace(
         let energy_before = sim.player.energy;
         let raw_enemy_hp_before = sum_alive_enemy_hp(&sim);
         let slots_before = sim.player.potion_slots.clone();
+        let potion_spend = match action {
+            PlannedAction::UsePotion { potion_slot, .. } => {
+                PotionSpend::before_use(&sim, *potion_slot, &baseline)
+            }
+            _ => PotionSpend::default(),
+        };
         let alive_before: Vec<(u32, CreatureHandle)> = sim
             .enemy_handles
             .iter()
@@ -1233,13 +1233,7 @@ fn replay_solution_trace(
             });
             let acc = turn_accs.entry(turn_before).or_default();
             acc.potion_count += 1;
-            acc.potion_strategic_cost +=
-                PotionValuationRegistry::strategic_hp_cost_for_root(
-                    *potion_id,
-                    renewable_rock,
-                    root.player.max_hp,
-                    potion_hp_threshold_overrides,
-                );
+            acc.potion_strategic_cost += potion_spend.after_use(&sim, &baseline);
         }
         for (slot_idx, (before_opt, after_opt)) in slots_before
             .iter()
@@ -1258,12 +1252,6 @@ fn replay_solution_trace(
                     });
                     let acc = turn_accs.entry(turn_before).or_default();
                     acc.potion_count += 1;
-                    acc.potion_strategic_cost +=
-                        PotionValuationRegistry::strategic_hp_cost_with_overrides(
-                            *pid,
-                            renewable_rock,
-                            potion_hp_threshold_overrides,
-                        );
                 }
             }
         }
@@ -1444,6 +1432,7 @@ fn replay_solution_trace(
         turn: final_turn,
         shuffles_crossed,
         post_combat_relic_heal,
+        potion_inventory_credit_hp: PotionUsePolicy::inventory_credit_hp(&sim, &baseline),
         projected_battle_hp_lost,
         combat_ended_turn,
         death_turn,
@@ -1727,7 +1716,7 @@ pub fn solve_in_combat_host_v1_json(
         &sol,
         prior_loss,
         dop_i32,
-        &search_policy.potion_hp_threshold_overrides,
+        &search_policy,
         &content,
     );
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;

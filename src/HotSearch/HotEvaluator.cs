@@ -53,6 +53,7 @@ internal readonly struct HotFastSummary
     public readonly byte DeathSaveUseCount;
     public readonly byte AlchemizeCount;
     public readonly byte EmptyPotionSlots;
+    public readonly int PotionInventoryCreditHp;
     public readonly bool ForfeitsGold;
     public readonly HotCombatOutcome Outcome;
     public readonly short RelicHpCredit;
@@ -93,7 +94,8 @@ internal readonly struct HotFastSummary
         ushort relicSatisfiedPriority = 0,
         byte feedCount = 0,
         bool allGrowthTargetsSatisfied = true,
-        bool allRelicTargetsSatisfied = true)
+        bool allRelicTargetsSatisfied = true,
+        int potionInventoryCreditHp = 0)
     {
         PlayerHp = playerHp;
         PlayerMaxHp = playerMaxHp;
@@ -114,6 +116,7 @@ internal readonly struct HotFastSummary
         DeathSaveUseCount = deathSaveUseCount;
         AlchemizeCount = alchemizeCount;
         EmptyPotionSlots = emptyPotionSlots;
+        PotionInventoryCreditHp = potionInventoryCreditHp;
         ForfeitsGold = forfeitsGold;
         Outcome = outcome;
         RelicHpCredit = relicHpCredit;
@@ -859,7 +862,8 @@ internal static class HotEvaluator
             relicSatisfiedPriority: relicSatisfiedPriority,
             feedCount: (byte)Math.Clamp((int)s.Growth[2], 0, byte.MaxValue),
             allGrowthTargetsSatisfied: allGrowthSatisfied,
-            allRelicTargetsSatisfied: allRelicSatisfied);
+            allRelicTargetsSatisfied: allRelicSatisfied,
+            potionInventoryCreditHp: HotPotionPolicy.InventoryCreditHp(in s, emptyPotionSlots, in policy));
     }
 
     /// <summary>
@@ -895,7 +899,8 @@ internal static class HotEvaluator
             growthHpCredit: 0,
             bossHpRelief: policy.StrategicBossHpRelief,
             ignoreLongTermRewards: policy.IgnoreLongTermRewards,
-            feedMaxHpExcluded: summary.FeedCount * policy.FeedMaxHpPerKill);
+            feedMaxHpExcluded: summary.FeedCount * policy.FeedMaxHpPerKill,
+            potionInventoryCreditHp: summary.PotionInventoryCreditHp + (summary.IsVictory ? 0 : policy.ReplacementHpCredit));
 
         long projectedBattleHpLost = (long)policy.BattleHpLostSoFar + summary.HpLost;
 
@@ -1020,7 +1025,8 @@ internal static class HotEvaluator
                 endPlayerMaxHp: summary.PlayerMaxHp,
                 initialPlayerMaxHp: policy.InitialPlayerMaxHp,
                 deathSaveHpRestored: summary.DeathSaveHpRestored,
-                growthHpCredit: summary.GrowthHpCredit,
+                growthHpCredit: policy.EconomicGrowthHp(summary.GrowthHpCredit, summary.AlchemizeCount),
+                potionInventoryCreditHp: summary.PotionInventoryCreditHp,
                 bossHpRelief: policy.StrategicBossHpRelief,
                 ignoreLongTermRewards: policy.IgnoreLongTermRewards,
                 relicHpCredit: summary.RelicHpCredit,
@@ -1650,7 +1656,8 @@ internal static class HotEvaluator
             endPlayerMaxHp: summary.PlayerMaxHp,
             initialPlayerMaxHp: policy.InitialPlayerMaxHp,
             deathSaveHpRestored: summary.DeathSaveHpRestored,
-            growthHpCredit: summary.GrowthHpCredit,
+            growthHpCredit: policy.EconomicGrowthHp(summary.GrowthHpCredit, summary.AlchemizeCount),
+            potionInventoryCreditHp: summary.PotionInventoryCreditHp,
             bossHpRelief: BossHpRelief.None,
             ignoreLongTermRewards: policy.IgnoreLongTermRewards,
             relicHpCredit: summary.RelicHpCredit,
@@ -1658,7 +1665,7 @@ internal static class HotEvaluator
             feedMaxHpExcluded: summary.FeedCount * policy.FeedMaxHpPerKill);
 
         long runningScore = (long)ongoingNetHpDeltaCenti * ongoingHpWeight
-            - (long)netPotionCostCenti * hpWeightPerCenti
+            - ((long)netPotionCostCenti + HotPotionPolicy.ForcedShadowCostCenti(in s, in policy)) * hpWeightPerCenti
             - (long)summary.DeathSaveUseCount * deathSavePenalty;
 
         // Threat evaluation: full threat weight on lethal incoming hits (lethal guard applied after hand scan once playableCards is known);

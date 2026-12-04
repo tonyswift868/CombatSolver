@@ -80,7 +80,6 @@ pub mod weights {
     pub const MAX_HP_GAIN_WEIGHT_CENTI: i32 = 200;
     pub const MAX_HP_LOSS_WEIGHT_CENTI: i32 = 100;
     pub const RUN_ENDING_POTION_TIE_BREAK_CENTI: i32 = 50;
-    pub const REPLACED_POTION_FLOOR_CENTI: i32 = 50;
     pub const DEATH_SAVE_PREMIUM_PERCENT: i32 = 900;
 
     pub const SETUP_VALUE_HORIZON_TURNS: i32 = 16;
@@ -578,8 +577,6 @@ pub fn predict_potion_replacement_hp_credit(
     state: &BattleState,
     policy: &crate::SearchPolicy,
 ) -> i32 {
-    let belt_full = !state.player.potion_slots.is_empty()
-        && state.player.potion_slots.iter().all(|s| s.is_some());
     let procure_blocked = state
         .player
         .relics
@@ -588,7 +585,7 @@ pub fn predict_potion_replacement_hp_credit(
     let is_final_boss = state.static_ctx.room_type == RoomType::Boss
         && state.static_ctx.act_index >= 2
         && !policy.is_non_final_act3_boss;
-    if !belt_full || procure_blocked || is_final_boss {
+    if state.player.potion_slots.is_empty() || procure_blocked || is_final_boss {
         return 0;
     }
     let room = state.static_ctx.room_type;
@@ -866,14 +863,15 @@ pub struct PotionValuationRegistry;
 
 impl PotionValuationRegistry {
     #[inline]
-    pub fn strategic_hp_cost(id: PotionId, renewable_potion_shaped_rock: bool) -> i32 {
-        if id == PotionId::PotionShapedRock
-            || (renewable_potion_shaped_rock && id == PotionId::PotionShapedRock)
-        {
-            return 0;
-        }
+    pub fn carry_hp(id: PotionId, initial_player_max_hp: i32) -> i32 {
         match id {
-            PotionId::Ambergris
+            // Potion Shaped Rock is the sole token in the supported potion catalog.
+            PotionId::PotionShapedRock => 0,
+            PotionId::Ambergris => 30.max((initial_player_max_hp.max(0) * 3 + 4) / 5 + 10),
+            PotionId::BloodPotion => 12.max(initial_player_max_hp / 5 + 2),
+            PotionId::RegenPotion => 22,
+            PotionId::FruitJuice => 16,
+            PotionId::EntropicBrew
             | PotionId::GlowwaterPotion
             | PotionId::SwiftPotion
             | PotionId::GamblersBrew
@@ -892,44 +890,31 @@ impl PotionValuationRegistry {
     }
 
     #[inline]
+    pub fn strategic_hp_cost(id: PotionId, _renewable_potion_shaped_rock: bool) -> i32 {
+        Self::carry_hp(id, 0)
+    }
+
+    #[inline]
     pub fn strategic_hp_cost_with_overrides(
         id: PotionId,
         renewable_potion_shaped_rock: bool,
         overrides: &std::collections::BTreeMap<PotionId, i32>,
     ) -> i32 {
-        if let Some(&cost) = overrides.get(&id) {
-            return cost.clamp(0, 100);
-        }
-        Self::strategic_hp_cost(id, renewable_potion_shaped_rock)
+        Self::strategic_hp_cost_for_root(id, renewable_potion_shaped_rock, 0, overrides)
     }
 
     #[inline]
     pub fn strategic_hp_cost_for_root(
         id: PotionId,
-        renewable_potion_shaped_rock: bool,
+        _renewable_potion_shaped_rock: bool,
         initial_player_max_hp: i32,
         overrides: &std::collections::BTreeMap<PotionId, i32>,
     ) -> i32 {
-        if let Some(&cost) = overrides.get(&id) {
+        let carry = Self::carry_hp(id, initial_player_max_hp);
+        if carry > 0 && let Some(&cost) = overrides.get(&id) {
             return cost.clamp(0, 100);
         }
-        if id == PotionId::PotionShapedRock
-            || (renewable_potion_shaped_rock && id == PotionId::PotionShapedRock)
-        {
-            return 0;
-        }
-        if id == PotionId::Ambergris {
-            let max_hp = initial_player_max_hp.max(1);
-            let ceil_40 = (max_hp * 4 + 9) / 10;
-            return weights::POTION_HIGH_VALUE_HP_SAVED.max(ceil_40);
-        }
-        if id == PotionId::BloodPotion {
-            if initial_player_max_hp <= 0 {
-                return weights::POTION_MINIMUM_HP_SAVED;
-            }
-            return weights::POTION_MINIMUM_HP_SAVED.max((initial_player_max_hp * 20) / 100 + 1);
-        }
-        Self::strategic_hp_cost(id, false)
+        carry
     }
 
     #[inline]
@@ -948,6 +933,90 @@ impl PotionValuationRegistry {
     }
 }
 
+/// Captures the price inputs that disappear when the kernel consumes the potion.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PotionSpend {
+    spend_hp: i32,
+    generated_carry_hp: i32,
+    brew_output_mask: u16,
+}
+
+impl PotionSpend {
+    pub fn before_use(state: &BattleState, slot: usize, root: &RootEvalBaseline) -> Self {
+        if slot >= root.root_slot_costs.len() {
+            return Self::default();
+        }
+        let Some(id) = state.player.potion_slots.get(slot).copied().flatten() else {
+            return Self::default();
+        };
+        let bit = 1u16 << slot;
+        let generated = state.player.combat_generated_potion_mask & bit != 0;
+        let carry = PotionValuationRegistry::carry_hp(id, root.initial_player_max_hp);
+        if carry == 0 || (!generated && root.forced_root_potions[slot] == Some(id)) {
+            return Self::default();
+        }
+        let mut spend = Self {
+            spend_hp: if generated || root.root_slot_costs[slot] < 0 {
+                carry
+            } else {
+                i32::from(root.root_slot_costs[slot])
+            },
+            generated_carry_hp: if generated { carry } else { 0 },
+            brew_output_mask: 0,
+        };
+        if !generated && root.potion_override_mask & bit != 0 {
+            return spend;
+        }
+        match id {
+            PotionId::Ambergris => spend.spend_hp = spend.spend_hp.max(state.player.max_hp / 2 + 1),
+            PotionId::BloodPotion => spend.spend_hp = 12.max(state.player.max_hp / 5 + 2),
+            PotionId::RegenPotion => {
+                let stacks = state
+                    .player_creature()
+                    .and_then(|creature| creature.powers.iter().find(|p| p.id == PowerId::RegenPower))
+                    .map_or(0, |p| p.amount);
+                spend.spend_hp = 22.max(5 * stacks.max(0) + 16);
+            }
+            PotionId::EntropicBrew => {
+                spend.brew_output_mask = state
+                    .player
+                    .potion_slots
+                    .iter()
+                    .take(16)
+                    .enumerate()
+                    .filter(|(_, potion)| potion.is_none())
+                    .fold(bit, |mask, (index, _)| mask | (1u16 << index));
+                spend.spend_hp = 18.max(9 * spend.brew_output_mask.count_ones() as i32);
+            }
+            _ => {}
+        }
+        spend
+    }
+
+    pub fn after_use(self, state: &BattleState, root: &RootEvalBaseline) -> i32 {
+        let cost = if self.brew_output_mask != 0 {
+            let generated = self.brew_output_mask & state.player.combat_generated_potion_mask;
+            let output_hp = potion_carry_credit_hp(state, generated, root.initial_player_max_hp);
+            self.spend_hp.max(output_hp + 1)
+        } else {
+            self.spend_hp
+        };
+        (cost - self.generated_carry_hp).max(0)
+    }
+}
+
+fn potion_carry_credit_hp(state: &BattleState, mut mask: u16, initial_max_hp: i32) -> i32 {
+    let mut credit = 0;
+    while mask != 0 {
+        let slot = mask.trailing_zeros() as usize;
+        mask &= mask - 1;
+        if let Some(Some(id)) = state.player.potion_slots.get(slot) {
+            credit += PotionValuationRegistry::carry_hp(*id, initial_max_hp);
+        }
+    }
+    credit
+}
+
 pub struct PotionUsePolicy;
 
 impl PotionUsePolicy {
@@ -955,40 +1024,45 @@ impl PotionUsePolicy {
     pub fn compute_net_potion_opportunity_cost_centi(
         optional_paid_raw_hp_cost: i32,
         optional_paid_count: i32,
-        alchemize_count: i32,
-        end_empty_potion_slots: i32,
         root: &RootEvalBaseline,
     ) -> i32 {
-        if optional_paid_count <= 0 || optional_paid_raw_hp_cost <= 0 {
+        if root.encounter_boss_hp_relief == BossHpRelief::RunEnding {
+            optional_paid_count.saturating_mul(weights::RUN_ENDING_POTION_TIE_BREAK_CENTI)
+        } else {
+            optional_paid_raw_hp_cost.saturating_mul(weights::HP_FIXED_SCALE)
+        }
+    }
+
+    pub fn inventory_credit_hp(state: &BattleState, root: &RootEvalBaseline) -> i32 {
+        if root.encounter_boss_hp_relief == BossHpRelief::RunEnding {
             return 0;
         }
-        if root.encounter_boss_hp_relief == BossHpRelief::RunEnding {
-            return optional_paid_count.saturating_mul(weights::RUN_ENDING_POTION_TIE_BREAK_CENTI);
-        }
-        let raw_centi = optional_paid_raw_hp_cost.saturating_mul(weights::HP_FIXED_SCALE);
-        let mut replacement_centi = 0i32;
-        if !root.has_sozu {
-            let drop_lands = root.belt_full_at_root
-                && root.base_replacement_credit_centi > 0
-                && (end_empty_potion_slots > 0 || alchemize_count == 0);
-            let mut remaining_slots = optional_paid_count;
-            if drop_lands {
-                replacement_centi += root.base_replacement_credit_centi;
-                remaining_slots -= 1;
-            }
-            let alchemize_refills = remaining_slots
-                .min((alchemize_count - i32::from(root.empty_root_potion_slots)).max(0));
-            if alchemize_refills > 0 {
-                replacement_centi += alchemize_refills
-                    * (weights::POTION_MINIMUM_HP_SAVED * weights::HP_FIXED_SCALE);
-            }
-        }
-        let after_replacement_centi = raw_centi - replacement_centi;
-        if after_replacement_centi <= weights::REPLACED_POTION_FLOOR_CENTI {
-            weights::REPLACED_POTION_FLOOR_CENTI
+        let carry = potion_carry_credit_hp(
+            state,
+            state.player.combat_generated_potion_mask,
+            root.initial_player_max_hp,
+        );
+        if state.won {
+            let has_empty = state.player.potion_slots.iter().any(Option::is_none);
+            carry + (i32::from(has_empty) - i32::from(root.empty_root_potion_slots > 0))
+                * root.potion_replacement_hp_credit
         } else {
-            after_replacement_centi
+            carry
         }
+    }
+
+    fn forced_shadow_cost_centi(state: &BattleState, root: &RootEvalBaseline) -> i32 {
+        if root.all_forced_potion_mask == 0 {
+            return 0;
+        }
+        state.player.potion_slots.iter().take(16).enumerate()
+            .filter_map(|(slot, current)| {
+                let original = root.forced_root_potions[slot]?;
+                (*current != Some(original)
+                    || state.player.combat_generated_potion_mask & (1u16 << slot) != 0)
+                    .then_some(PotionValuationRegistry::carry_hp(original, root.initial_player_max_hp))
+            })
+            .sum::<i32>() * (weights::HP_FIXED_SCALE / 2)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1006,6 +1080,11 @@ impl PotionUsePolicy {
         root: &RootEvalBaseline,
     ) -> bool {
         let remaining_paid_mask = root.paid_optional_slot_mask & !used_potion_slot_mask;
+        if !root.has_sozu
+            && (root.has_alchemize_in_deck || remaining_paid_mask & root.paid_entropic_brew_slot_mask != 0)
+        {
+            return true;
+        }
         if root.paid_optional_potion_count == 0 || remaining_paid_mask == 0 {
             return false;
         }
@@ -1021,11 +1100,8 @@ impl PotionUsePolicy {
 
         let hp_scale = ActEndingBossPolicy::persistent_hp_scale(root.boss_hp_relief);
 
-        let min_alchemize_refill = i32::from(root.has_alchemize_in_deck && !root.has_sozu);
         let min_net_cost_centi = Self::compute_net_potion_opportunity_cost_centi(
             root.min_paid_potion_cost,
-            1,
-            min_alchemize_refill,
             1,
             root,
         );
@@ -1057,7 +1133,8 @@ impl PotionUsePolicy {
                 (best_unhealed_end_hp - end_post_heal_hp).max(0)
             };
 
-        let mut max_possible_gain_centi = (max_raw_hp_gain as i64) * (hp_scale as i64);
+        let mut max_possible_gain_centi = (max_raw_hp_gain as i64) * (hp_scale as i64)
+            + i64::from(root.base_replacement_credit_centi);
 
         let max_hp_loss = (root.initial_player_max_hp - end_max_hp).max(0);
         if max_hp_loss > 0 && root.boss_hp_relief != BossHpRelief::RunEnding {
@@ -1722,6 +1799,7 @@ pub struct FastEvalSummary {
     pub relic_eval: RelicCounterEvaluation,
     pub strategy_goal_hp_credit: i32,
     pub strategic_hp_credit: i32,
+    pub forced_potion_shadow_cost_centi: i32,
     pub strategy_goal_count: i32,
     pub brightest_flame_max_hp_spent: i32,
     pub energy: i32,
@@ -1904,7 +1982,10 @@ pub struct RootEvalBaseline {
     pub empty_root_potion_slots: u8,
     pub potion_replacement_hp_credit: i32,
     pub base_replacement_credit_centi: i32,
+    pub max_terminal_potion_credit_hp: i32,
     pub root_slot_costs: [i16; 16],
+    pub potion_override_mask: u16,
+    pub forced_root_potions: [Option<PotionId>; 16],
     pub paid_optional_slot_mask: u16,
     pub paid_heal_potion_slot_mask: u16,
     pub paid_fruit_juice_slot_mask: u16,
@@ -1963,7 +2044,10 @@ impl Default for RootEvalBaseline {
             empty_root_potion_slots: 0,
             potion_replacement_hp_credit: 0,
             base_replacement_credit_centi: 0,
+            max_terminal_potion_credit_hp: 0,
             root_slot_costs: [-1; 16],
+            potion_override_mask: 0,
+            forced_root_potions: [None; 16],
             paid_optional_slot_mask: 0,
             paid_heal_potion_slot_mask: 0,
             paid_fruit_juice_slot_mask: 0,
@@ -2214,8 +2298,16 @@ impl RootEvalBaseline {
         let potion_replacement_hp_credit = predict_potion_replacement_hp_credit(state, policy);
         let base_replacement_credit_centi =
             potion_replacement_hp_credit.saturating_mul(weights::HP_FIXED_SCALE);
+        let max_terminal_potion_credit_hp = if encounter_boss_hp_relief == BossHpRelief::RunEnding {
+            0
+        } else {
+            potion_carry_credit_hp(state, state.player.combat_generated_potion_mask, initial_player_max_hp)
+                + if empty_root_potion_slots == 0 { potion_replacement_hp_credit } else { 0 }
+        };
 
         let mut root_slot_costs = [-1i16; 16];
+        let mut potion_override_mask = 0;
+        let mut forced_root_potions = [None; 16];
         let mut paid_optional_potion_count = 0usize;
         let mut paid_optional_slot_mask = 0u16;
         let mut paid_heal_potion_slot_mask = 0u16;
@@ -2235,6 +2327,12 @@ impl RootEvalBaseline {
                 &policy.potion_hp_threshold_overrides,
             );
             root_slot_costs[slot] = cost.clamp(0, i16::MAX as i32) as i16;
+            if policy.potion_hp_threshold_overrides.contains_key(&pid) {
+                potion_override_mask |= 1u16 << slot;
+            }
+            if policy.forced_bit_for(slot, pid).is_some() {
+                forced_root_potions[slot] = Some(pid);
+            }
             if pid != PotionId::FairyInABottle && policy.allows_explicit_potion_use(slot, pid, false)
             {
                 has_eligible_usable_potion = true;
@@ -2383,7 +2481,10 @@ impl RootEvalBaseline {
             empty_root_potion_slots,
             potion_replacement_hp_credit,
             base_replacement_credit_centi,
+            max_terminal_potion_credit_hp,
             root_slot_costs,
+            potion_override_mask,
+            forced_root_potions,
             paid_optional_slot_mask,
             paid_heal_potion_slot_mask,
             paid_fruit_juice_slot_mask,
@@ -2780,7 +2881,10 @@ pub fn evaluate_fast(
         )
     };
     let strategy_goal_hp_credit = growth_hp_credit.saturating_add(relic_eval.hp_credit);
-    let strategic_hp_credit = strategy_goal_hp_credit.saturating_add(relic_eval.healing_hp_credit);
+    let strategic_hp_credit = strategy_goal_hp_credit
+        .saturating_sub(growth_rewards.alchemize.saturating_mul(root.effective_growth_budgets.alchemize))
+        .saturating_add(relic_eval.healing_hp_credit)
+        .saturating_add(PotionUsePolicy::inventory_credit_hp(state, root));
     let strategy_goal_count = growth_reward_count.saturating_add(relic_eval.satisfied_priority);
     let brightest_flame_max_hp_spent = root.brightest_flame_spent(state);
     let feed_count = state
@@ -2816,7 +2920,7 @@ pub fn evaluate_fast(
         };
         let mut s = raw_hp_delta as f64 * hp_scale * weights::HP
             + max_hp_term
-            + (growth_hp_credit + relic_eval.total_hp_credit()) as f64 * weights::HP
+            + strategic_hp_credit as f64 * weights::HP
             + relic_eval.satisfied_priority as f64 * 0.1
             - relic_eval.distance as f64 * 0.001
             + enemy_hp as f64 * weights::ENEMY_HP;
@@ -2862,6 +2966,7 @@ pub fn evaluate_fast(
         relic_eval,
         strategy_goal_hp_credit,
         strategic_hp_credit,
+        forced_potion_shadow_cost_centi: PotionUsePolicy::forced_shadow_cost_centi(state, root),
         strategy_goal_count,
         brightest_flame_max_hp_spent,
         energy: state.player.energy,
@@ -4187,7 +4292,7 @@ pub fn compute_beam_rank_score_with_centi(
         i32::from(fast.feed_count) * root.feed_max_hp_per_kill,
     );
     let ongoing_hp_score = (ongoing_net_hp_delta_centi as f64) * 300.0
-        - (net_potion_cost_centi as f64) * 300.0
+        - ((net_potion_cost_centi + fast.forced_potion_shadow_cost_centi) as f64) * 300.0
         - fast.death_save_use_count as f64 * 500_000_000.0
         + fast.relic_eval.satisfied_priority as f64 * 0.1
         - fast.relic_eval.distance as f64 * 0.001
@@ -4646,8 +4751,6 @@ impl FinalPlanTracker {
             PotionUsePolicy::compute_net_potion_opportunity_cost_centi(
                 optional_paid_potion_cost as i32,
                 optional_paid_potion_count,
-                f.alchemize_count as i32,
-                f.empty_potion_slots as i32,
                 root,
             );
         let strategic_hp_deficit =

@@ -1509,7 +1509,7 @@ internal sealed class HotBeamRetention : IDisposable
             maxHpTermCenti = -(creditedGain * HotSearchConstants.MaxHpGainWeightCenti);
         }
 
-        return rawHpLoss * hpScale + maxHpTermCenti;
+        return rawHpLoss * hpScale + maxHpTermCenti - n.PotionInventoryCreditHp * HotSearchConstants.HpFixedScale;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1988,6 +1988,7 @@ internal sealed class HotBeamRetention : IDisposable
                 | ((ulong)(ushort)n.OptionalityScore << 32)
                 | ((ulong)n.PlayableHandCount << 48);
             ulong w4 = (ulong)(uint)n.SetupScore | ((ulong)(uint)n.BoardInvestment << 32);
+            w4 ^= (ulong)(uint)n.PotionInventoryCreditHp * 0x9e3779b97f4a7c15UL;
             ulong w5 = (ulong)(uint)n.MaxDarkEvoke | ((ulong)(uint)n.TotalPoisonAndDoom << 32);
 
             ulong h = 0xD1B54A32D192ED03UL;

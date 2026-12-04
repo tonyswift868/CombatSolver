@@ -745,7 +745,7 @@ impl FrozenIncumbentBound {
             player_max_hp,
             root.initial_player_max_hp,
             death_save_hp_restored,
-            0,
+            root.max_terminal_potion_credit_hp,
             root.boss_hp_relief,
             root.ignore_long_term_rewards,
             i32::from(feed_count) * root.feed_max_hp_per_kill,

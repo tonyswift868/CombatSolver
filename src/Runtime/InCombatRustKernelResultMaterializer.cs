@@ -56,11 +56,11 @@ internal static class InCombatRustKernelResultMaterializer
 
         int explicitPotionCount = 0;
         int totalPotionCount = 0;
-        int optionalPaidPotionCount = 0;
-        int optionalPotionStrategicCost = 0;
-        int rawPotionStrategicCost = 0;
+        byte optionalPaidPotionCount = 0;
+        int potionStrategicSpendHp = 0;
         ushort potionMask = 0;
         byte ambergrisCount = 0;
+        CombatHotState potionStateBefore = default;
         Span<byte> aliveEnemySlotsBefore = stackalloc byte[HotLimits.MaxEnemies];
         Span<uint> aliveEnemyCombatIdsBefore = stackalloc uint[HotLimits.MaxEnemies];
 
@@ -108,13 +108,13 @@ internal static class InCombatRustKernelResultMaterializer
 
             int[] potionSlotsBefore = SnapshotPotionSlots(in state);
             ushort generatedMaskBefore = state.CombatGeneratedPotionMask;
-            if (hotAction.Kind == HotActionKind.UsePotion)
+            int potionSlot = hotAction.Kind == HotActionKind.UsePotion ? hotAction.SlotOrHandIdx : -1;
+            if (potionSlot >= 0)
             {
-                int slot = hotAction.SlotOrHandIdx;
-                ushort pDefId = state.Potions[slot];
+                ushort pDefId = state.Potions[potionSlot];
                 if (!HotPotionPolicy.TryClassifyPotionUseForPass(
                         in state,
-                        slot,
+                        potionSlot,
                         pDefId,
                         rules,
                         rootPotionCosts,
@@ -125,13 +125,13 @@ internal static class InCombatRustKernelResultMaterializer
                         explicitPotionCount,
                         maxPotionUses: -1,
                         out bool isGen,
-                        out bool isForced,
-                        out short optionalPaidCostDelta,
+                        out _,
+                        out _,
                         out byte optionalPaidCountDelta,
                         out ushort rootPotionSlotBit))
                 {
                     failureCode = "hard_potion_policy_violation";
-                    failureDetail = $"Step {stepIdx} UsePotion '{trace.PotionId}'@{slot} violates potion policy " +
+                    failureDetail = $"Step {stepIdx} UsePotion '{trace.PotionId}'@{potionSlot} violates potion policy " +
                         $"(effective={hotPolicy.EffectivePotionPolicy}, disabledMask=0x{hotPolicy.DisabledPotionSlotMask:X}, " +
                         $"forcedMask=0x{hotPolicy.ForcedPotionSlotMask:X}).";
                     return false;
@@ -139,25 +139,11 @@ internal static class InCombatRustKernelResultMaterializer
 
                 explicitPotionCount++;
                 totalPotionCount++;
-                if (!isGen)
-                {
-                    potionMask |= rootPotionSlotBit;
-                    if (HotPotionPolicy.ResolvePotionId(rules.Potions[pDefId]) == HotCustomPotionId.Ambergris)
-                        ambergrisCount++;
-                    short slotCost = (uint)slot < (uint)rootPotionCosts.Length && rootPotionCosts[slot] >= 0
-                        ? rootPotionCosts[slot]
-                        : HotPotionPolicy.ComputePotionDefCost(
-                            rules.Potions[pDefId],
-                            hotPolicy.HasRenewablePotionShapedRock,
-                            hotPolicy.InitialPlayerMaxHp,
-                            hotPolicy.PotionThresholds);
-                    rawPotionStrategicCost += slotCost;
-                    if (!isForced && optionalPaidCountDelta > 0)
-                    {
-                        optionalPaidPotionCount += optionalPaidCountDelta;
-                        optionalPotionStrategicCost += optionalPaidCostDelta;
-                    }
-                }
+                optionalPaidPotionCount = (byte)Math.Min(byte.MaxValue, optionalPaidPotionCount + optionalPaidCountDelta);
+                potionMask |= rootPotionSlotBit;
+                if (!isGen && HotPotionPolicy.ResolvePotionId(rules.Potions[pDefId]) == HotCustomPotionId.Ambergris)
+                    ambergrisCount++;
+                potionStateBefore = state;
             }
 
             int aliveBeforeCount = SnapshotAliveEnemies(in state, aliveEnemySlotsBefore, aliveEnemyCombatIdsBefore);
@@ -182,27 +168,21 @@ internal static class InCombatRustKernelResultMaterializer
                 return false;
             }
 
+            if (potionSlot >= 0)
+            {
+                potionStrategicSpendHp += HotPotionPolicy.ComputePotionSpendHp(
+                    in potionStateBefore, in state, potionSlot, rules, rootPotionCosts, in hotPolicy);
+            }
+
             for (int slot = 0; slot < potionSlotsBefore.Length; slot++)
             {
-                if (hotAction.Kind == HotActionKind.UsePotion && slot == hotAction.SlotOrHandIdx)
+                if (slot == potionSlot)
                     continue;
-                int beforeDef = potionSlotsBefore[slot];
-                if (beforeDef != 0 && state.Potions[slot] == 0)
+                if (potionSlotsBefore[slot] != 0 && state.Potions[slot] == 0)
                 {
                     totalPotionCount++;
-                    bool isGen = (generatedMaskBefore & (1 << slot)) != 0;
-                    if (!isGen)
-                    {
+                    if ((generatedMaskBefore & (1 << slot)) == 0)
                         potionMask |= (ushort)(1 << slot);
-                        short autoCost = (uint)slot < (uint)rootPotionCosts.Length && rootPotionCosts[slot] >= 0
-                            ? rootPotionCosts[slot]
-                            : HotPotionPolicy.ComputePotionDefCost(
-                                rules.Potions[beforeDef],
-                                hotPolicy.HasRenewablePotionShapedRock,
-                                hotPolicy.InitialPlayerMaxHp,
-                                hotPolicy.PotionThresholds);
-                        rawPotionStrategicCost += autoCost;
-                    }
                 }
             }
 
@@ -215,6 +195,13 @@ internal static class InCombatRustKernelResultMaterializer
         {
             failureCode = "replay_state_divergence";
             failureDetail = divergence;
+            return false;
+        }
+
+        if (rustResult.Terminal.PotionInventoryCreditHp is int rustCredit && rustCredit != summary.PotionInventoryCreditHp)
+        {
+            failureCode = "replay_potion_ledger_divergence";
+            failureDetail = $"PotionInventoryCreditHp mismatch: Rust={rustCredit}, HotKernel={summary.PotionInventoryCreditHp}.";
             return false;
         }
 
@@ -233,18 +220,17 @@ internal static class InCombatRustKernelResultMaterializer
             endPlayerMaxHp: endMaxHp,
             initialPlayerMaxHp: hotPolicy.InitialPlayerMaxHp,
             deathSaveHpRestored: summary.DeathSaveHpRestored,
-            growthHpCredit: summary.GrowthHpCredit,
+            growthHpCredit: hotPolicy.EconomicGrowthHp(summary.GrowthHpCredit, summary.AlchemizeCount),
             bossHpRelief: hotPolicy.StrategicBossHpRelief,
             ignoreLongTermRewards: hotPolicy.IgnoreLongTermRewards,
             relicHpCredit: summary.RelicHpCredit,
             relicHealingHpCredit: summary.RelicHealingHpCredit,
-            feedMaxHpExcluded: summary.FeedCount * hotPolicy.FeedMaxHpPerKill);
+            feedMaxHpExcluded: summary.FeedCount * hotPolicy.FeedMaxHpPerKill,
+            potionInventoryCreditHp: summary.PotionInventoryCreditHp);
 
         int netPotionCostCenti = HotPotionPolicy.ComputeNetPotionOpportunityCostCenti(
-            optionalPotionStrategicCost,
+            potionStrategicSpendHp,
             optionalPaidPotionCount,
-            alchemizeCount: summary.AlchemizeCount,
-            endEmptyPotionSlots: summary.EmptyPotionSlots,
             in hotPolicy);
 
         int strategicDeficitWholeHp = HotRouteQuality.RoundCentiToHp(-netHpDeltaCenti);
@@ -273,7 +259,7 @@ internal static class InCombatRustKernelResultMaterializer
             ForfeitsGold: summary.ForfeitsGold,
             StrategicHpDeficit: strategicDeficitWholeHp,
             OptionalPotionStrategicCost: optionalPotionWholeHp,
-            RawPotionStrategicCost: rawPotionStrategicCost,
+            RawPotionStrategicCost: potionStrategicSpendHp,
             GrowthHpCredit: summary.GrowthHpCredit,
             GrowthRewardCount: summary.GrowthRewardCount,
             CombatEndedTurn: won ? summary.Turn : int.MaxValue,
@@ -289,7 +275,7 @@ internal static class InCombatRustKernelResultMaterializer
             HasCentiPrecision = true,
             NetPersistentHpDeltaCenti = netHpDeltaCenti,
             NetPotionOpportunityCostCenti = netPotionCostCenti,
-            OptionalPaidPotionCount = (byte)Math.Clamp(optionalPaidPotionCount, 0, (int)byte.MaxValue),
+            OptionalPaidPotionCount = optionalPaidPotionCount,
             EndPlayerMaxHp = endMaxHp,
             AlchemizeCount = summary.AlchemizeCount,
             EmptyPotionSlots = summary.EmptyPotionSlots,

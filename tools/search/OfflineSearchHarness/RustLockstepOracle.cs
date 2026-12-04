@@ -151,9 +151,10 @@ internal sealed class RustLockstepOracle : IDisposable
         int slot = action.SlotOrHandIdx;
         if (!HotPotionPolicy.TryClassifyPotionUseForPass(in before, slot, before.Potions[slot],
                 _potionRoot!.Rules, _rootCosts, in _ledgerPolicy, true, true, true, 0, -1,
-                out _, out _, out short spend, out byte paidUses, out _))
+                out _, out _, out _, out byte paidUses, out _))
             throw new InvalidDataException($"Cannot audit fixed potion use in slot {slot}.");
-        _spendHp += spend;
+        _spendHp += (short)HotPotionPolicy.ComputePotionSpendHp(in before, in after, slot,
+            _potionRoot.Rules, _rootCosts, in _ledgerPolicy);
         _paidUses += paidUses;
     }
 
@@ -269,6 +270,7 @@ internal sealed class RustLockstepOracle : IDisposable
             ExplicitPotionCount = _paidUses,
             AlchemizeCount = summary.AlchemizeCount,
             EmptyPotionSlots = summary.EmptyPotionSlots,
+            Cold = HotColdSidecar.WithPotionInventory(null, summary.PotionInventoryCreditHp),
         };
         nint outcomeOffset = System.Runtime.CompilerServices.Unsafe.ByteOffset(
             ref System.Runtime.CompilerServices.Unsafe.As<HotSearchNode, byte>(ref node),
@@ -282,6 +284,21 @@ internal sealed class RustLockstepOracle : IDisposable
         Console.WriteLine($"[ORACLE] {label} terminal potion ledger expected={expected}; C# candidate={AsLedger(candidate)}; C# materialized={AsLedger(materialized)}; Rust={rust}");
         Equal(label, "fixed-route potion ledger (C# candidate, C# materialized, Rust)",
             new[] { expected, expected, expected }, new[] { AsLedger(candidate), AsLedger(materialized), rust });
+
+        Equal(label, "replayed inventory HP", expected.InventoryHp, result.Snapshot.PotionInventoryCreditHp);
+        Equal(label, "replayed potion spend HP", expected.SpendHp, result.PotionStrategicCostByTurn.Values.Sum());
+
+        SearchPolicySnapshot requirePotion = _ledgerSearchPolicy with
+        {
+            PotionPolicy = SolverPotionPolicy.RequireAtLeastOne,
+            PotionStrategy = new(SolverPotionPolicy.RequireAtLeastOne, []),
+        };
+        SolverResult searched = HotSearchCoordinator.Solve(_ledgerRoot!, _ledgerNames, _ledgerDamage,
+            requirePotion, CancellationToken.None, null);
+        HotRouteKey searchedKey = HotRouteQuality.FromSolverResult(searched, in _ledgerPolicy);
+        Equal(label, "searched route won", true, searchedKey.Won);
+        Equal(label, "searched route potion ledger", expected, AsLedger(searchedKey));
+        Console.WriteLine($"[ORACLE] {label} searched route ledger={AsLedger(searchedKey)}; nodes={searched.TotalExpandedNodes}");
 
         // Both fixed Brew cases win at opening HP and have no other persistent credit.
         static ReplayPotionLedger AsLedger(HotRouteKey key) =>

@@ -1034,7 +1034,8 @@ internal sealed class HotRolloutEvaluator : IDisposable
                 endPlayerMaxHp: summary.PlayerMaxHp,
                 initialPlayerMaxHp: policy.InitialPlayerMaxHp,
                 deathSaveHpRestored: summary.DeathSaveHpRestored,
-                growthHpCredit: summary.GrowthHpCredit,
+                growthHpCredit: policy.EconomicGrowthHp(summary.GrowthHpCredit, summary.AlchemizeCount),
+                potionInventoryCreditHp: summary.PotionInventoryCreditHp,
                 bossHpRelief: policy.StrategicBossHpRelief,
                 ignoreLongTermRewards: policy.IgnoreLongTermRewards,
                 relicHpCredit: summary.RelicHpCredit,
@@ -3584,7 +3585,7 @@ internal sealed class HotRolloutEvaluator : IDisposable
                         Hash = default,
                         Score = eval.Score,
                         RolloutScore = eval.Score,
-                        Cold = null,
+                        Cold = HotColdSidecar.WithPotionInventory(null, summary.PotionInventoryCreditHp, parentNode.Cold),
                         StateHandle = default,
                         ParentId = -1, // linked during commit below
                         ChoiceOffset = -1,

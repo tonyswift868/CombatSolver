@@ -969,7 +969,7 @@ fn predict_potion_reward_credit_and_boss_hp_strategies() {
     );
     let baseline_wb = RootEvalBaseline::from_state_with_policy(&root_wb, &content, &base_no_reward);
     assert_eq!(baseline_wb.potion_replacement_hp_credit, 9);
-    // With replacement credit = 9, optional potion net cost drops to floor (50 centi-HP), justifying Block Potion to save 5 HP.
+    // Victory with an open slot recovers the 9 HP potion value and makes the 5 HP saved worthwhile.
     assert!(r_no.stats.hp_lost > 0 && r_no.stats.hp_lost < 9);
     assert_eq!(r_no.stats.potion_count, 0);
     assert_eq!(r_yes.stats.potion_count, 1);
@@ -1939,7 +1939,14 @@ fn select_final_plan_credits_fruit_juice_max_hp_gain_at_two_to_one() {
     root.player.max_hp = 75;
     root.creatures[0].current_hp = 60;
     root.creatures[0].max_hp = 75;
-    let baseline = RootEvalBaseline::from_state_with_policy(&root, &Sts2Content, &SearchPolicy::default());
+    let baseline = RootEvalBaseline::from_state_with_policy(
+        &root,
+        &Sts2Content,
+        &SearchPolicy {
+            potion_hp_threshold_overrides: [(PotionId::FruitJuice, 9)].into(),
+            ..Default::default()
+        },
+    );
     let mut arena = NodeArena::default();
 
     // 0-potion victory taking 11 HP lost
@@ -2024,7 +2031,7 @@ fn unified_centi_hp_value_and_potion_costs_have_no_post_hoc_veto() {
             80,
             &Default::default(),
         ),
-        32
+        58
     );
     assert_eq!(
         PotionValuationRegistry::strategic_hp_cost_for_root(
@@ -2033,7 +2040,7 @@ fn unified_centi_hp_value_and_potion_costs_have_no_post_hoc_veto() {
             30,
             &Default::default(),
         ),
-        18
+        30
     );
 
     let deck = vec![CardId::StrikeIronclad, CardId::DefendIronclad];
@@ -2181,7 +2188,7 @@ fn combat_generated_potion_mask_roundtrip_and_policy_semantics() {
     .expect("combat-generated potion must bypass slot Disabled even in 0-cost phase");
     assert!(cls_disabled.is_generated);
     assert_eq!(cls_disabled.optional_paid_cost_delta, 0);
-    assert_eq!(cls_disabled.optional_paid_count_delta, 0);
+    assert_eq!(cls_disabled.optional_paid_count_delta, 1);
     assert_eq!(cls_disabled.root_potion_slot_bit, 0);
 
     let policy_forced_slot = SearchPolicy {
@@ -2223,6 +2230,65 @@ fn combat_generated_potion_mask_roundtrip_and_policy_semantics() {
     )
     .unwrap();
     assert_eq!(root.player.combat_generated_potion_mask, 0);
+}
+
+#[test]
+fn potion_inventory_credit_follows_the_belt_and_displaces_the_victory_reward() {
+    use sts2_search::eval::{PotionSpend, evaluate_fast};
+
+    let root = build_combat(
+        CharacterId::Ironclad,
+        &[CardId::StrikeIronclad, CardId::Alchemize],
+        &[RelicId::WhiteBeastStatue],
+        &[PotionId::BlockPotion, PotionId::FirePotion],
+        &[(MonsterId::Nibbit, 15)],
+        RoomType::Monster,
+        "POTION_INVENTORY_CREDIT",
+    );
+    let mut policy = SearchPolicy::default();
+    policy.growth_budgets.alchemize = 21;
+    let baseline = RootEvalBaseline::from_state_with_policy(&root, &Sts2Content, &policy);
+
+    let mut state = root.clone();
+    use sts2_kernel::commands::potion::try_to_procure;
+    assert!(try_to_procure(&mut state, &Sts2Content, PotionId::Duplicator).unwrap());
+    state.semantic_history.growth_rewards.alchemize = 1;
+    assert_eq!(PotionUsePolicy::inventory_credit_hp(&state, &baseline), 18);
+    assert_eq!(
+        evaluate_fast(&state, &Sts2Content, &baseline, None).strategic_hp_credit,
+        18
+    );
+
+    let generated_slot = 2;
+    let spend = PotionSpend::before_use(&state, generated_slot, &baseline);
+    let player = state.player.creature_handle;
+    CombatEngine::use_potion(
+        &mut state, &Sts2Content, generated_slot, Some(player), &mut SmallVec::new(),
+    ).unwrap();
+    assert_eq!(spend.after_use(&state, &baseline), 0);
+    assert_eq!(PotionUsePolicy::inventory_credit_hp(&state, &baseline), 0);
+
+    assert!(try_to_procure(&mut state, &Sts2Content, PotionId::Duplicator).unwrap());
+    state.won = true;
+    state.is_in_progress = false;
+    assert_eq!(PotionUsePolicy::inventory_credit_hp(&state, &baseline), 9);
+    let ignored = RootEvalBaseline::from_state_with_policy(
+        &root,
+        &Sts2Content,
+        &SearchPolicy { ignore_long_term_rewards: true, ..policy },
+    );
+    assert_eq!(
+        evaluate_fast(&state, &Sts2Content, &ignored, None).strategic_hp_credit,
+        9
+    );
+
+    let mut final_boss = root;
+    let context = Arc::make_mut(&mut final_boss.static_ctx);
+    context.room_type = RoomType::Boss;
+    context.act_index = 2;
+    let run_end = RootEvalBaseline::from_state(&final_boss, &Sts2Content);
+    assert_eq!(PotionUsePolicy::inventory_credit_hp(&state, &run_end), 0);
+    assert_eq!(PotionUsePolicy::compute_net_potion_opportunity_cost_centi(0, 1, &run_end), 50);
 }
 
 #[test]
@@ -2410,7 +2476,7 @@ fn can_any_paid_potion_improve_on_sound_bounds() {
         },
     );
     assert!(
-        PotionUsePolicy::can_any_paid_potion_improve_on(
+        !PotionUsePolicy::can_any_paid_potion_improve_on(
             true,
             true,
             0,
@@ -2422,7 +2488,22 @@ fn can_any_paid_potion_improve_on_sound_bounds() {
             false,
             &rb_fruit,
         ),
-        "remaining FruitJuice adds +5 HP + +5*2 MaxHP headroom even at 0 damage taken"
+        "at full HP Fruit Juice's 15 HP gain is below its 16 HP price"
+    );
+    assert!(
+        PotionUsePolicy::can_any_paid_potion_improve_on(
+            true,
+            true,
+            0,
+            root_fruit.player.current_hp - 1,
+            root_fruit.player.max_hp,
+            0,
+            0,
+            false,
+            false,
+            &rb_fruit,
+        ),
+        "an additional 1 HP of damage avoidance brings Fruit Juice to its 16 HP price"
     );
 }
 
@@ -2462,6 +2543,18 @@ fn frozen_incumbent_bound_prunes_strictly_worse_and_preserves_v_tie_higher_hp() 
     // Tying V = -1000 centi-HP with HIGHER ending HP (-100 HP delta - 900 potion cost = -1000, -100 > -1000) must NOT be pruned.
     assert!(!inc.is_pruned(&cert, &rb, 69, 80, 0, 0, 0, false, false, 4, 1, 1, 900, false));
 
+    root.player.potion_slots.fill(Some(PotionId::BlockPotion));
+    let with_reward = RootEvalBaseline::from_state_with_policy(
+        &root,
+        &Sts2Content,
+        &SearchPolicy {
+            predict_potion_reward: true,
+            potion_reward_replacement_hp_credit: Some(9),
+            ..Default::default()
+        },
+    );
+    assert!(!inc.is_pruned(&cert, &with_reward, 61, 80, 0, 0, 0, false, false, 2, 1, 1, 900, false));
+
     // v0.114 / hot search parity checks: persistent_hp_scale (35/20), BloodPotion root cost, Feed exclusion, no-op potions.
     assert_eq!(sts2_search::eval::ActEndingBossPolicy::persistent_hp_scale(BossHpRelief::ActClearHeal), 35);
     assert_eq!(sts2_search::eval::ActEndingBossPolicy::persistent_hp_scale(BossHpRelief::RunEnding), 20);
@@ -2472,7 +2565,7 @@ fn frozen_incumbent_bound_prunes_strictly_worse_and_preserves_v_tie_higher_hp() 
             80,
             &Default::default(),
         ),
-        17
+        18
     );
     let feed_delta = sts2_search::eval::ActEndingBossPolicy::compute_net_persistent_hp_delta_centi(
         70,

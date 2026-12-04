@@ -369,7 +369,7 @@ pub fn try_classify_potion_use_for_pass(
     let slot_bit = 1u16 << slot;
     let is_generated = (state.player.combat_generated_potion_mask & slot_bit) != 0;
     if is_generated {
-        // Mid-combat generated potions cost 0, ignore root Disabled, and never satisfy root Force.
+        // Generated potions ignore root slot directives and have no frozen root price.
         if !policy.allow_potions || policy.potion_policy == crate::eval::SolverPotionPolicy::Disabled {
             return None;
         }
@@ -377,7 +377,7 @@ pub fn try_classify_potion_use_for_pass(
             is_generated: true,
             is_forced: false,
             optional_paid_cost_delta: 0,
-            optional_paid_count_delta: 0,
+            optional_paid_count_delta: u16::from(pid != PotionId::PotionShapedRock),
             root_potion_slot_bit: 0,
             forced_bit: None,
         });

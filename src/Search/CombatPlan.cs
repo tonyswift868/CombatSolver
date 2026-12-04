@@ -228,6 +228,9 @@ internal sealed record SolverSnapshot(
     public int StrategicHpCredit => StrategyGoalHpCredit + RelicCounters.HealingHpCredit;
     public int StrategyGoalCount => GrowthRewards.Total + RelicCounters.SatisfiedPriority;
     public int GrowthHpCredit { get; init; }
+    public int PotionInventoryCreditHp { get; init; }
+    public int? PotionStrategicSpendHp { get; init; }
+    public int OptionalPaidPotionCount { get; init; }
     public GrowthValues GrowthRewards { get; init; }
 }
 

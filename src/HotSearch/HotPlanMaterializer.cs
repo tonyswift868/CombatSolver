@@ -261,6 +261,9 @@ internal static class HotPlanMaterializer
                 out short explicitPotionCost);
 
             // Execute step on replay state
+            CombatHotState potionBefore = default;
+            if (hotAction.Kind == HotActionKind.UsePotion)
+                potionBefore = state;
             HotStepResult res = HotCombatEngine.Step(ref state, ref cold, rules, scratch, hotAction, choices);
             if (!res.Executed)
                 throw new InvalidOperationException($"HotPlanMaterializer replay failed at step {stepIdx} ({hotAction}).");
@@ -279,6 +282,8 @@ internal static class HotPlanMaterializer
             // Record explicit or automatic potion uses
             if (hotAction.Kind == HotActionKind.UsePotion)
             {
+                explicitPotionCost = (short)Math.Min(short.MaxValue, HotPotionPolicy.ComputePotionSpendHp(
+                    in potionBefore, in state, hotAction.SlotOrHandIdx, rules, rootPotionCosts, in hotPolicy));
                 potionUses.Add(new PredictedPotionUse(
                     hotAction.SlotOrHandIdx,
                     planAction.PotionId,
@@ -451,6 +456,9 @@ internal static class HotPlanMaterializer
             DeathSaveUseCount = finalSummary.DeathSaveUseCount,
             ProjectedDeathSaveUseCount = finalSummary.DeathSaveUseCount,
             GrowthHpCredit = finalSummary.GrowthHpCredit,
+            PotionInventoryCreditHp = finalSummary.PotionInventoryCreditHp,
+            PotionStrategicSpendHp = winningKey.RawPotionStrategicCost,
+            OptionalPaidPotionCount = winningKey.OptionalPaidPotionCount,
             GrowthRewards = realizedGrowth,
             RelicCounters = realizedRelicCounters,
             ForfeitsEncounterGold = finalSummary.ForfeitsGold,

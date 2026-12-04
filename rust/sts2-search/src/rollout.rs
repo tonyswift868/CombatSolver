@@ -338,8 +338,6 @@ impl CachedProbeEntry {
             let net_potion_cost_centi = PotionUsePolicy::compute_net_potion_opportunity_cost_centi(
                 optional_paid_potion_cost,
                 optional_paid_potion_count as i32,
-                self.alchemize_count as i32,
-                self.empty_potion_slots as i32,
                 root_baseline,
             );
             let act_coeff = if self.is_victory { 10.0 } else { 5.0 };
@@ -912,8 +910,6 @@ impl TurnRolloutPilotEntry {
             let net_c = PotionUsePolicy::compute_net_potion_opportunity_cost_centi(
                 optional_paid_potion_cost,
                 optional_paid_potion_count as i32,
-                self.alchemize_count as i32,
-                self.empty_potion_slots as i32,
                 root_baseline,
             );
             let act_coeff = if self.won() { 10.0 } else { 5.0 };
@@ -5573,8 +5569,6 @@ mod tests {
                 let net_c = PotionUsePolicy::compute_net_potion_opportunity_cost_centi(
                     opt_cost,
                     opt_cnt as i32,
-                    fast_ongoing.alchemize_count as i32,
-                    fast_ongoing.empty_potion_slots as i32,
                     &root,
                 );
                 let direct = compute_beam_rank_score_with_centi(
@@ -5749,8 +5743,6 @@ mod tests {
                             let net_c = PotionUsePolicy::compute_net_potion_opportunity_cost_centi(
                                 opt_cost,
                                 opt_cnt as i32,
-                                fast.alchemize_count as i32,
-                                fast.empty_potion_slots as i32,
                                 &root,
                             );
                             let direct = compute_beam_rank_score_with_centi(

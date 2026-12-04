@@ -53,7 +53,7 @@ internal struct HotSearchNode
     public short OptionalityScore;      // 2 B (Niche 5: Energy + Stars + PlayableHandCount + DrawNextTurn)
     public short OutstandingStolen;     // 2 B (stolen gold + stolen cards, clamped)
     public short GrowthHpCredit;        // 2 B
-    public short PotionStrategicCost;   // 2 B (exact sum of paid optional root potion HP costs; 0 for Forced/Token/Generated)
+    public short PotionStrategicCost;   // 2 B (path spend and generated-potion surcharges)
     public short DeathSaveHpRestored;   // 2 B
     public short RelicHpCredit;         // 2 B
     public short RelicHealingHpCredit;  // 2 B
@@ -81,6 +81,7 @@ internal struct HotSearchNode
     public byte DeathSaveUseCount;      // 1 B
     public byte FeedCount;              // 1 B (s.Growth[2] clamped for Feed MaxHp de-duplication)
     public HotCombatOutcome Outcome;    // 1 B
+    public readonly int PotionInventoryCreditHp => Cold?.PotionInventoryCreditHp ?? 0;
 
     public readonly bool IsVictory => Outcome == HotCombatOutcome.Victory && PlayerHp > 0;
     public readonly bool IsDefeat => Outcome == HotCombatOutcome.Defeat || PlayerHp <= 0;

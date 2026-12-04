@@ -4102,9 +4102,9 @@ internal static partial class SolverController
             OverallTimeoutMilliseconds: overallTimeoutMs,
             MaxDegreeOfParallelism: searchPolicy.MaxDegreeOfParallelism,
             Policy: prepared.Policy,
-            PotionRewardReplacementHpCredit: searchPolicy.PredictPotionReward
-                ? rootSnapshot.PotionRewardOutlook.ReplacementHpCredit
-                : 0,
+            PotionRewardReplacementHpCredit: HotPotionPolicy.ReplacementCreditHp(rootSnapshot,
+                rootSnapshot.HotRoot.RootState.PotionSlotCount, rootSnapshot.HotRoot.Rules.HasRelic(HotRelicId.Sozu),
+                rootSnapshot.HotRoot.Rules.HasRelic(HotRelicId.WhiteBeastStatue)),
             IsNonFinalAct3Boss: rootSnapshot.EncounterRoomType == MegaCrit.Sts2.Core.Rooms.RoomType.Boss
                 && meta.ActIndex >= 2
                 && rootSnapshot.BossHpRelief == BossHpRelief.None,

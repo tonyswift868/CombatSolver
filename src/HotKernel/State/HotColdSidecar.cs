@@ -29,6 +29,22 @@ internal sealed record HotColdSidecar(
     HotDampenEntry[]? DampenEntries = null,
     HotMonsterStateLogOverflow[]? MonsterLogs = null)
 {
+    // Derived during candidate evaluation. Packed combat identity depends on the actual belt.
+    public int PotionInventoryCreditHp { get; init; }
+
+    public static HotColdSidecar? WithPotionInventory(HotColdSidecar? cold, int creditHp, HotColdSidecar? parent = null)
+    {
+        if ((cold?.PotionInventoryCreditHp ?? 0) == creditHp)
+            return cold;
+        if (cold == null && parent is { IsEmpty: true } && parent.PotionInventoryCreditHp == creditHp)
+            return parent;
+        if (creditHp == 0 && cold is { IsEmpty: true })
+            return null;
+        return cold == null
+            ? new HotColdSidecar { PotionInventoryCreditHp = creditHp }
+            : cold with { PotionInventoryCreditHp = creditHp };
+    }
+
     public bool IsEmpty =>
         (DetachedCards == null || DetachedCards.Length == 0)
         && (DecimalVars == null || DecimalVars.Length == 0)

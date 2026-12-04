@@ -482,7 +482,8 @@ internal sealed record RustKernelTerminalSnapshotDto(
     bool OnlyDeathRoutes,
     string Confidence,
     string SearchBoundary,
-    bool HasRisk);
+    bool HasRisk,
+    int? PotionInventoryCreditHp = null);
 
 internal sealed record RustKernelPotionUseDto(
     string Id,
