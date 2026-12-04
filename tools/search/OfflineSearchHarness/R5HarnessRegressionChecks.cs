@@ -89,6 +89,10 @@ internal static class R5HarnessRegressionChecks
             RunCheck(outcomes, "10/DreadKnowledgeDemonDominionSlothAtRoot",
                 () => VerifyKnowledgeDemonDominionSlothAtRoot(loop));
 
+            RunCheck(outcomes, "11/MixedRelicsKeepAcquisitionOrder",
+                () => VerifyMixedRelicOrder(loop));
+            RunCheck(outcomes, "12/ExplicitPotionSlotCountBoundsBelt",
+                () => VerifyExplicitPotionSlotCount(loop));
             int passed = outcomes.Count(static o => o.Passed);
             int failed = outcomes.Count - passed;
             Console.WriteLine();
@@ -112,6 +116,35 @@ internal static class R5HarnessRegressionChecks
         }
     }
 
+    private static void VerifyMixedRelicOrder(MainLoopContext loop)
+    {
+        var combat = RealCombatDriver.StartCombat(loop, new CombatSetupSpec
+        {
+            Seed = "R5RELICORDER",
+            ClearStarterRelics = true,
+            Relics = ["ROYAL_POISON"],
+            RelicSpecs = [new("BATH_TOWEL")],
+        });
+        var player = LocalContext.GetMe(combat)!;
+        string[] relics = player.Relics.Select(static relic => relic.Id.Entry).ToArray();
+        Check(relics is ["ROYAL_POISON", "BATH_TOWEL"],
+            $"Expected ID relic before structured relic, got [{string.Join(", ", relics)}].");
+    }
+
+    private static void VerifyExplicitPotionSlotCount(MainLoopContext loop)
+    {
+        var combat = RealCombatDriver.StartCombat(loop, new CombatSetupSpec
+        {
+            Seed = "R5ONEPOTIONSLOT",
+            ClearStarterRelics = true,
+            PotionSlotCount = 1,
+            Potions = ["FIRE_POTION", "BLOCK_POTION"],
+        });
+        var player = LocalContext.GetMe(combat)!;
+        string?[] slots = player.PotionSlots.Select(static potion => potion?.Id.Entry).ToArray();
+        Check(slots is ["FIRE_POTION"],
+            $"Expected the explicitly requested one slot, got [{string.Join(", ", slots)}].");
+    }
     private static void RunCheck(List<CheckOutcome> outcomes, string name, Action body)
     {
         Stopwatch sw = Stopwatch.StartNew();
