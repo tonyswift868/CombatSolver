@@ -870,6 +870,59 @@ fn count_shivs_in_hand(state: &BattleState) -> usize {
 }
 
 #[test]
+fn escape_plan_uses_the_card_drawn_after_stratagem() {
+    use sts2_types::CardPilePosition;
+
+    let (mut state, hand, _) = build_combat(
+        &[CardId::EscapePlan, CardId::StrikeSilent, CardId::DefendSilent],
+        &[],
+        &[100],
+        4,
+    );
+    for &card in &hand[1..] {
+        card_pile::add_sync(&mut state, card, PileType::Discard, CardPilePosition::Bottom);
+    }
+    let player = state.player.creature_handle;
+    power::apply(&mut state, &Sts2Content, PowerId::StratagemPower, player, Dec::ONE, Some(player), None).unwrap();
+
+    let StepOutcome::NeedsChoice(choice) = play(&mut state, hand[0], None, &[]) else {
+        panic!("Escape Plan must wait for Stratagem");
+    };
+    assert_eq!(choice.source_id, "POWER.STRATAGEM_POWER");
+    assert_eq!(state.player.block, 0);
+    let choice_idx = choice.candidates.iter().position(|&card| card == hand[1]).unwrap();
+    assert_eq!(CombatEngine::resume_choice(&mut state, &Sts2Content, &[choice_idx]).unwrap(), StepOutcome::Completed);
+    assert_eq!(state.player.hand.as_slice(), &hand[1..]);
+    assert_eq!(state.player.block, 3);
+}
+
+#[test]
+fn expertise_applies_retain_after_stratagem_draw() {
+    use sts2_types::CardPilePosition;
+
+    let (mut state, hand, _) = build_combat(
+        &[CardId::Expertise, CardId::StrikeSilent, CardId::DefendSilent, CardId::Deflect],
+        &[],
+        &[100],
+        4,
+    );
+    for &card in &hand[1..] {
+        card_pile::add_sync(&mut state, card, PileType::Discard, CardPilePosition::Bottom);
+    }
+    let player = state.player.creature_handle;
+    power::apply(&mut state, &Sts2Content, PowerId::StratagemPower, player, Dec::ONE, Some(player), None).unwrap();
+
+    let StepOutcome::NeedsChoice(choice) = play(&mut state, hand[0], None, &[]) else {
+        panic!("Expertise must wait for Stratagem");
+    };
+    assert_eq!(choice.source_id, "POWER.STRATAGEM_POWER");
+    assert!(state.creature(player).unwrap().powers.iter().all(|power| power.id != PowerId::RetainHandPower));
+    assert_eq!(CombatEngine::resume_choice(&mut state, &Sts2Content, &[0]).unwrap(), StepOutcome::Completed);
+    assert_eq!(state.player.hand.len(), 3);
+    assert!(state.creature(player).unwrap().powers.iter().any(|power| power.id == PowerId::RetainHandPower));
+}
+
+#[test]
 fn knife_trap_waits_for_shivs_iron_club_draw_before_replaying_the_next_shiv() {
     use sts2_kernel::{FieldMap, FieldValue, RelicInst};
     use sts2_types::{CardPilePosition, RelicId};

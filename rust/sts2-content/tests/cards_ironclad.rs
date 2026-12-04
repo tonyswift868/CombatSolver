@@ -946,6 +946,39 @@ fn havoc_and_cascade_resume_autoplay_prefetch_after_stratagem() {
 }
 
 #[test]
+fn pillage_continues_from_the_card_drawn_after_stratagem() {
+    use sts2_kernel::commands::power;
+
+    let content = Sts2Content;
+    let (mut state, enemy) = build_ironclad_battle(
+        &[(CardId::Pillage, 0)],
+        &[],
+        &[(CardId::DefendIronclad, 0), (CardId::StrikeIronclad, 0), (CardId::StrikeIronclad, 0)],
+        100,
+    );
+    let source = state.player.hand[0];
+    let player = state.player.creature_handle;
+    let defend = state.player.discard[0];
+    power::apply(&mut state, &content, PowerId::StratagemPower, player, Dec::ONE, Some(player), None).unwrap();
+
+    let StepOutcome::NeedsChoice(choice) = play_hand_idx(&mut state, 0, Some(enemy)) else {
+        panic!("Pillage must wait for Stratagem");
+    };
+    assert_eq!(choice.source_id, "POWER.STRATAGEM_POWER");
+    assert!(state.player.hand.is_empty());
+    assert_eq!(state.card(source).unwrap().pile, PileType::Play);
+    assert_eq!(state.creature(enemy).unwrap().current_hp, 94);
+
+    let choice_idx = choice.candidates.iter().position(|&card| card == defend).unwrap();
+    assert_eq!(CombatEngine::resume_choice(&mut state, &content, &[choice_idx]).unwrap(), StepOutcome::Completed);
+    let hand: Vec<_> = state.player.hand.iter().map(|&card| state.card(card).unwrap().id).collect();
+    assert_eq!(hand, [CardId::DefendIronclad, CardId::StrikeIronclad, CardId::StrikeIronclad]);
+    assert!(state.player.draw.is_empty());
+    assert_eq!(state.player.discard.as_slice(), &[source]);
+    assert_eq!(state.creature(enemy).unwrap().current_hp, 94);
+}
+
+#[test]
 fn howl_from_beyond_suspends_turn_end_at_iron_club_shuffle() {
     use sts2_kernel::{FieldMap, RelicInst, commands::power};
     use sts2_types::RelicId;
