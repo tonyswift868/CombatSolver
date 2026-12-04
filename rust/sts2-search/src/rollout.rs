@@ -5439,6 +5439,12 @@ pub(crate) fn evaluate_turn_boundary_rollouts_into(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rollout_with_card_handle_zero_is_a_card_play() {
+        let step = super::CompactRolloutStep { card_handle: 0, ..Default::default() };
+        assert!(!step.is_end_turn());
+    }
+
     use super::*;
     use crate::eval::{BeamWeightPerturbation, BossHpRelief, RelicCounterEvaluation};
 
