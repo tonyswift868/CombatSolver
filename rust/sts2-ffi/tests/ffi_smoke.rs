@@ -289,6 +289,33 @@ extern "C" fn collect_progress_cb(ptr: *const u8, len: usize, user_data: *mut c_
 }
 
 #[test]
+fn ffi_vambrace_distinguishes_a_null_trigger_from_handle_zero() {
+    let live = build_smoke_live_state_json();
+    let card = live.cards.iter().find(|card| {
+        card.card_id == CardId::DefendIronclad.model_id_str()
+            && live.player.hand_handles.contains(&card.handle)
+    }).unwrap().handle;
+    for (trigger, expected_block) in [(None, 10), (Some(0), 5), (Some(card), 10)] {
+        let mut live = live.clone();
+        live.relics.push(serde_json::from_value(serde_json::json!({
+            "relicId": RelicId::Vambrace.model_id_str(),
+            "isWax": false,
+            "isMelted": false,
+            "stackCount": 1,
+            "privateFields": {"Vambrace._triggeringCard": {"kind": "CardHandle", "intValue": trigger}},
+        })).unwrap());
+        let request = serde_json::to_vec(&serde_json::json!({
+            "state": live,
+            "actions": [{"kind": "PlayCard", "cardHandle": card}],
+        })).unwrap();
+        let response = sts2_combat_rs::step_oracle_json(&request);
+        assert_eq!(response.outcome, "Ok", "{:?}", response.error);
+        let player = response.state.unwrap().creatures.into_iter().find(|creature| creature.is_player).unwrap();
+        assert_eq!(player.block, expected_block, "Vambrace trigger {trigger:?}");
+    }
+}
+
+#[test]
 fn ffi_solve_with_controls_progress_and_cancel_token() {
     let live = build_smoke_live_state_json();
     let req = InCombatSolveRequest {

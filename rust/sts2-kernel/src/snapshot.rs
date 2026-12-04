@@ -617,55 +617,65 @@ fn local_energy_mod_kind_to_str(kind: LocalEnergyModifierKind) -> &'static str {
     }
 }
 
-fn parse_field_value(dto: &FieldValueDto) -> Result<FieldValue, KernelError> {
-    match dto.kind.as_str() {
-        "Int" => Ok(FieldValue::Int(dto.int_value.unwrap_or(0))),
-        "Decimal" => Ok(FieldValue::Decimal(dto.decimal_value.unwrap_or(Dec::ZERO))),
-        "Bool" => Ok(FieldValue::Bool(dto.bool_value.unwrap_or(false))),
-        "String" => Ok(FieldValue::String(
+fn parse_field_value(dto: &FieldValueDto) -> Result<Option<FieldValue>, KernelError> {
+    Ok(Some(match dto.kind.as_str() {
+        "Int" => FieldValue::Int(dto.int_value.unwrap_or(0)),
+        "Decimal" => FieldValue::Decimal(dto.decimal_value.unwrap_or(Dec::ZERO)),
+        "Bool" => FieldValue::Bool(dto.bool_value.unwrap_or(false)),
+        "String" => FieldValue::String(
             dto.string_value.clone().unwrap_or_default(),
-        )),
-        "NullableInt" => Ok(FieldValue::NullableInt(dto.int_value)),
-        "CardHandle" => Ok(FieldValue::CardHandle(dto.int_value.unwrap_or(0))),
-        "CreatureHandle" => Ok(FieldValue::CreatureHandle(dto.int_value.unwrap_or(0))),
-        "IntArray" => Ok(FieldValue::IntArray(
+        ),
+        "NullableInt" => FieldValue::NullableInt(dto.int_value),
+        "CardHandle" => return Ok(dto.int_value.map(FieldValue::CardHandle)),
+        "CreatureHandle" => return Ok(dto.int_value.map(FieldValue::CreatureHandle)),
+        "IntArray" => FieldValue::IntArray(
             dto.int_array_value.clone().unwrap_or_default(),
-        )),
-        "CardHandleArray" => Ok(FieldValue::CardHandleArray(
+        ),
+        "CardHandleArray" => FieldValue::CardHandleArray(
             dto.int_array_value.clone().unwrap_or_default(),
-        )),
-        "CreatureHandleArray" => Ok(FieldValue::CreatureHandleArray(
+        ),
+        "CreatureHandleArray" => FieldValue::CreatureHandleArray(
             dto.int_array_value.clone().unwrap_or_default(),
-        )),
-        "CardIntMap" => Ok(FieldValue::CardIntMap(
+        ),
+        "CardIntMap" => FieldValue::CardIntMap(
             dto.card_int_map_value
                 .as_deref()
                 .unwrap_or(&[])
                 .iter()
                 .map(|x| (x.card_handle, x.value))
                 .collect(),
-        )),
-        "CreatureDecimalMap" => Ok(FieldValue::CreatureDecimalMap(
+        ),
+        "CreatureDecimalMap" => FieldValue::CreatureDecimalMap(
             dto.creature_decimal_map_value
                 .as_deref()
                 .unwrap_or(&[])
                 .iter()
                 .map(|x| (x.creature_handle, x.value))
                 .collect(),
-        )),
-        "CardPairArray" => Ok(FieldValue::CardPairArray(
+        ),
+        "CardPairArray" => FieldValue::CardPairArray(
             dto.card_pair_array_value
                 .as_deref()
                 .unwrap_or(&[])
                 .iter()
                 .map(|x| (x.original_card_handle, x.clone_card_handle))
                 .collect(),
-        )),
-        other => Err(KernelError::snapshot_import(
+        ),
+        other => return Err(KernelError::snapshot_import(
             "privateFields".to_owned(),
             format!("unknown LiveFieldKind '{other}'"),
         )),
+    }))
+}
+
+fn import_fields(fields: &BTreeMap<String, FieldValueDto>) -> Result<FieldMap, KernelError> {
+    let mut imported = FieldMap::new();
+    for (key, value) in fields {
+        if let Some(value) = parse_field_value(value)? {
+            imported.insert(sym_cow(key), value);
+        }
     }
+    Ok(imported)
 }
 
 fn export_field_value(fv: &FieldValue) -> FieldValueDto {
@@ -978,10 +988,6 @@ pub fn import_live_state(
                 let eid = EnchantmentId::from_model_id_str(&e.enchantment_id).ok_or_else(|| {
                     KernelError::unsupported("Enchantment", e.enchantment_id.clone())
                 })?;
-                let mut pf = FieldMap::new();
-                for (pk, pv) in &e.private_fields {
-                    pf.insert(sym_cow(pk), parse_field_value(pv)?);
-                }
                 Some(EnchantmentInst {
                     id: eid,
                     amount: e.amount,
@@ -989,7 +995,7 @@ pub fn import_live_state(
                         "Disabled" => EnchantmentStatus::Disabled,
                         _ => EnchantmentStatus::Normal,
                     },
-                    private_fields: pf,
+                    private_fields: import_fields(&e.private_fields)?,
                 })
             }
             None => None,
@@ -1017,9 +1023,7 @@ pub fn import_live_state(
             });
         }
         ext.enchantment = enchantment;
-        for (pk, pv) in &c.private_fields {
-            ext.private_fields.insert(sym_cow(pk), parse_field_value(pv)?);
-        }
+        ext.private_fields = import_fields(&c.private_fields)?;
         let ext_index = if ext.local_energy_modifiers.is_empty()
             && ext.enchantment.is_none()
             && ext.private_fields.is_empty()
@@ -1089,17 +1093,13 @@ pub fn import_live_state(
         let rid = RelicId::from_model_id_str(&r.relic_id)
             .ok_or_else(|| KernelError::unsupported("Relic", r.relic_id.clone()))?;
         let _ = content.relic_meta(rid)?;
-        let mut pf = FieldMap::new();
-        for (pk, pv) in &r.private_fields {
-            pf.insert(sym_cow(pk), parse_field_value(pv)?);
-        }
         relics.push(RelicInst {
             id: rid,
             is_wax: r.is_wax,
             is_melted: r.is_melted,
             stack_count: r.stack_count,
             floor_added_to_deck: r.floor_added_to_deck,
-            private_fields: pf,
+            private_fields: import_fields(&r.private_fields)?,
         });
     }
 
@@ -1173,14 +1173,6 @@ pub fn import_live_state(
                 let mid = MonsterId::from_model_id_str(m_str)
                     .ok_or_else(|| KernelError::unsupported("Monster", m_str.to_owned()))?;
                 let _ = content.monster_meta(mid)?;
-                let mut setup_fields = FieldMap::new();
-                for (k, v) in &m.setup_fields {
-                    setup_fields.insert(sym_cow(k), parse_field_value(v)?);
-                }
-                let mut private_fields = FieldMap::new();
-                for (k, v) in &m.private_fields {
-                    private_fields.insert(sym_cow(k), parse_field_value(v)?);
-                }
                 Some(Box::new(MonsterInst {
                     monster_id: mid,
                     rng: Rng::from_words(m.rng),
@@ -1195,8 +1187,8 @@ pub fn import_live_state(
                         .transient_move_follow_up_state_id
                         .as_deref()
                         .map(sym_cow),
-                    setup_fields,
-                    private_fields,
+                    setup_fields: import_fields(&m.setup_fields)?,
+                    private_fields: import_fields(&m.private_fields)?,
                 }))
             }
             None => None,
@@ -1207,10 +1199,7 @@ pub fn import_live_state(
             let pid = PowerId::from_model_id_str(&p.power_id)
                 .ok_or_else(|| KernelError::unsupported("Power", p.power_id.clone()))?;
             let _ = content.power_meta(pid)?;
-            let mut pf = FieldMap::new();
-            for (k, v) in &p.private_fields {
-                pf.insert(sym_cow(k), parse_field_value(v)?);
-            }
+            let pf = import_fields(&p.private_fields)?;
             let ext_index = if pid == PowerId::ImpaledPower || !pf.is_empty() {
                 let idx = power_extensions.len() as u32;
                 let mut ext = PowerExtension {
