@@ -191,10 +191,31 @@ pub fn from_top_of_draw_pile_with_upgrade(
     if hooks::is_over_or_ending_checked(state, content)? {
         return Ok(StepOutcome::Completed);
     }
-    let mut preloaded: SmallVec<[CardHandle; 8]> = SmallVec::new();
-    for _ in 0..count {
-        card_pile::shuffle_if_necessary(state, content)?;
-        if let Some(pending) = &state.pending {
+    resume_from_top(state, content, SmallVec::new(), count, force_exhaust, upgrade_drawn, true, choices)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resume_from_top(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+    mut preloaded: SmallVec<[CardHandle; 8]>,
+    count: usize,
+    force_exhaust: bool,
+    upgrade_drawn: bool,
+    shuffle_first: bool,
+    choices: &mut SmallVec<[Vec<usize>; 2]>,
+) -> Result<StepOutcome, KernelError> {
+    for remaining in (1..=count).rev() {
+        if shuffle_first || remaining < count {
+            card_pile::shuffle_if_necessary(state, content)?;
+        }
+        if let Some(pending) = &mut state.pending {
+            pending.frames.insert(0, ContinuationFrame::AutoPlayFromTopResume {
+                preloaded,
+                remaining,
+                force_exhaust,
+                upgrade_drawn,
+            });
             return Ok(StepOutcome::NeedsChoice(Box::new(pending.request.clone())));
         }
         let Some(&top) = state.player.draw.first() else {
@@ -262,6 +283,19 @@ fn play_cards_core(
     choices: &mut SmallVec<[Vec<usize>; 2]>,
 ) -> Result<StepOutcome, KernelError> {
     for (idx, &card_handle) in cards.iter().enumerate() {
+        let pause_batch = |state: &mut BattleState| {
+            let pending = state.pending.as_mut()?;
+            if idx + 1 < cards.len() {
+                pending.frames.insert(0, ContinuationFrame::AutoPlayResume {
+                    remaining_cards: cards[idx + 1..].iter().copied().collect(),
+                    fixed_target,
+                    spend_resources,
+                    force_exhaust,
+                    move_to_play,
+                });
+            }
+            Some(StepOutcome::NeedsChoice(Box::new(pending.request.clone())))
+        };
         if state.player_creature().is_none_or(|c| c.is_dead()) {
             break;
         }
@@ -286,6 +320,9 @@ fn play_cards_core(
             || !hooks::should_play(state, content, card_handle)?
         {
             CombatEngine::move_to_result_pile_without_playing(state, content, card_handle)?;
+            if let Some(outcome) = pause_batch(state) {
+                return Ok(outcome);
+            }
             continue;
         }
 
@@ -342,6 +379,9 @@ fn play_cards_core(
             };
             let Some(resolved) = chosen else {
                 CombatEngine::move_to_result_pile_without_playing(state, content, card_handle)?;
+                if let Some(outcome) = pause_batch(state) {
+                    return Ok(outcome);
+                }
                 continue;
             };
             Some(resolved)
@@ -357,22 +397,8 @@ fn play_cards_core(
             spend_resources,
             choices,
         )?;
-        if matches!(outcome, StepOutcome::NeedsChoice(_)) {
-            if idx + 1 < cards.len() {
-                if let Some(pending) = state.pending.as_mut() {
-                    pending.frames.insert(
-                        0,
-                        ContinuationFrame::AutoPlayResume {
-                            remaining_cards: cards[idx + 1..].iter().copied().collect(),
-                            fixed_target,
-                            spend_resources,
-                            force_exhaust,
-                            move_to_play,
-                        },
-                    );
-                }
-            }
-            return Ok(outcome);
+        if let Some(pending) = pause_batch(state) {
+            return Ok(pending);
         }
         if !matches!(outcome, StepOutcome::Completed) {
             return Ok(outcome);

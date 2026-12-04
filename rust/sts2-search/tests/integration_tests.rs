@@ -3139,27 +3139,25 @@ fn hard_potion_policy_unsatisfied_returns_error_instead_of_non_compliant_win() {
 }
 
 #[test]
-fn unsupported_branch_error_during_expansion_propagates_instead_of_pruning() {
-    use sts2_kernel::KernelErrorKind;
-
+fn search_resolves_and_replays_distilled_chaos_autoplay_choice() {
     let deck = vec![
-        CardId::Bash,
-        CardId::StrikeIronclad,
-        CardId::StrikeIronclad,
-        CardId::StrikeIronclad,
+        CardId::DefendIronclad,
+        CardId::DefendIronclad,
+        CardId::DefendIronclad,
         CardId::DefendIronclad,
         CardId::BurningPact,
+        CardId::StrikeIronclad,
     ];
     let mut root = build_combat(
         CharacterId::Ironclad,
         &deck,
         &[],
         &[PotionId::DistilledChaos],
-        &[(MonsterId::Nibbit, 80)],
+        &[(MonsterId::Nibbit, 6)],
         RoomType::Monster,
-        "DISTILLED_CHAOS_UNSUPPORTED_TEST",
+        "DISTILLED_CHAOS_CHOICE_TEST",
     );
-    // Guarantee BurningPact sits on top of the draw pile while the player holds a winning hand.
+    // The potion must play Burning Pact's choice before the lethal Strike.
     let combat_hs: Vec<CardHandle> = root
         .cards
         .iter()
@@ -3172,7 +3170,7 @@ fn unsupported_branch_error_during_expansion_propagates_instead_of_pruning() {
     root.player.exhaust.clear();
     root.player.play.clear();
     for h in combat_hs {
-        if root.card(h).unwrap().id == CardId::BurningPact {
+        if matches!(root.card(h).unwrap().id, CardId::BurningPact | CardId::StrikeIronclad) {
             root.card_mut(h).unwrap().pile = PileType::Draw;
             root.player.draw.push(h);
         } else {
@@ -3180,6 +3178,7 @@ fn unsupported_branch_error_during_expansion_propagates_instead_of_pruning() {
             root.player.hand.push(h);
         }
     }
+    root.player.energy = 0;
     root.invalidate_hook_cache();
 
     let policy = SearchPolicy {
@@ -3189,21 +3188,27 @@ fn unsupported_branch_error_during_expansion_propagates_instead_of_pruning() {
         allow_random_cards: true,
         max_degree_of_parallelism: 2,
         potion_policy: SolverPotionPolicy::Smart,
+        potion_directives: vec![PotionSlotDirective {
+            slot: 0,
+            potion_id: PotionId::DistilledChaos,
+            directive: SolverPotionDirective::Force,
+        }],
         potion_hp_threshold_overrides: [(PotionId::DistilledChaos, 0)].into_iter().collect(),
         stop_at_acceptable_battle_hp_loss: false,
         use_beam_width_portfolio: false,
         ..Default::default()
     };
-    let err = SearchEngine
+    let result = SearchEngine
         .solve_state(&root, &policy, &Sts2Content)
-        .expect_err("DistilledChaos autoplay choice Unsupported must propagate out of search");
-    assert!(matches!(
-        err.kind(),
-        KernelErrorKind::Unsupported {
-            kind: "PotionAutoplayChoice",
-            ..
-        }
-    ));
+        .expect("search should resolve the suspended potion use");
+    assert!(result.actions.iter().any(|action| matches!(
+        action,
+        PlannedAction::UsePotion { potion_slot: 0, choices: Some(choices), .. } if !choices.is_empty()
+    )));
+    let end = replay_actions_to_end(&root, &result.actions);
+    assert!(end.pending.is_none());
+    assert_eq!(end.player.card_or_potion_effect_depth, 0);
+    assert!(end.won);
 }
 
 
@@ -3786,3 +3791,5 @@ fn consumed_nightmare_template_keeps_lineage_without_a_live_cost_record() {
         }
     }
 }
+
+mod continuation_review;

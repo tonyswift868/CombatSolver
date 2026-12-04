@@ -9,7 +9,7 @@ use sts2_kernel::content_dispatch::{CardPlayContext, CardPlayOutcome};
 use sts2_kernel::{
     hooks, BattleState, CardHandle, CardInst, CardTempFlags, ChoiceTiming, ContentDispatcher,
     CreatureHandle, FieldValue, HookArgs, HookResult, KernelError, LocalEnergyModifier, PowerInst,
-    PowerExtension, StepOutcome,
+    PowerExtension,
 };
 use sts2_types::generated_ids::CARD_POOL_NECROBINDER;
 use sts2_types::{
@@ -984,20 +984,7 @@ pub fn on_play(
                     ethereal_cards.push(h);
                 }
             }
-            for ch in ethereal_cards {
-                if hooks::is_over_or_ending_checked(state, content)?
-                    || state.player_creature().is_none_or(|c| c.is_dead())
-                {
-                    continue;
-                }
-                let outcome = autoplay::from_cards(state, content, &[ch], None, false)?;
-                if let StepOutcome::NeedsChoice(req) = outcome {
-                    return Err(KernelError::unsupported(
-                        "CardAutoplayChoice",
-                        req.source_id.into_owned(),
-                    ));
-                }
-            }
+            let _ = autoplay::from_cards(state, content, &ethereal_cards, None, false)?;
             Ok(CardPlayOutcome::default())
         }
         CardId::EndOfDays => {

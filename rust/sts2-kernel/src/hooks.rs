@@ -1,5 +1,5 @@
 use crate::content_dispatch::{CachedHookListener, ContentDispatcher, HookArgs, HookListener};
-use crate::continuation::{ContinuationFrame, PendingContinuation};
+use crate::continuation::{ChoiceRequest, ContinuationFrame, PendingContinuation, ResumableHook};
 use crate::error::KernelError;
 use crate::state::{BattleState, CardHandle, CreatureHandle, DamageResult, PowerInst};
 use bitflags::bitflags;
@@ -2419,10 +2419,12 @@ pub fn after_player_turn_start_early(
     )
 }
 
+type TurnStartChoice = (Option<Box<ChoiceRequest>>, HookListener, Vec<HookListener>);
+
 pub fn after_player_turn_start(
     state: &mut BattleState,
     content: &dyn ContentDispatcher,
-) -> Result<Option<(Box<crate::continuation::ChoiceRequest>, HookListener, Vec<HookListener>)>, KernelError> {
+) -> Result<Option<TurnStartChoice>, KernelError> {
     if state.hook_cache.masks_are_valid()
         && !state
             .hook_cache
@@ -2444,19 +2446,18 @@ pub fn continue_after_player_turn_start(
     state: &mut BattleState,
     content: &dyn ContentDispatcher,
     remaining: &[HookListener],
-) -> Result<Option<(Box<crate::continuation::ChoiceRequest>, HookListener, Vec<HookListener>)>, KernelError> {
+) -> Result<Option<TurnStartChoice>, KernelError> {
     for (idx, &listener) in remaining.iter().enumerate() {
-        if let Some(res) = dispatch_if_eligible_known_slot(
+        let choice = dispatch_if_eligible_known_slot(
             state,
             content,
             listener,
             HookSlot::AfterPlayerTurnStart,
             &HookArgs::Player,
-        )? {
-            if let Some(req) = res.needs_choice {
-                let rest = remaining[idx + 1..].to_vec();
-                return Ok(Some((req, listener, rest)));
-            }
+        )?
+        .and_then(|res| res.needs_choice);
+        if choice.is_some() || state.pending.is_some() {
+            return Ok(Some((choice, listener, remaining[idx + 1..].to_vec())));
         }
     }
     Ok(None)
@@ -2614,13 +2615,14 @@ pub fn before_side_turn_end_early(
     side: CombatSide,
     participants: &[CreatureHandle],
 ) -> Result<(), KernelError> {
-    dispatch_void_combat_slot(
-        state,
-        content,
-        HookSlot::BeforeSideTurnEndEarly,
-        &HookArgs::SideTurn { side, participants },
-        true,
-    )
+    const MASK: HookMask = HookMask::EMPTY.with(HookSlot::BeforeSideTurnEndEarly);
+    if skip_combat_hook_mask_checked(state, content, MASK)? {
+        return Ok(());
+    }
+    dispatch_resumable_hook(state, content, ResumableHook::BeforeSideTurnEndEarly {
+        side,
+        participants: SmallVec::from_slice(participants),
+    })
 }
 
 pub fn before_side_turn_end(
@@ -4570,16 +4572,11 @@ pub fn after_death(
             events.push((id, was_removal_prevented));
         }
     });
-    dispatch_void_run_combat_slot(
-        state,
-        content,
-        HookSlot::AfterDeath,
-        &HookArgs::AfterDeath {
-            target,
-            card_source,
-            was_removal_prevented,
-        },
-    )
+    dispatch_resumable_hook(state, content, ResumableHook::AfterDeath {
+        target,
+        card_source,
+        was_removal_prevented,
+    })
 }
 
 #[inline]
@@ -5247,12 +5244,109 @@ pub fn after_card_played(
     } else {
         (true, true)
     };
-    let args = HookArgs::CardPlay(*ctx);
     if run_early {
-        dispatch_void_combat_slot(state, content, HookSlot::AfterCardPlayed, &args, false)?;
+        return dispatch_resumable_hook(
+            state,
+            content,
+            ResumableHook::AfterCardPlayed { ctx: *ctx, run_late },
+        );
     }
     if run_late {
-        dispatch_void_combat_slot(state, content, HookSlot::AfterCardPlayedLate, &args, false)?;
+        return dispatch_resumable_hook(state, content, ResumableHook::AfterCardPlayedLate(*ctx));
+    }
+    Ok(())
+}
+
+impl ResumableHook {
+    fn slot_and_args(&self) -> (HookSlot, HookArgs<'_>) {
+        match self {
+            Self::AfterCardPlayed { ctx, .. } => {
+                (HookSlot::AfterCardPlayed, HookArgs::CardPlay(*ctx))
+            }
+            Self::AfterCardPlayedLate(ctx) => {
+                (HookSlot::AfterCardPlayedLate, HookArgs::CardPlay(*ctx))
+            }
+            Self::AfterCardDiscarded(card) => {
+                (HookSlot::AfterCardDiscarded, HookArgs::CardOnly(*card))
+            }
+            Self::AfterCardExhausted { card, caused_by_ethereal } => (
+                HookSlot::AfterCardExhausted,
+                HookArgs::CardExhausted { card: *card, caused_by_ethereal: *caused_by_ethereal },
+            ),
+            Self::AfterDeath { target, card_source, was_removal_prevented } => (
+                HookSlot::AfterDeath,
+                HookArgs::AfterDeath {
+                    target: *target,
+                    card_source: *card_source,
+                    was_removal_prevented: *was_removal_prevented,
+                },
+            ),
+            Self::BeforeSideTurnEndEarly { side, participants } => (
+                HookSlot::BeforeSideTurnEndEarly,
+                HookArgs::SideTurn { side: *side, participants },
+            ),
+        }
+    }
+
+    fn next(&self) -> Option<Self> {
+        match *self {
+            Self::AfterCardPlayed { ctx, run_late: true } => Some(Self::AfterCardPlayedLate(ctx)),
+            _ => None,
+        }
+    }
+}
+
+fn dispatch_resumable_hook(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+    hook: ResumableHook,
+) -> Result<(), KernelError> {
+    let (slot, args) = hook.slot_and_args();
+    let cache = &state.hook_cache;
+    let run_and_combat = matches!(hook, ResumableHook::AfterDeath { .. });
+    if hook.next().is_none()
+        && cache.is_valid()
+        && cache.flat_uses_single_word_masks()
+        && cache.slot_listener_mask(slot as usize).count_ones() <= 1
+        && (!run_and_combat || !cache.masks.cards_deck.contains(slot))
+    {
+        // A single listener in the final phase leaves no work for a hook frame.
+        return dispatch_void_combat_slot(state, content, slot, &args, false);
+    }
+    let mask = HookMask::EMPTY.with(slot);
+    let listeners = if run_and_combat {
+        collect_run_combat_listeners_for_mask(state, content, mask)?
+    } else {
+        collect_combat_only_listeners_for_mask(state, content, mask)?
+    };
+    continue_resumable_hook(state, content, hook, &listeners)
+}
+
+pub(crate) fn continue_resumable_hook(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+    hook: ResumableHook,
+    remaining: &[HookListener],
+) -> Result<(), KernelError> {
+    let (slot, args) = hook.slot_and_args();
+    for (idx, &listener) in remaining.iter().enumerate() {
+        let _ = dispatch_if_eligible_known_slot(state, content, listener, slot, &args)?;
+        if let Some(pending) = state.pending.as_mut() {
+            let rest = &remaining[idx + 1..];
+            if !rest.is_empty() || hook.next().is_some() {
+                pending.frames.insert(
+                    0,
+                    ContinuationFrame::HookResume {
+                        hook,
+                        remaining_listeners: rest.to_vec(),
+                    },
+                );
+            }
+            return Ok(());
+        }
+    }
+    if let Some(next) = hook.next() {
+        dispatch_resumable_hook(state, content, next)?;
     }
     Ok(())
 }
@@ -5820,13 +5914,11 @@ pub fn after_card_discarded(
     content: &dyn ContentDispatcher,
     card: CardHandle,
 ) -> Result<(), KernelError> {
-    dispatch_void_combat_slot(
-        state,
-        content,
-        HookSlot::AfterCardDiscarded,
-        &HookArgs::CardOnly(card),
-        true,
-    )
+    const MASK: HookMask = HookMask::EMPTY.with(HookSlot::AfterCardDiscarded);
+    if skip_combat_hook_mask_checked(state, content, MASK)? {
+        return Ok(());
+    }
+    dispatch_resumable_hook(state, content, ResumableHook::AfterCardDiscarded(card))
 }
 
 pub fn after_card_exhausted(
@@ -5835,15 +5927,17 @@ pub fn after_card_exhausted(
     card: CardHandle,
     caused_by_ethereal: bool,
 ) -> Result<(), KernelError> {
-    dispatch_void_combat_slot(
+    const MASK: HookMask = HookMask::EMPTY.with(HookSlot::AfterCardExhausted);
+    if skip_combat_hook_mask_checked(state, content, MASK)? {
+        return Ok(());
+    }
+    dispatch_resumable_hook(
         state,
         content,
-        HookSlot::AfterCardExhausted,
-        &HookArgs::CardExhausted {
+        ResumableHook::AfterCardExhausted {
             card,
             caused_by_ethereal,
         },
-        true,
     )
 }
 

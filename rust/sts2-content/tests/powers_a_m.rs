@@ -1351,6 +1351,199 @@ fn w0b_wired_lifecycle_choices_and_commands_end_to_end() {
 }
 
 #[test]
+fn lost_lute_waits_for_headbutt_before_remaining_card_played_hooks() {
+    let content = Sts2Content;
+    let deck = [
+        CardId::WahBlast,
+        CardId::Headbutt,
+        CardId::DefendIronclad,
+        CardId::StrikeIronclad,
+        CardId::RightHandHand,
+    ];
+    let (mut state, player, _) = build_test_battle(CharacterId::Ironclad, &deck, 60);
+    let first = state.next_card_handle;
+    CombatEngine::start_combat(&mut state, &content).unwrap();
+    let [wah_blast, headbutt, defend, strike, right_hand] =
+        [0, 1, 2, 3, 4].map(|offset| CardHandle(first + offset));
+    for (handle, pile) in [
+        (headbutt, PileType::Draw),
+        (defend, PileType::Discard),
+        (strike, PileType::Discard),
+        (right_hand, PileType::Discard),
+    ] {
+        card_pile::add_sync(&mut state, handle, pile, sts2_types::CardPilePosition::Bottom);
+    }
+    for (id, amount) in [(PowerId::LostLutePower, 1), (PowerId::RagePower, 3)] {
+        power::apply(&mut state, &content, id, player, Dec::from_i32(amount), Some(player), None)
+            .unwrap();
+    }
+
+    let outcome = CombatEngine::play_card(&mut state, &content, wah_blast, None, &mut SmallVec::new())
+        .unwrap();
+    let StepOutcome::NeedsChoice(request) = outcome else {
+        panic!("expected Headbutt choice, got {outcome:?}");
+    };
+    assert_eq!(request.source_id, "CARD.HEADBUTT");
+    assert_eq!(state.card(wah_blast).unwrap().pile, PileType::Play);
+    assert_eq!(state.player.block, 0);
+    assert_eq!(state.card(right_hand).unwrap().pile, PileType::Discard);
+
+    let selected = request.candidates.iter().position(|&h| h == defend).unwrap();
+    assert_eq!(CombatEngine::resume_choice(&mut state, &content, &[selected]).unwrap(), StepOutcome::Completed);
+    assert_eq!(state.card(defend).unwrap().pile, PileType::Draw);
+    assert_eq!(state.card(wah_blast).unwrap().pile, PileType::Discard);
+    assert_eq!(state.card(headbutt).unwrap().pile, PileType::Discard);
+    assert_eq!(state.player.block, 6);
+    assert_eq!(state.card(right_hand).unwrap().pile, PileType::Hand);
+}
+
+#[test]
+fn imitation_learning_waits_for_neurosurge_copy_before_afterimage() {
+    let content = Sts2Content;
+    let deck = [
+        CardId::Neurosurge,
+        CardId::DefendNecrobinder,
+        CardId::DefendNecrobinder,
+        CardId::StrikeNecrobinder,
+        CardId::StrikeNecrobinder,
+    ];
+    let (mut state, player, _) = build_test_battle(CharacterId::Necrobinder, &deck, 60);
+    let first = state.next_card_handle;
+    CombatEngine::start_combat(&mut state, &content).unwrap();
+    let [neurosurge, defend_1, defend_2, strike_1, strike_2] =
+        [0, 1, 2, 3, 4].map(|offset| CardHandle(first + offset));
+    for (handle, pile) in [
+        (defend_1, PileType::Draw),
+        (defend_2, PileType::Draw),
+        (strike_1, PileType::Discard),
+        (strike_2, PileType::Discard),
+    ] {
+        card_pile::add_sync(&mut state, handle, pile, sts2_types::CardPilePosition::Bottom);
+    }
+    let ext = PowerExtension {
+        private_fields: FieldMap::from([(
+            "ImitationLearningPower._playerTarget".to_owned(),
+            FieldValue::CreatureHandle(player.0 as i32),
+        )]),
+        ..Default::default()
+    };
+    power::apply_new_with_extension(
+        &mut state,
+        &content,
+        PowerId::ImitationLearningPower,
+        player,
+        Dec::ONE,
+        Some(player),
+        None,
+        ext,
+    )
+    .unwrap();
+    for id in [PowerId::StratagemPower, PowerId::AfterimagePower] {
+        power::apply(&mut state, &content, id, player, Dec::ONE, Some(player), None).unwrap();
+    }
+
+    let outcome = CombatEngine::play_card(&mut state, &content, neurosurge, None, &mut SmallVec::new())
+        .unwrap();
+    let StepOutcome::NeedsChoice(request) = outcome else {
+        panic!("expected copied Neurosurge to pause for Stratagem, got {outcome:?}");
+    };
+    assert_eq!(request.source_id, "POWER.STRATAGEM_POWER");
+    assert_eq!(state.card(neurosurge).unwrap().pile, PileType::Play);
+    assert_eq!(state.player.block, 0);
+
+    assert_eq!(CombatEngine::resume_choice(&mut state, &content, &[0]).unwrap(), StepOutcome::Completed);
+    assert!(state.pending.is_none());
+    assert!([defend_1, defend_2, strike_1, strike_2].iter().all(|h| state.player.hand.contains(h)));
+    assert_eq!(state.player.counters.cards_played_this_turn, 2);
+    assert_eq!(state.player.block, 2);
+}
+
+#[test]
+fn feel_no_pain_waits_for_dark_embrace_draw_after_play_exhausts() {
+    let content = Sts2Content;
+    let deck = [CardId::Impervious, CardId::DefendIronclad, CardId::StrikeIronclad];
+    let (mut state, player, _) = build_test_battle(CharacterId::Ironclad, &deck, 60);
+    let first = state.next_card_handle;
+    CombatEngine::start_combat(&mut state, &content).unwrap();
+    let impervious = CardHandle(first);
+    let other_cards = [CardHandle(first + 1), CardHandle(first + 2)];
+    for handle in other_cards {
+        card_pile::add_sync(&mut state, handle, PileType::Discard, sts2_types::CardPilePosition::Bottom);
+    }
+    for (id, amount) in [
+        (PowerId::DarkEmbracePower, 1),
+        (PowerId::FeelNoPainPower, 3),
+        (PowerId::StratagemPower, 1),
+    ] {
+        power::apply(&mut state, &content, id, player, Dec::from_i32(amount), Some(player), None)
+            .unwrap();
+    }
+
+    let outcome = CombatEngine::play_card(&mut state, &content, impervious, None, &mut SmallVec::new())
+        .unwrap();
+    let StepOutcome::NeedsChoice(request) = outcome else {
+        panic!("expected Dark Embrace draw to pause for Stratagem, got {outcome:?}");
+    };
+    assert_eq!(request.source_id, "POWER.STRATAGEM_POWER");
+    assert_eq!(state.card(impervious).unwrap().pile, PileType::Exhaust);
+    assert_eq!(state.player.block, 30);
+
+    assert_eq!(
+        CombatEngine::resume_choice(&mut state, &content, &[0]).unwrap(),
+        StepOutcome::Completed,
+    );
+    assert!(other_cards.iter().all(|h| state.player.hand.contains(h)));
+    assert_eq!(state.player.block, 33);
+    assert_eq!(state.player.counters.cards_played_this_turn, 1);
+    assert_eq!(state.player.card_or_potion_effect_depth, 0);
+}
+
+#[test]
+fn mayhem_resumes_preloaded_card_and_remaining_fetch_after_stratagem() {
+    let content = Sts2Content;
+    let deck = [CardId::DefendIronclad; 9];
+    let (mut state, player, _) = build_test_battle(CharacterId::Ironclad, &deck, 60);
+    let first = state.next_card_handle;
+    CombatEngine::start_combat(&mut state, &content).unwrap();
+    let preloaded = CardHandle(first + 5);
+    for number in first..first + deck.len() as u32 {
+        let pile = if number <= preloaded.0 {
+            PileType::Draw
+        } else {
+            PileType::Discard
+        };
+        card_pile::add_sync(
+            &mut state,
+            CardHandle(number),
+            pile,
+            sts2_types::CardPilePosition::Bottom,
+        );
+    }
+    for (id, amount) in [(PowerId::MayhemPower, 2), (PowerId::StratagemPower, 1)] {
+        power::apply(&mut state, &content, id, player, Dec::from_i32(amount), Some(player), None)
+            .unwrap();
+    }
+
+    let outcome = CombatEngine::end_player_turn(&mut state, &content).unwrap();
+    let StepOutcome::NeedsChoice(request) = outcome else {
+        panic!("expected Stratagem choice while Mayhem fetched its second card, got {outcome:?}");
+    };
+    assert_eq!(request.source_id, "POWER.STRATAGEM_POWER");
+    assert_eq!(state.player.phase, PlayerTurnPhase::AutoPrePlay);
+    assert_eq!(state.card(preloaded).unwrap().pile, PileType::Play);
+    assert_eq!(state.player.counters.cards_played_this_turn, 0);
+
+    assert_eq!(
+        CombatEngine::resume_choice(&mut state, &content, &[0]).unwrap(),
+        StepOutcome::Completed,
+    );
+    assert_eq!(state.card(preloaded).unwrap().pile, PileType::Discard);
+    assert_eq!(state.player.counters.cards_played_this_turn, 2);
+    assert_eq!(state.player.block, 10);
+    assert_eq!(state.player.phase, PlayerTurnPhase::Play);
+}
+
+#[test]
 fn hellraiser_second_stratagem_prompt_must_suspend_offering_again() {
     let content = Sts2Content;
     let deck = [

@@ -2015,6 +2015,98 @@ fn surrounded_power_facing_encoding_and_after_death_parity() {
 }
 
 #[test]
+fn tools_of_the_trade_resumes_sly_survivor_before_tyranny() {
+    let content = Sts2Content;
+    let (mut state, _) = build_battle(
+        CharacterId::Silent,
+        &[CardId::Survivor, CardId::DefendSilent, CardId::DefendSilent, CardId::DefendSilent],
+        80,
+    );
+    let player = state.player.creature_handle;
+    let survivor = state.player.hand[0];
+    state.card_mut(survivor).unwrap().local_keywords.insert(CardKeywords::SLY);
+    for card in state.player.hand.clone() {
+        card_pile::add_sync(&mut state, card, PileType::Draw, CardPilePosition::Bottom);
+    }
+    for id in [PowerId::ToolsOfTheTradePower, PowerId::TyrannyPower] {
+        power::apply(&mut state, &content, id, player, Dec::ONE, Some(player), None).unwrap();
+    }
+
+    let outcome = CombatEngine::start_turn(&mut state, &content, false).unwrap();
+    let StepOutcome::NeedsChoice(tools) = outcome else {
+        panic!("expected Tools of the Trade choice, got {outcome:?}");
+    };
+    assert_eq!(tools.source_id, "POWER.TOOLS_OF_THE_TRADE_POWER");
+    let selected = tools.candidates.iter().position(|&h| h == survivor).unwrap();
+
+    let outcome = CombatEngine::resume_choice(&mut state, &content, &[selected]).unwrap();
+    let StepOutcome::NeedsChoice(discard) = outcome else {
+        panic!("expected Sly Survivor choice, got {outcome:?}");
+    };
+    assert_eq!(discard.source_id, "CARD.SURVIVOR");
+    assert_eq!(state.card(survivor).unwrap().pile, PileType::Play);
+    let discarded = discard.candidates[0];
+
+    let outcome = CombatEngine::resume_choice(&mut state, &content, &[0]).unwrap();
+    let StepOutcome::NeedsChoice(tyranny) = outcome else {
+        panic!("expected Tyranny choice after Survivor, got {outcome:?}");
+    };
+    assert_eq!(tyranny.source_id, "POWER.TYRANNY_POWER");
+    assert_eq!(state.card(discarded).unwrap().pile, PileType::Discard);
+    assert_eq!(state.card(survivor).unwrap().pile, PileType::Discard);
+    assert_eq!(
+        CombatEngine::resume_choice(&mut state, &content, &[0]).unwrap(),
+        StepOutcome::Completed,
+    );
+    assert_eq!(state.card(tyranny.candidates[0]).unwrap().pile, PileType::Exhaust);
+    assert_eq!(state.player.phase, PlayerTurnPhase::Play);
+}
+
+#[test]
+fn tools_of_the_trade_auto_discard_preserves_nested_sly_choice() {
+    let content = Sts2Content;
+    let cards = [
+        CardId::Reflex,
+        CardId::Survivor,
+        CardId::DefendSilent,
+        CardId::DefendSilent,
+        CardId::DefendSilent,
+    ];
+    let (mut state, _) = build_battle(CharacterId::Silent, &cards, 80);
+    let player = state.player.creature_handle;
+    let reflex = state.player.hand[0];
+    let survivor = state.player.hand[1];
+    state.card_mut(reflex).unwrap().upgrade_level = 1;
+    state.card_mut(survivor).unwrap().local_keywords.insert(CardKeywords::SLY);
+    for card in state.player.hand.clone() {
+        card_pile::add_sync(&mut state, card, PileType::Draw, CardPilePosition::Bottom);
+    }
+    power::apply(
+        &mut state,
+        &content,
+        PowerId::ToolsOfTheTradePower,
+        player,
+        Dec::from_i32(cards.len() as i32),
+        Some(player),
+        None,
+    )
+    .unwrap();
+
+    let outcome = CombatEngine::start_turn(&mut state, &content, false).unwrap();
+    let StepOutcome::NeedsChoice(discard) = outcome else {
+        panic!("expected Sly Survivor choice after automatic discard, got {outcome:?}");
+    };
+    assert_eq!(discard.source_id, "CARD.SURVIVOR");
+    assert_eq!(state.card(survivor).unwrap().pile, PileType::Play);
+    assert_eq!(
+        CombatEngine::resume_choice(&mut state, &content, &[0]).unwrap(),
+        StepOutcome::Completed,
+    );
+    assert_eq!(state.card(discard.candidates[0]).unwrap().pile, PileType::Discard);
+    assert_eq!(state.player.phase, PlayerTurnPhase::Play);
+}
+
+#[test]
 fn tools_of_the_trade_sly_tactician_interleaves_after_side_turn_start_before_resume() {
     let content = Sts2Content;
     let (mut state, enemy) = build_battle(
@@ -2104,4 +2196,53 @@ fn tools_of_the_trade_sly_tactician_interleaves_after_side_turn_start_before_res
     }
     assert_eq!(state.creature(enemy).unwrap().current_hp, hp_before - 5);
     assert_eq!(letter_skills(&state), Some(3));
+}
+
+
+#[test]
+fn review587_tyranny_keeps_the_second_stratagem_pick_out_of_a_full_hand() {
+    let content = Sts2Content;
+    let (mut state, _) = build_battle(
+        CharacterId::Ironclad,
+        &[CardId::Bash, CardId::DrumOfBattle, CardId::DefendIronclad, CardId::Anger,
+          CardId::PommelStrike, CardId::StrikeIronclad, CardId::TwinStrike, CardId::Thunderclap,
+          CardId::Clash, CardId::IronWave, CardId::ShrugItOff, CardId::BodySlam,
+          CardId::Inflame, CardId::DarkEmbrace],
+        80,
+    );
+    let cards = state.player.hand.clone();
+    let [bash, drum, thunderclap, clash] = [cards[0], cards[1], cards[7], cards[8]];
+    for (index, &card) in cards[..11].iter().enumerate() {
+        let pile = if index < 7 { PileType::Draw } else { PileType::Discard };
+        card_pile::add_sync(&mut state, card, pile, CardPilePosition::Bottom);
+    }
+    let player = state.player.creature_handle;
+    for (id, count) in [
+        (PowerId::DarkEmbracePower, 1),
+        (PowerId::StratagemPower, 2),
+        (PowerId::TyrannyPower, 2),
+    ] {
+        power::apply(&mut state, &content, id, player, Dec::from_i32(count), Some(player), None).unwrap();
+    }
+    // These three cards stayed in hand through the previous turn with Runic Pyramid.
+    let start = CombatEngine::start_turn(&mut state, &content, false).unwrap();
+    let StepOutcome::NeedsChoice(tyranny) = start else { panic!("Expected Tyranny: {start:?}") };
+    assert_eq!(tyranny.source_id, "POWER.TYRANNY_POWER");
+    assert_eq!(state.player.hand.len(), 10);
+    let exhaust = [bash, drum].map(|card| tyranny.candidates.iter().position(|&h| h == card).unwrap());
+    let after_exhaust = CombatEngine::resume_choice(&mut state, &content, &exhaust).unwrap();
+    let StepOutcome::NeedsChoice(stratagem) = after_exhaust else { panic!("Expected Stratagem: {after_exhaust:?}") };
+    assert_eq!(stratagem.source_id, "POWER.STRATAGEM_POWER");
+    let hand_at_stratagem = state.player.hand.len();
+    let drum_at_stratagem = state.card(drum).unwrap().pile;
+    let shuffled = *state.run_rngs.get(sts2_types::RunRngType::Shuffle);
+    let selected = [clash, thunderclap].map(|card| stratagem.candidates.iter().position(|&h| h == card).unwrap());
+    let done = CombatEngine::resume_choice(&mut state, &content, &selected).unwrap();
+    let thunderclap_dest = state.card(thunderclap).unwrap().pile;
+    let final_shuffle = *state.run_rngs.get(sts2_types::RunRngType::Shuffle);
+    println!("Paused hand={hand_at_stratagem}, Drum={drum_at_stratagem:?}; completed={done:?}, Thunderclap={thunderclap_dest:?}, shuffle counter {} -> {}", shuffled.counter, final_shuffle.counter);
+    assert_eq!(done, StepOutcome::Completed);
+    assert_eq!(thunderclap_dest, PileType::Discard, "With nine cards in hand, Stratagem only has room for its first pick");
+    assert_eq!(drum_at_stratagem, PileType::Hand);
+    assert_eq!(shuffled, final_shuffle);
 }

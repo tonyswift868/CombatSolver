@@ -964,3 +964,87 @@ fn defect_powers_and_remaining_cards_smoke() {
         .iter()
         .any(|p| p.id == PowerId::ImitationLearningPower && p.amount == 2));
 }
+
+#[test]
+fn uproar_suspends_on_its_autoplayed_headbutt() {
+    use sts2_kernel::commands::card_pile;
+    use sts2_types::CardPilePosition;
+
+    let content = Sts2Content;
+    let (mut state, enemy) = build_defect_battle(
+        &[CardId::Uproar],
+        &[CardId::Headbutt, CardId::DefendDefect, CardId::DefendDefect],
+        100,
+    );
+    let uproar = state.player.hand[0];
+    let headbutt = state.player.draw[0];
+    let [first, second] = [state.player.draw[1], state.player.draw[2]];
+    for card in [first, second] {
+        card_pile::add_sync(&mut state, card, PileType::Discard, CardPilePosition::Bottom);
+    }
+
+    let outcome = play_hand_idx(&mut state, &content, 0, Some(enemy));
+    let StepOutcome::NeedsChoice(choice) = outcome else {
+        panic!("Headbutt must suspend Uproar, got {outcome:?}");
+    };
+    assert_eq!(choice.source_id, "CARD.HEADBUTT");
+    assert_eq!(state.card(uproar).unwrap().pile, PileType::Play);
+    assert_eq!(state.card(headbutt).unwrap().pile, PileType::Play);
+    assert_eq!(state.creature(enemy).unwrap().current_hp, 79);
+
+    let picked = choice.candidates[0];
+    assert_eq!(
+        CombatEngine::resume_choice(&mut state, &content, &[0]).unwrap(),
+        StepOutcome::Completed
+    );
+    assert_eq!(state.player.draw.first().copied(), Some(picked));
+    assert_eq!(state.card(uproar).unwrap().pile, PileType::Discard);
+    assert_eq!(state.card(headbutt).unwrap().pile, PileType::Discard);
+    assert_eq!(state.creature(enemy).unwrap().current_hp, 79);
+    assert!(state.pending.is_none());
+}
+
+#[test]
+fn scrape_pauses_on_the_sly_skill_it_draws_and_discards() {
+    use sts2_kernel::commands::card;
+
+    let content = Sts2Content;
+    let (mut state, enemy) = build_defect_battle(
+        &[CardId::Scrape, CardId::DefendDefect],
+        &[CardId::Survivor, CardId::Claw, CardId::BeamCell, CardId::StrikeDefect],
+        100,
+    );
+    let [scrape, old_hand]: [CardHandle; 2] = state.player.hand.as_slice().try_into().unwrap();
+    let [survivor, claw, beam_cell, strike]: [CardHandle; 4] =
+        state.player.draw.as_slice().try_into().unwrap();
+    upgrade_card(&mut state, &content, survivor);
+    card::apply_single_turn_sly(&mut state, survivor);
+
+    let outcome = play_hand_idx(&mut state, &content, 0, Some(enemy));
+    let StepOutcome::NeedsChoice(choice) = outcome else {
+        panic!("Scrape's Sly Survivor must ask for a discard, got {outcome:?}");
+    };
+    assert_eq!(choice.source_id, "CARD.SURVIVOR");
+    assert_eq!(state.card(scrape).unwrap().pile, PileType::Play);
+    assert_eq!(state.card(survivor).unwrap().pile, PileType::Play);
+    assert_eq!(state.card(strike).unwrap().pile, PileType::Discard);
+    assert_eq!(state.player.block, 11);
+    assert_eq!(state.player.counters.cards_discarded_this_turn, 2);
+    assert!(choice.candidates.contains(&old_hand));
+    assert!(choice.candidates.contains(&claw));
+    assert!(choice.candidates.contains(&beam_cell));
+
+    let selected = choice.candidates.iter().position(|&card| card == old_hand).unwrap();
+    assert_eq!(
+        CombatEngine::resume_choice(&mut state, &content, &[selected]).unwrap(),
+        StepOutcome::Completed
+    );
+    assert_eq!(state.card(scrape).unwrap().pile, PileType::Discard);
+    assert_eq!(state.card(old_hand).unwrap().pile, PileType::Discard);
+    assert_eq!(state.card(survivor).unwrap().pile, PileType::Discard);
+    assert!(state.player.hand.contains(&claw));
+    assert!(state.player.hand.contains(&beam_cell));
+    assert_eq!(state.player.counters.cards_discarded_this_turn, 3);
+    assert_eq!(state.creature(enemy).unwrap().current_hp, 93);
+    assert!(state.pending.is_none());
+}

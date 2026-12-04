@@ -910,15 +910,17 @@ pub fn on_play(
             apply_power(state, content, PowerId::FeelNoPainPower, owner, amt, owner, ctx.card)?;
             Ok(CardPlayOutcome::default())
         }
-        CardId::FiendFire => {
-            let target = require_target(ctx, card.id)?;
-            let dmg = Dec::from_i32(if upg { 10 } else { 7 });
-            let hand: SmallVec<[CardHandle; 16]> = SmallVec::from_slice(&state.player.hand);
-            for &h in &hand {
-                card_pile::exhaust(state, content, h, false)?;
+        CardId::FiendFire | CardId::Stoke => {
+            if card.id == CardId::FiendFire {
+                require_target(ctx, card.id)?;
             }
-            attack_single(state, content, owner, ctx, target, dmg, hand.len() as i32)?;
-            Ok(CardPlayOutcome::default())
+            let hand: SmallVec<[CardHandle; 16]> = SmallVec::from_slice(&state.player.hand);
+            card_pile::exhaust_batch(state, content, &hand)?;
+            let step = if upg { EXHAUST_TAIL_UPGRADED } else { EXHAUST_TAIL };
+            if state.pending.is_some() {
+                return Ok(CardPlayOutcome::resume_after_child_with_cards(step, hand.into_vec()));
+            }
+            on_play_resume(content, state, ctx, &hand, step)
         }
         CardId::FightMe => {
             let target = require_target(ctx, card.id)?;
@@ -1133,21 +1135,7 @@ pub fn on_play(
             let target = require_target(ctx, card.id)?;
             let dmg = Dec::from_i32(if upg { 9 } else { 6 });
             attack_single(state, content, owner, ctx, target, dmg, 1)?;
-            loop {
-                let drawn = card_pile::draw(state, content, 1, false)?;
-                let Some(&dh) = drawn.first() else {
-                    break;
-                };
-                if state.card(dh).is_none() {
-                    break;
-                }
-                if content.card_resolved_type(state, dh)? != CardType::Attack
-                    || state.player.hand.len() >= card_pile::MAX_CARDS_IN_HAND
-                {
-                    break;
-                }
-            }
-            Ok(CardPlayOutcome::default())
+            pillage_draw_loop(content, state, None)
         }
         CardId::PommelStrike => {
             let target = require_target(ctx, card.id)?;
@@ -1200,18 +1188,9 @@ pub fn on_play(
             Ok(CardPlayOutcome::default())
         }
         CardId::SecondWind => {
-            let blk = Dec::from_i32(if upg { 7 } else { 5 });
             let hand: SmallVec<[CardHandle; 16]> = SmallVec::from_slice(&state.player.hand);
-            for h in hand {
-                if state.card(h).is_none() {
-                    continue;
-                }
-                if content.card_resolved_type(state, h)? != CardType::Attack {
-                    card_pile::exhaust(state, content, h, false)?;
-                    gain_block(state, content, owner, ctx, blk)?;
-                }
-            }
-            Ok(CardPlayOutcome::default())
+            let step = if upg { EXHAUST_TAIL_UPGRADED } else { EXHAUST_TAIL };
+            second_wind(content, state, ctx, &hand, step)
         }
         CardId::SetupStrike => {
             let target = require_target(ctx, card.id)?;
@@ -1240,34 +1219,6 @@ pub fn on_play(
         }
         CardId::Stampede => {
             apply_power(state, content, PowerId::StampedePower, owner, Dec::ONE, owner, ctx.card)?;
-            Ok(CardPlayOutcome::default())
-        }
-        CardId::Stoke => {
-            let hand: SmallVec<[CardHandle; 16]> = SmallVec::from_slice(&state.player.hand);
-            for &h in &hand {
-                card_pile::exhaust(state, content, h, false)?;
-            }
-            let pool = card_generation_pool(state);
-            let generated = card_factory::get_for_combat(
-                state,
-                &pool,
-                hand.len(),
-                RunRngType::CombatCardGeneration,
-            );
-            let upg_level = if upg { 1 } else { 0 };
-            for gen_id in generated {
-                let h = card_pile::create_card_in_combat(state, content, gen_id, upg_level)?;
-                card_pile::enter_combat(
-                    state,
-                    content,
-                    h,
-                    PileType::Hand,
-                    CardPilePosition::Bottom,
-                    true,
-                )?;
-                hooks::after_card_generated(state, content, h, None)?;
-                hooks::after_card_generated_for_combat(state, content, h, Some(owner))?;
-            }
             Ok(CardPlayOutcome::default())
         }
         CardId::Stomp => {
@@ -1444,12 +1395,79 @@ pub fn on_play(
     }
 }
 
+const EXHAUST_TAIL: u8 = 2;
+const EXHAUST_TAIL_UPGRADED: u8 = 3;
+const PILLAGE_AFTER_DRAW: u8 = 1;
+
+fn pillage_draw_loop(
+    content: &dyn ContentDispatcher,
+    state: &mut BattleState,
+    mut resumed_draw: Option<&[CardHandle]>,
+) -> Result<CardPlayOutcome, KernelError> {
+    loop {
+        let drawn_card = if let Some(cards) = resumed_draw.take() {
+            cards.first().copied()
+        } else {
+            let Some(cards) = card_pile::draw_for_card(state, content, 1)? else {
+                return Ok(CardPlayOutcome::resume_after_child(PILLAGE_AFTER_DRAW));
+            };
+            cards.first().copied()
+        };
+        let Some(card) = drawn_card.filter(|&card| state.card(card).is_some()) else {
+            break;
+        };
+        if content.card_resolved_type(state, card)? != CardType::Attack
+            || state.player.hand.len() >= card_pile::MAX_CARDS_IN_HAND
+        {
+            break;
+        }
+    }
+    Ok(CardPlayOutcome::default())
+}
+const SECOND_WIND_BLOCK: u8 = 4;
+const SECOND_WIND_BLOCK_UPGRADED: u8 = 5;
+
+fn second_wind(
+    content: &dyn ContentDispatcher,
+    state: &mut BattleState,
+    ctx: &CardPlayContext,
+    mut cards: &[CardHandle],
+    step: u8,
+) -> Result<CardPlayOutcome, KernelError> {
+    let upgraded = matches!(step, EXHAUST_TAIL_UPGRADED | SECOND_WIND_BLOCK_UPGRADED);
+    let exhaust_step = if upgraded { EXHAUST_TAIL_UPGRADED } else { EXHAUST_TAIL };
+    let block_step = if upgraded { SECOND_WIND_BLOCK_UPGRADED } else { SECOND_WIND_BLOCK };
+    let owner = state.player.creature_handle;
+    let block = Dec::from_i32(if upgraded { 7 } else { 5 });
+    if matches!(step, SECOND_WIND_BLOCK | SECOND_WIND_BLOCK_UPGRADED) {
+        gain_block(state, content, owner, ctx, block)?;
+    }
+    loop {
+        if state.pending.is_some() {
+            if cards.is_empty() {
+                return Ok(CardPlayOutcome::default());
+            }
+            return Ok(CardPlayOutcome::resume_after_child_with_cards(exhaust_step, cards.to_vec()));
+        }
+        let Some((&card, rest)) = cards.split_first() else { break };
+        cards = rest;
+        if state.card(card).is_some() && content.card_resolved_type(state, card)? != CardType::Attack {
+            card_pile::exhaust(state, content, card, false)?;
+            if state.pending.is_some() {
+                return Ok(CardPlayOutcome::resume_after_child_with_cards(block_step, rest.to_vec()));
+            }
+            gain_block(state, content, owner, ctx, block)?;
+        }
+    }
+    Ok(CardPlayOutcome::default())
+}
+
 pub fn on_play_resume(
     content: &dyn ContentDispatcher,
     state: &mut BattleState,
     ctx: &CardPlayContext,
     selected: &[CardHandle],
-    _resume_step: u8,
+    resume_step: u8,
 ) -> Result<CardPlayOutcome, KernelError> {
     let card = *state
         .card(ctx.card)
@@ -1457,6 +1475,38 @@ pub fn on_play_resume(
     let upg = card.upgrade_level > 0;
     let owner = state.player.creature_handle;
     match card.id {
+        CardId::Pillage => pillage_draw_loop(content, state, Some(selected)),
+        CardId::FiendFire => {
+            let target = require_target(ctx, card.id)?;
+            let damage = Dec::from_i32(if resume_step == EXHAUST_TAIL_UPGRADED { 10 } else { 7 });
+            attack_single(state, content, owner, ctx, target, damage, selected.len() as i32)?;
+            Ok(CardPlayOutcome::default())
+        }
+        CardId::Stoke => {
+            let pool = card_generation_pool(state);
+            let generated = card_factory::get_for_combat(
+                state,
+                &pool,
+                selected.len(),
+                RunRngType::CombatCardGeneration,
+            );
+            let upg_level = i32::from(resume_step == EXHAUST_TAIL_UPGRADED);
+            for gen_id in generated {
+                let h = card_pile::create_card_in_combat(state, content, gen_id, upg_level)?;
+                card_pile::enter_combat(
+                    state,
+                    content,
+                    h,
+                    PileType::Hand,
+                    CardPilePosition::Bottom,
+                    true,
+                )?;
+                hooks::after_card_generated(state, content, h, None)?;
+                hooks::after_card_generated_for_combat(state, content, h, Some(owner))?;
+            }
+            Ok(CardPlayOutcome::default())
+        }
+        CardId::SecondWind => second_wind(content, state, ctx, selected, resume_step),
         CardId::Armaments => {
             if let Some(&h) = selected.first() {
                 card_cmd::upgrade(state, content, h)?;

@@ -615,6 +615,51 @@ fn choice_potions_entropic_distilled_chaos_and_forge_end_to_end() {
 }
 
 #[test]
+fn imbued_survivor_suspends_first_turn_until_discard_choice() {
+    let content = Sts2Content;
+    let deck = [
+        CardId::Survivor,
+        CardId::DefendSilent,
+        CardId::DefendSilent,
+        CardId::DefendSilent,
+        CardId::DefendSilent,
+        CardId::DefendSilent,
+    ];
+    let (mut state, _) = build_battle(
+        CharacterId::Silent,
+        &deck,
+        &[],
+        [None, None, None],
+        &[(MonsterId::FuzzyWurmCrawler, 80)],
+    );
+    let deck_survivor = state.player.deck[0];
+    state.card_ext_mut(deck_survivor).unwrap().enchantment = Some(EnchantmentInst {
+        id: EnchantmentId::Imbued,
+        amount: 1,
+        status: EnchantmentStatus::Normal,
+        private_fields: Default::default(),
+    });
+
+    let survivor = CardHandle(state.next_card_handle);
+    let outcome = CombatEngine::start_combat(&mut state, &content).unwrap();
+    let StepOutcome::NeedsChoice(request) = outcome else {
+        panic!("expected Imbued Survivor discard choice, got {outcome:?}");
+    };
+    assert_eq!(request.source_id, "CARD.SURVIVOR");
+    assert_eq!(state.player.phase, PlayerTurnPhase::AutoPrePlay);
+    assert_eq!(state.card(survivor).unwrap().pile, PileType::Play);
+
+    assert_eq!(
+        CombatEngine::resume_choice(&mut state, &content, &[0]).unwrap(),
+        StepOutcome::Completed,
+    );
+    assert_eq!(state.card(survivor).unwrap().pile, PileType::Discard);
+    assert_eq!(state.card(request.candidates[0]).unwrap().pile, PileType::Discard);
+    assert_eq!(state.player.block, 8);
+    assert_eq!(state.player.phase, PlayerTurnPhase::Play);
+}
+
+#[test]
 fn enchantments_and_afflictions_kernel_wired_end_to_end() {
     let content = Sts2Content;
     let deck = [

@@ -1256,9 +1256,7 @@ pub(crate) fn dispatch_hook_at(
                         set_bool(state, id, "PaelsEye._eligibleForExtraTurn", eligible);
                         if eligible {
                             let hand: SmallVec<[CardHandle; 16]> = SmallVec::from_slice(&state.player.hand);
-                            for c in hand {
-                                card_pile::exhaust(state, content, c, false)?;
-                            }
+                            card_pile::exhaust_batch(state, content, &hand)?;
                         }
                     }
                 }

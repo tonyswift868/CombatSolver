@@ -11,7 +11,7 @@ use sts2_kernel::content_dispatch::{AttackContextInfo, CardPlayContext, CardPlay
 use sts2_kernel::{
     BattleState, CardHandle, CardInst, CardTempFlags, ChoiceTiming, ContentDispatcher,
     CreatureHandle, DamageResult, FieldValue, HookArgs, HookResult, KernelError,
-    LocalEnergyModifier, OptCardHandle, OptI16, PowerExtension, hooks, ordering,
+    LocalEnergyModifier, OptCardHandle, OptI16, PowerExtension, StepOutcome, hooks, ordering,
 };
 use sts2_types::generated_ids::{CARD_META_TABLE, generated_card_meta};
 use sts2_types::{
@@ -31,6 +31,11 @@ const STEP_NEOWS_FURY_SELECT: u8 = 8;
 const STEP_THE_HERMIT_SELECT: u8 = 9;
 const STEP_THINKING_AHEAD_SELECT: u8 = 10;
 const STEP_WISH_SELECT: u8 = 11;
+const STEP_BEAT_DOWN_AUTOPLAY: u8 = 12;
+const STEP_THE_HERMIT_DRAW: u8 = 13;
+const STEP_THE_DEVIL_EXHAUST_BASE: u8 = 14;
+const STEP_THE_DEVIL_EXHAUST_LAST: u8 =
+    STEP_THE_DEVIL_EXHAUST_BASE + card_pile::MAX_CARDS_IN_HAND as u8;
 
 pub const COLORLESS_SPECIAL_IDS: &[CardId] = &[
     CardId::Abundance,
@@ -725,37 +730,8 @@ pub fn on_play(
             ordering::stable_shuffle_cards(state, content, &mut candidates, &mut sel_rng)?;
             *state.run_rngs.get_mut(RunRngType::CombatCardSelection) = sel_rng;
 
-            for ch in candidates.into_iter().take(count) {
-                if hooks::is_over_or_ending_checked(state, content)? {
-                    break;
-                }
-                let target_type = state
-                    .card(ch)
-                    .map(|c| content.card_meta(c.id).map(|m| m.target_type))
-                    .transpose()?
-                    .unwrap_or(TargetType::None);
-                let mut explicit_target = None;
-                if target_type == TargetType::AnyEnemy {
-                    let hittable = collect_hittable_enemies(state, content)?;
-                    explicit_target = state
-                        .run_rngs
-                        .get_mut(RunRngType::CombatTargets)
-                        .next_item(&hittable)
-                        .copied();
-                }
-                if state.player_creature().is_none_or(|c| c.is_dead()) {
-                    continue;
-                }
-                let blocked = card_pile::card_has_keyword(state, content, ch, CardKeywords::UNPLAYABLE)?
-                    || !hooks::should_play(state, content, ch)?
-                    || (target_type == TargetType::AnyEnemy && explicit_target.is_none());
-                if blocked {
-                    move_card_to_result_pile_without_playing_fallback(state, content, ch)?;
-                    continue;
-                }
-                let _ = autoplay::from_cards(state, content, &[ch], explicit_target, false)?;
-            }
-            Ok(CardPlayOutcome::default())
+            candidates.truncate(count);
+            autoplay_beat_down(state, content, &candidates)
         }
         CardId::BelieveInYou => {
             let target = ctx.target.unwrap_or(owner);
@@ -822,39 +798,7 @@ pub fn on_play(
             )?;
             Ok(CardPlayOutcome::default())
         }
-        CardId::Catastrophe => {
-            let count = if upg { 3 } else { 2 };
-            for _ in 0..count {
-                let mut candidates: SmallVec<[CardHandle; 64]> = SmallVec::new();
-                let draw: SmallVec<[CardHandle; 64]> = SmallVec::from_slice(&state.player.draw);
-                for h in draw {
-                    if !card_pile::card_has_keyword(state, content, h, CardKeywords::UNPLAYABLE)? {
-                        candidates.push(h);
-                    }
-                }
-                let mut sel_rng = *state.run_rngs.get(RunRngType::CombatCardSelection);
-                ordering::stable_shuffle_cards(state, content, &mut candidates, &mut sel_rng)?;
-                let picked = if let Some(&first) = candidates.first() {
-                    Some(first)
-                } else {
-                    let mut fallback: SmallVec<[CardHandle; 64]> =
-                        SmallVec::from_slice(&state.player.draw);
-                    ordering::stable_shuffle_cards(state, content, &mut fallback, &mut sel_rng)?;
-                    fallback.first().copied()
-                };
-                *state.run_rngs.get_mut(RunRngType::CombatCardSelection) = sel_rng;
-                let Some(picked_h) = picked else {
-                    continue;
-                };
-                if hooks::is_over_or_ending_checked(state, content)?
-                    || state.player_creature().is_none_or(|c| c.is_dead())
-                {
-                    continue;
-                }
-                let _ = autoplay::from_cards(state, content, &[picked_h], None, false)?;
-            }
-            Ok(CardPlayOutcome::default())
-        }
+        CardId::Catastrophe => autoplay_catastrophe(state, content, if upg { 3 } else { 2 }),
         CardId::Clash => {
             let target = require_target(ctx, "Clash")?;
             let dmg = Dec::from_i32(if upg { 18 } else { 14 });
@@ -1943,9 +1887,7 @@ pub fn on_play(
                 choice_queue,
             )? {
                 SelectResult::Selected(sel) => {
-                    for h in sel {
-                        card_pile::exhaust(state, content, h, false)?;
-                    }
+                    card_pile::exhaust_batch(state, content, &sel)?;
                     Ok(CardPlayOutcome::default())
                 }
                 SelectResult::NeedsChoice(req) => {
@@ -2417,19 +2359,7 @@ pub fn on_play(
         }
         CardId::TheDevil => {
             let hand: SmallVec<[CardHandle; 16]> = SmallVec::from_slice(&state.player.hand);
-            let count = hand.len();
-            for h in hand {
-                card_pile::exhaust(state, content, h, false)?;
-            }
-            let _ = autoplay::from_top_of_draw_pile_with_upgrade(
-                state,
-                content,
-                count,
-                false,
-                upg,
-                choice_queue,
-            )?;
-            Ok(CardPlayOutcome::default())
+            exhaust_then_autoplay_the_devil(state, content, &hand, hand.len(), upg, choice_queue)
         }
         CardId::TheEmperor => {
             gold::gain_energy(state, content, Dec::from_i32(if upg { 4 } else { 3 }))?;
@@ -2458,29 +2388,7 @@ pub fn on_play(
             )?;
             Ok(CardPlayOutcome::default())
         }
-        CardId::TheFool => {
-            let count = if upg { 3 } else { 2 };
-            for _ in 0..count {
-                let mut candidates: Vec<CardHandle> = Vec::new();
-                let hand: SmallVec<[CardHandle; 16]> = SmallVec::from_slice(&state.player.hand);
-                for h in hand {
-                    if !card_pile::card_has_keyword(state, content, h, CardKeywords::UNPLAYABLE)? {
-                        candidates.push(h);
-                    }
-                }
-                let mut sel_rng = *state.run_rngs.get(RunRngType::CombatCardSelection);
-                ordering::stable_shuffle_cards(state, content, &mut candidates, &mut sel_rng)?;
-                *state.run_rngs.get_mut(RunRngType::CombatCardSelection) = sel_rng;
-                if let Some(&picked_h) = candidates.first() {
-                    if !hooks::is_over_or_ending_checked(state, content)?
-                        && state.player_creature().is_some_and(|c| c.is_alive())
-                    {
-                        let _ = autoplay::from_cards(state, content, &[picked_h], None, false)?;
-                    }
-                }
-            }
-            Ok(CardPlayOutcome::default())
-        }
+        CardId::TheFool => autoplay_the_fool(state, content, if upg { 3 } else { 2 }),
         CardId::TheGambit => {
             let blk = Dec::from_i32(if upg { 75 } else { 50 });
             block::gain_block(
@@ -2528,10 +2436,7 @@ pub fn on_play(
         }
         CardId::TheHermit => {
             match card_select::from_hand_for_discard(state, content, 1, "CARD.THE_HERMIT", choice_queue)? {
-                SelectResult::Selected(sel) => {
-                    apply_the_hermit(content, state, &sel, upg)?;
-                    Ok(CardPlayOutcome::default())
-                }
+                SelectResult::Selected(sel) => apply_the_hermit(content, state, &sel, upg),
                 SelectResult::NeedsChoice(req) => {
                     Ok(CardPlayOutcome::with_choice(req, STEP_THE_HERMIT_SELECT))
                 }
@@ -2821,7 +2726,7 @@ pub fn on_play(
             if !state.player.hand.is_empty() {
                 let hand_snapshot: SmallVec<[CardHandle; 16]> =
                     SmallVec::from_slice(&state.player.hand);
-                discard_and_draw(state, content, &hand_snapshot, draw_count)?;
+                let _ = card_cmd::discard_and_draw(state, content, &hand_snapshot, draw_count)?;
             } else {
                 let _ = card_pile::draw(state, content, draw_count, false)?;
             }
@@ -2889,6 +2794,165 @@ pub fn on_play(
     }
 }
 
+fn autoplay_beat_down(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+    cards: &[CardHandle],
+) -> Result<CardPlayOutcome, KernelError> {
+    for (idx, &ch) in cards.iter().enumerate() {
+        if hooks::is_over_or_ending_checked(state, content)? {
+            break;
+        }
+        let target_type = state
+            .card(ch)
+            .map(|c| content.card_meta(c.id).map(|m| m.target_type))
+            .transpose()?
+            .unwrap_or(TargetType::None);
+        let mut explicit_target = None;
+        if target_type == TargetType::AnyEnemy {
+            let hittable = collect_hittable_enemies(state, content)?;
+            explicit_target = state
+                .run_rngs
+                .get_mut(RunRngType::CombatTargets)
+                .next_item(&hittable)
+                .copied();
+        }
+        if state.player_creature().is_none_or(|c| c.is_dead()) {
+            continue;
+        }
+        let blocked = card_pile::card_has_keyword(state, content, ch, CardKeywords::UNPLAYABLE)?
+            || !hooks::should_play(state, content, ch)?
+            || (target_type == TargetType::AnyEnemy && explicit_target.is_none());
+        if blocked {
+            move_card_to_result_pile_without_playing_fallback(state, content, ch)?;
+        } else {
+            let _ = autoplay::from_cards(state, content, &[ch], explicit_target, false)?;
+        }
+        if state.pending.is_some() {
+            if idx + 1 < cards.len() {
+                return Ok(CardPlayOutcome::resume_after_child_with_cards(
+                    STEP_BEAT_DOWN_AUTOPLAY,
+                    cards[idx + 1..].to_vec(),
+                ));
+            }
+            break;
+        }
+    }
+    Ok(CardPlayOutcome::default())
+}
+
+fn autoplay_catastrophe(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+    count: u8,
+) -> Result<CardPlayOutcome, KernelError> {
+    for remaining in (0..count).rev() {
+        let mut candidates: SmallVec<[CardHandle; 64]> = SmallVec::new();
+        let draw: SmallVec<[CardHandle; 64]> = SmallVec::from_slice(&state.player.draw);
+        for h in draw {
+            if !card_pile::card_has_keyword(state, content, h, CardKeywords::UNPLAYABLE)? {
+                candidates.push(h);
+            }
+        }
+        let mut sel_rng = *state.run_rngs.get(RunRngType::CombatCardSelection);
+        ordering::stable_shuffle_cards(state, content, &mut candidates, &mut sel_rng)?;
+        let picked = if let Some(&first) = candidates.first() {
+            Some(first)
+        } else {
+            let mut fallback: SmallVec<[CardHandle; 64]> =
+                SmallVec::from_slice(&state.player.draw);
+            ordering::stable_shuffle_cards(state, content, &mut fallback, &mut sel_rng)?;
+            fallback.first().copied()
+        };
+        *state.run_rngs.get_mut(RunRngType::CombatCardSelection) = sel_rng;
+        let Some(picked_h) = picked else {
+            continue;
+        };
+        if hooks::is_over_or_ending_checked(state, content)?
+            || state.player_creature().is_none_or(|c| c.is_dead())
+        {
+            continue;
+        }
+        if matches!(
+            autoplay::from_cards(state, content, &[picked_h], None, false)?,
+            StepOutcome::NeedsChoice(_)
+        ) {
+            return Ok(if remaining == 0 {
+                CardPlayOutcome::default()
+            } else {
+                CardPlayOutcome::resume_after_child(remaining)
+            });
+        }
+    }
+    Ok(CardPlayOutcome::default())
+}
+
+fn autoplay_the_fool(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+    count: u8,
+) -> Result<CardPlayOutcome, KernelError> {
+    for remaining in (0..count).rev() {
+        let mut candidates: Vec<CardHandle> = Vec::new();
+        let hand: SmallVec<[CardHandle; 16]> = SmallVec::from_slice(&state.player.hand);
+        for h in hand {
+            if !card_pile::card_has_keyword(state, content, h, CardKeywords::UNPLAYABLE)? {
+                candidates.push(h);
+            }
+        }
+        let mut sel_rng = *state.run_rngs.get(RunRngType::CombatCardSelection);
+        ordering::stable_shuffle_cards(state, content, &mut candidates, &mut sel_rng)?;
+        *state.run_rngs.get_mut(RunRngType::CombatCardSelection) = sel_rng;
+        if let Some(&picked_h) = candidates.first() {
+            if !hooks::is_over_or_ending_checked(state, content)?
+                && state.player_creature().is_some_and(|c| c.is_alive())
+            {
+                if matches!(
+                    autoplay::from_cards(state, content, &[picked_h], None, false)?,
+                    StepOutcome::NeedsChoice(_)
+                ) {
+                    return Ok(if remaining == 0 {
+                        CardPlayOutcome::default()
+                    } else {
+                        CardPlayOutcome::resume_after_child(remaining)
+                    });
+                }
+            }
+        }
+    }
+    Ok(CardPlayOutcome::default())
+}
+
+fn exhaust_then_autoplay_the_devil(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+    hand: &[CardHandle],
+    autoplay_count: usize,
+    upgrade_drawn: bool,
+    choices: &mut SmallVec<[Vec<usize>; 2]>,
+) -> Result<CardPlayOutcome, KernelError> {
+    for (idx, &card) in hand.iter().enumerate() {
+        if state.card(card).is_some_and(|c| c.pile == PileType::Hand) {
+            card_pile::exhaust(state, content, card, false)?;
+            if state.pending.is_some() {
+                return Ok(CardPlayOutcome::resume_after_child_with_cards(
+                    STEP_THE_DEVIL_EXHAUST_BASE + autoplay_count as u8,
+                    hand[idx + 1..].to_vec(),
+                ));
+            }
+        }
+    }
+    let _ = autoplay::from_top_of_draw_pile_with_upgrade(
+        state,
+        content,
+        autoplay_count,
+        false,
+        upgrade_drawn,
+        choices,
+    )?;
+    Ok(CardPlayOutcome::default())
+}
+
 pub fn on_play_resume(
     content: &dyn ContentDispatcher,
     state: &mut BattleState,
@@ -2916,9 +2980,7 @@ pub fn on_play_resume(
             Ok(CardPlayOutcome::default())
         }
         (CardId::Purity, STEP_PURITY_SELECT) => {
-            for &h in selected {
-                card_pile::exhaust(state, content, h, false)?;
-            }
+            card_pile::exhaust_batch(state, content, selected)?;
             Ok(CardPlayOutcome::default())
         }
         (
@@ -2932,9 +2994,21 @@ pub fn on_play_resume(
             move_selected_to_hand(state, selected);
             Ok(CardPlayOutcome::default())
         }
-        (CardId::TheHermit, STEP_THE_HERMIT_SELECT) => {
-            apply_the_hermit(content, state, selected, upg)?;
-            Ok(CardPlayOutcome::default())
+        (CardId::BeatDown, STEP_BEAT_DOWN_AUTOPLAY) => autoplay_beat_down(state, content, selected),
+        (CardId::Catastrophe, 1..=2) => autoplay_catastrophe(state, content, resume_step),
+        (CardId::TheFool, 1..=2) => autoplay_the_fool(state, content, resume_step),
+        (CardId::TheDevil, STEP_THE_DEVIL_EXHAUST_BASE..=STEP_THE_DEVIL_EXHAUST_LAST) => {
+            exhaust_then_autoplay_the_devil(
+                state,
+                content,
+                selected,
+                usize::from(resume_step - STEP_THE_DEVIL_EXHAUST_BASE),
+                upg,
+                &mut SmallVec::new(),
+            )
+        }
+        (CardId::TheHermit, STEP_THE_HERMIT_SELECT | STEP_THE_HERMIT_DRAW) => {
+            apply_the_hermit(content, state, selected, upg)
         }
         (CardId::ThinkingAhead, STEP_THINKING_AHEAD_SELECT) => {
             if let Some(&h) = selected.first() {
@@ -3751,19 +3825,22 @@ fn apply_the_hermit(
     state: &mut BattleState,
     selected: &[CardHandle],
     upg: bool,
-) -> Result<(), KernelError> {
-    for &h in selected {
+) -> Result<CardPlayOutcome, KernelError> {
+    if let Some(&h) = selected.first() {
         let is_curse = state
             .card(h)
             .is_some_and(|c| resolved_card_type(state, c) == CardType::Curse);
         if is_curse {
             card_pile::exhaust(state, content, h, false)?;
         } else {
-            card_cmd::discard_single(state, content, h)?;
+            let _ = card_cmd::discard_single(state, content, h)?;
+        }
+        if state.pending.is_some() {
+            return Ok(CardPlayOutcome::resume_after_child(STEP_THE_HERMIT_DRAW));
         }
     }
     let _ = card_pile::draw(state, content, if upg { 4 } else { 3 }, false)?;
-    Ok(())
+    Ok(CardPlayOutcome::default())
 }
 
 fn move_selected_to_hand(state: &mut BattleState, selected: &[CardHandle]) {
@@ -3929,41 +4006,6 @@ fn count_non_temporary_debuffs(
         }
     }
     Ok(count)
-}
-
-fn discard_and_draw(
-    state: &mut BattleState,
-    content: &dyn ContentDispatcher,
-    cards: &[CardHandle],
-    draw_count: i32,
-) -> Result<(), KernelError> {
-    if cards.is_empty() || hooks::is_over_or_ending_checked(state, content)? {
-        return Ok(());
-    }
-    let departed_hand = cards
-        .iter()
-        .any(|&h| state.card(h).is_some_and(|c| c.pile == PileType::Hand));
-    let mut sly_cards = SmallVec::<[CardHandle; 8]>::new();
-    for &h in cards {
-        if state.card(h).is_some_and(|c| c.pile == PileType::Hand)
-            && card_pile::card_has_keyword(state, content, h, CardKeywords::SLY)?
-        {
-            sly_cards.push(h);
-        }
-    }
-    for &h in cards {
-        card_pile::add_sync(state, h, PileType::Discard, CardPilePosition::Bottom);
-        state.player.counters.cards_discarded_this_turn += 1;
-        hooks::after_card_discarded(state, content, h)?;
-    }
-    if draw_count > 0 {
-        let _ = card_pile::draw(state, content, draw_count, false)?;
-    }
-    card_pile::notify_hand_departure(state, content, departed_hand)?;
-    if !sly_cards.is_empty() {
-        let _ = autoplay::from_cards(state, content, &sly_cards, None, false)?;
-    }
-    Ok(())
 }
 
 fn roll_alchemize_potion(state: &mut BattleState) -> Option<PotionId> {

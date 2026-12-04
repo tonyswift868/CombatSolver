@@ -46,12 +46,17 @@ pub struct CompactRolloutStep {
     pub card_handle: u32,
     pub target_handle: u32,
     pub choices_offset: u32,
-    pub choices_len: u16,
-    pub is_end_turn: u8,
-    pub _pad: u8,
+    pub choices_len: u32,
+    ends_turn: bool,
 }
 
-const _: () = assert!(std::mem::size_of::<CompactRolloutStep>() == 16);
+impl CompactRolloutStep {
+    pub(crate) fn is_end_turn(&self) -> bool {
+        self.ends_turn
+    }
+}
+
+const _: () = assert!(std::mem::size_of::<CompactRolloutStep>() == 20);
 
 #[derive(Clone, Debug, Default)]
 pub struct RolloutChoiceSlab {
@@ -2907,14 +2912,11 @@ fn resolve_step_choices(
     choice_slab: &mut RolloutChoiceSlab,
     scored_buf: &mut Vec<(usize, i32, u32)>,
     sel_buf: &mut SmallVec<[usize; 16]>,
-) -> Option<(u32, u16)> {
+) -> Option<(u32, u32)> {
     let meta_start = choice_slab.steps_meta.len();
     let idx_start = choice_slab.indices.len();
-    let mut depth = 0usize;
     while let StepOutcome::NeedsChoice(ref req) = outcome {
-        if depth >= 4
-            || !pick_rollout_choice(state, content, root_choice_q, req, scored_buf, sel_buf)
-        {
+        if !pick_rollout_choice(state, content, root_choice_q, req, scored_buf, sel_buf) {
             choice_slab.truncate_to(meta_start, idx_start);
             return None;
         }
@@ -2924,11 +2926,10 @@ fn resolve_step_choices(
         };
         choice_slab.push_step(sel_buf);
         outcome = next;
-        depth += 1;
     }
     Some((
         meta_start as u32,
-        (choice_slab.steps_meta.len() - meta_start) as u16,
+        u32::try_from(choice_slab.steps_meta.len() - meta_start).expect("choice count exceeds arena offset range"),
     ))
 }
 
@@ -2944,7 +2945,7 @@ fn replay_compact_steps(
     for step in steps {
         let potions_before = count_non_empty_potion_slots(state);
         choice_q.clear();
-        if step.is_end_turn == 0 {
+        if !step.is_end_turn() {
             let target = if step.target_handle == u32::MAX {
                 None
             } else {
@@ -4462,8 +4463,7 @@ where
                 target_handle: tgt.map_or(u32::MAX, |h| h.0),
                 choices_offset,
                 choices_len,
-                is_end_turn: 0,
-                _pad: 0,
+                ends_turn: false,
             });
         }
 
@@ -4501,8 +4501,7 @@ where
             target_handle: u32::MAX,
             choices_offset,
             choices_len,
-            is_end_turn: 1,
-            _pad: 0,
+            ends_turn: true,
         });
     }
 
@@ -5443,6 +5442,12 @@ pub(crate) fn evaluate_turn_boundary_rollouts_into(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rollout_with_card_handle_zero_is_a_card_play() {
+        let step = super::CompactRolloutStep { card_handle: 0, ..Default::default() };
+        assert!(!step.is_end_turn());
+    }
+
     use super::*;
     use crate::eval::{BeamWeightPerturbation, BossHpRelief, RelicCounterEvaluation};
 

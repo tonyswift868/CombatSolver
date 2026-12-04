@@ -193,6 +193,7 @@ pub struct HandCardEquivKey {
     energy_cost: i32,
     star_cost: i32,
     card: StateHash,
+    instance: Option<CardHandle>,
 }
 
 pub fn card_equiv_key_with_costs(
@@ -201,7 +202,10 @@ pub fn card_equiv_key_with_costs(
     energy_cost: i32,
     star_cost: i32,
 ) -> HandCardEquivKey {
-    HandCardEquivKey { energy_cost, star_cost, card: hash_single_card_key(state, handle) }
+    let instance = state.pending.as_ref()
+        .is_some_and(|p| p.frames.iter().any(|frame| frame.references_card(handle)))
+        .then_some(handle);
+    HandCardEquivKey { energy_cost, star_cost, card: hash_single_card_key(state, handle), instance }
 }
 
 pub fn card_equiv_key(

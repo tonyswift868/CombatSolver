@@ -3473,8 +3473,7 @@ pub fn resume_hook_choice(
     match (id, slot) {
         (RelicId::GamblingChip, HookSlot::AfterPlayerTurnStart) => {
             if !selected.is_empty() && !hooks::is_over_or_ending_checked(state, content)? {
-                card::discard_batch(state, content, selected)?;
-                let _ = card_pile::draw(state, content, selected.len() as i32, false)?;
+                card::discard_and_draw(state, content, selected, selected.len() as i32)?;
             }
             Ok(HookResult::default())
         }

@@ -2,14 +2,15 @@ use crate::hash::WordHasher128;
 use smallvec::SmallVec;
 use std::borrow::Cow;
 use std::sync::Arc;
-use sts2_kernel::content_dispatch::HookListener;
+use sts2_kernel::commands::damage::{AttackBuilder, AttackContinuation, AttackTargetSpec, ModifyDamageHookType};
+use sts2_kernel::content_dispatch::{CardPlayContext, HookListener};
 use sts2_kernel::continuation::{
     CardPlayResources, CardSelectActionKind, ChoiceRequest, ChoiceTiming, ContinuationFrame,
-    DrawStage, PendingContinuation,
+    DrawCompletion, DrawStage, PendingContinuation, ResumableHook,
 };
 use sts2_kernel::state::{
     compute_card_fast_hash_word, intern_str, sym_str, AfflictionInst, ArrowSlotInst, BattleState, CardExtension,
-    CardHandle, CardInst, CardTempFlags, CreatureHandle, CreatureInst, DamageHistoryEntry,
+    CardHandle, CardInst, CardTempFlags, CreatureHandle, CreatureInst, DamageHistoryEntry, DamageResult,
     DeckDirtyFlag, EnchantmentInst, FieldMap, FieldValue, GrowthCounters, InlineI32Vec4,
     InlineOptI32Vec4, LocalEnergyModifier, MonsterInst, OptCardHandle, OptI16, OrbInst,
     PlayerCounters, PlayerInst, PowerExtension, PowerInst, RelicDirtyMask, RelicInst,
@@ -1786,6 +1787,119 @@ fn read_choice_request(r: &mut ByteReader<'_>) -> Result<ChoiceRequest, ()> {
     })
 }
 
+fn write_card_play_context(w: &mut ByteWriter<'_>, ctx: &CardPlayContext) {
+    w.u32(ctx.card.0);
+    w.opt_u32(ctx.target.map(|h| h.0));
+    w.u8(ctx.result_pile as u8);
+    w.bool(ctx.is_auto_play);
+    w.i32(ctx.play_index);
+    w.i32(ctx.play_count);
+    w.i32(ctx.play_ordinal);
+    w.i32(ctx.energy_spent);
+    w.i32(ctx.energy_value);
+    w.i32(ctx.stars_spent);
+    w.i32(ctx.star_value);
+}
+
+fn read_card_play_context(r: &mut ByteReader<'_>) -> Result<CardPlayContext, ()> {
+    Ok(CardPlayContext {
+        card: CardHandle(r.u32()?),
+        target: r.opt_u32()?.map(CreatureHandle),
+        result_pile: decode_pile_type(r.u8()?)?,
+        is_auto_play: r.bool()?,
+        play_index: r.i32()?,
+        play_count: r.i32()?,
+        play_ordinal: r.i32()?,
+        energy_spent: r.i32()?,
+        energy_value: r.i32()?,
+        stars_spent: r.i32()?,
+        star_value: r.i32()?,
+    })
+}
+
+fn write_attack_continuation(w: &mut ByteWriter<'_>, attack: &AttackContinuation) {
+    let builder = &attack.builder;
+    w.dec(builder.damage_per_hit);
+    w.i32(builder.hit_count);
+    w.u32(builder.attacker.0);
+    w.opt_u32(builder.card_source.map(|h| h.0));
+    w.bool(builder.card_play.is_some());
+    if let Some(ctx) = &builder.card_play {
+        write_card_play_context(w, ctx);
+    }
+    w.bool(builder.is_monster_source);
+    w.u8(builder.props.bits());
+    match builder.target_spec {
+        AttackTargetSpec::Single(target) => {
+            w.u8(0);
+            w.u32(target.0);
+        }
+        AttackTargetSpec::AllOpponents => w.u8(1),
+        AttackTargetSpec::RandomOpponents { allow_duplicates } => {
+            w.u8(2);
+            w.bool(allow_duplicates);
+        }
+    }
+    w.u8(builder.hook_type.bits());
+    w.u64(attack.attack_id);
+    w.u8(attack.target_side as u8);
+    w.i32(attack.remaining);
+    w.opt_u32(attack.repeat_on_kill_upgrade_bonus.map(|bonus| bonus as u32));
+    w.var_u32(attack.results.len() as u32);
+    for result in &attack.results {
+        w.u32(result.receiver.0);
+        w.u32(result.original_target.0);
+        w.u8(result.props.bits());
+        w.i32(result.intended_hp_loss);
+        w.i32(result.blocked_damage);
+        w.i32(result.unblocked_damage);
+        w.i32(result.overkill_damage);
+        w.bool(result.was_target_killed);
+        w.bool(result.was_block_broken);
+        w.bool(result.was_fully_blocked);
+    }
+}
+
+fn read_attack_continuation(r: &mut ByteReader<'_>) -> Result<AttackContinuation, ()> {
+    let builder = AttackBuilder {
+        damage_per_hit: r.dec()?,
+        hit_count: r.i32()?,
+        attacker: CreatureHandle(r.u32()?),
+        card_source: r.opt_u32()?.map(CardHandle),
+        card_play: if r.bool()? { Some(read_card_play_context(r)?) } else { None },
+        is_monster_source: r.bool()?,
+        props: ValueProp::from_bits_retain(r.u8()?),
+        target_spec: match r.u8()? {
+            0 => AttackTargetSpec::Single(CreatureHandle(r.u32()?)),
+            1 => AttackTargetSpec::AllOpponents,
+            2 => AttackTargetSpec::RandomOpponents { allow_duplicates: r.bool()? },
+            _ => return Err(()),
+        },
+        hook_type: ModifyDamageHookType::from_bits(r.u8()?).ok_or(())?,
+    };
+    let attack_id = r.u64()?;
+    let target_side = decode_combat_side(r.u8()?)?;
+    let remaining = r.i32()?;
+    let repeat_on_kill_upgrade_bonus = r.opt_u32()?.map(|bonus| bonus as i32);
+    let len = r.var_u32()?;
+    let mut results = Vec::new();
+    for _ in 0..len {
+        results.push(DamageResult {
+            receiver: CreatureHandle(r.u32()?),
+            original_target: CreatureHandle(r.u32()?),
+            props: ValueProp::from_bits_retain(r.u8()?),
+            intended_hp_loss: r.i32()?,
+            blocked_damage: r.i32()?,
+            unblocked_damage: r.i32()?,
+            overkill_damage: r.i32()?,
+            was_target_killed: r.bool()?,
+            was_block_broken: r.bool()?,
+            was_fully_blocked: r.bool()?,
+        });
+    }
+    Ok(AttackContinuation { builder, attack_id, target_side, remaining, repeat_on_kill_upgrade_bonus, results })
+}
+
 fn write_pending(w: &mut ByteWriter<'_>, pending: &Option<PendingContinuation>) {
     let Some(p) = pending else {
         w.u8(0);
@@ -1802,11 +1916,13 @@ fn write_pending(w: &mut ByteWriter<'_>, pending: &Option<PendingContinuation>) 
                 target,
                 play_index,
                 play_count,
+                play_ordinal,
                 is_auto_play,
                 result_pile,
                 result_position,
                 resources,
                 on_play_resume_step,
+                resume_cards,
             } => {
                 w.u8(0);
                 w.u32(card.0);
@@ -1814,6 +1930,7 @@ fn write_pending(w: &mut ByteWriter<'_>, pending: &Option<PendingContinuation>) 
                 w.opt_u32(target.map(|h| h.0));
                 w.i32(*play_index);
                 w.i32(*play_count);
+                w.i32(*play_ordinal);
                 w.bool(*is_auto_play);
                 w.u8(*result_pile as u8);
                 w.u8(*result_position as u8);
@@ -1824,6 +1941,7 @@ fn write_pending(w: &mut ByteWriter<'_>, pending: &Option<PendingContinuation>) 
                 w.opt_i32(resources.captured_energy_x);
                 w.opt_i32(resources.captured_star_x);
                 w.u8(*on_play_resume_step);
+                write_card_handles(w, resume_cards);
             }
             ContinuationFrame::PotionUseResume {
                 potion_slot,
@@ -1969,7 +2087,7 @@ fn write_pending(w: &mut ByteWriter<'_>, pending: &Option<PendingContinuation>) 
                 remaining_draws,
                 from_hand_draw,
                 stage,
-                nonzero_draw_discard,
+                completion,
             } => {
                 w.u8(13);
                 w.i32(*remaining_draws);
@@ -1979,9 +2097,16 @@ fn write_pending(w: &mut ByteWriter<'_>, pending: &Option<PendingContinuation>) 
                     DrawStage::Drawing => 1,
                     DrawStage::AfterShuffle => 2,
                 });
-                w.bool(nonzero_draw_discard.is_some());
-                if let Some(cards) = nonzero_draw_discard {
-                    write_card_handles(w, cards);
+                match completion {
+                    DrawCompletion::Ignore => w.u8(0),
+                    DrawCompletion::DiscardNonzeroCost(cards) => {
+                        w.u8(1);
+                        write_card_handles(w, cards);
+                    }
+                    DrawCompletion::ReturnToCard(cards) => {
+                        w.u8(2);
+                        write_card_handles(w, cards);
+                    }
                 }
             }
             ContinuationFrame::FinishHandDrawResume {
@@ -2007,6 +2132,101 @@ fn write_pending(w: &mut ByteWriter<'_>, pending: &Option<PendingContinuation>) 
                     write_hook_listener(w, l);
                 }
             }
+            ContinuationFrame::DiscardResume {
+                remaining_cards,
+                draw_count,
+                departed_hand,
+                sly_cards,
+            } => {
+                w.u8(16);
+                write_card_handles(w, remaining_cards);
+                w.i32(*draw_count);
+                w.bool(*departed_hand);
+                write_card_handles(w, sly_cards);
+            }
+            ContinuationFrame::AutoPlayFromTopResume {
+                preloaded,
+                remaining,
+                force_exhaust,
+                upgrade_drawn,
+            } => {
+                w.u8(17);
+                write_card_handles(w, preloaded);
+                w.var_u32(*remaining as u32);
+                w.bool(*force_exhaust);
+                w.bool(*upgrade_drawn);
+            }
+            ContinuationFrame::HookResume { hook, remaining_listeners } => {
+                w.u8(18);
+                match hook {
+                    ResumableHook::AfterCardPlayed { ctx, run_late } => {
+                        w.u8(0);
+                        write_card_play_context(w, ctx);
+                        w.bool(*run_late);
+                    }
+                    ResumableHook::AfterCardPlayedLate(ctx) => {
+                        w.u8(1);
+                        write_card_play_context(w, ctx);
+                    }
+                    ResumableHook::AfterCardDiscarded(card) => {
+                        w.u8(2);
+                        w.u32(card.0);
+                    }
+                    ResumableHook::AfterCardExhausted { card, caused_by_ethereal } => {
+                        w.u8(3);
+                        w.u32(card.0);
+                        w.bool(*caused_by_ethereal);
+                    }
+                    ResumableHook::BeforeSideTurnEndEarly { side, participants } => {
+                        w.u8(4);
+                        w.u8(*side as u8);
+                        w.var_u32(participants.len() as u32);
+                        for participant in participants {
+                            w.u32(participant.0);
+                        }
+                    }
+                    ResumableHook::AfterDeath { target, card_source, was_removal_prevented } => {
+                        w.u8(5);
+                        w.u32(target.0);
+                        w.opt_u32(card_source.map(|h| h.0));
+                        w.bool(*was_removal_prevented);
+                    }
+                }
+                w.var_u32(remaining_listeners.len() as u32);
+                for &listener in remaining_listeners {
+                    write_hook_listener(w, listener);
+                }
+            }
+            ContinuationFrame::CardPlayFinish { card, check_empty_hand } => {
+                w.u8(19);
+                w.u32(card.0);
+                w.bool(*check_empty_hand);
+            }
+            ContinuationFrame::ExhaustResume { remaining_cards, notify_hand_departure } => {
+                w.u8(20);
+                write_card_handles(w, remaining_cards);
+                w.bool(*notify_hand_departure);
+            }
+            ContinuationFrame::DeathCleanupResume { target, card_source, should_remove, defer_cleanup, is_primary_enemy } => {
+                w.u8(21);
+                w.u32(target.0);
+                w.opt_u32(card_source.map(|h| h.0));
+                w.bool(*should_remove);
+                w.bool(*defer_cleanup);
+                w.bool(*is_primary_enemy);
+            }
+            ContinuationFrame::DamageDeathsResume { remaining, card_source } => {
+                w.u8(22);
+                w.var_u32(remaining.len() as u32);
+                for target in remaining {
+                    w.u32(target.0);
+                }
+                w.opt_u32(card_source.map(|h| h.0));
+            }
+            ContinuationFrame::AttackResume(attack) => {
+                w.u8(23);
+                write_attack_continuation(w, attack);
+            }
         }
     }
 }
@@ -2026,6 +2246,7 @@ fn read_pending(r: &mut ByteReader<'_>) -> Result<Option<PendingContinuation>, (
                 target: r.opt_u32()?.map(CreatureHandle),
                 play_index: r.i32()?,
                 play_count: r.i32()?,
+                play_ordinal: r.i32()?,
                 is_auto_play: r.bool()?,
                 result_pile: decode_pile_type(r.u8()?)?,
                 result_position: decode_pile_pos(r.u8()?)?,
@@ -2038,6 +2259,11 @@ fn read_pending(r: &mut ByteReader<'_>) -> Result<Option<PendingContinuation>, (
                     captured_star_x: r.opt_i32()?,
                 },
                 on_play_resume_step: r.u8()?,
+                resume_cards: {
+                    let mut handles = Vec::new();
+                    read_card_handles_vec(r, &mut handles)?;
+                    handles
+                },
             },
             1 => ContinuationFrame::PotionUseResume {
                 potion_slot: r.var_u32()? as usize,
@@ -2187,18 +2413,24 @@ fn read_pending(r: &mut ByteReader<'_>) -> Result<Option<PendingContinuation>, (
                     2 => DrawStage::AfterShuffle,
                     _ => return Err(()),
                 };
-                let nonzero_draw_discard = if r.bool()? {
-                    let mut cards = Vec::new();
-                    read_card_handles_vec(r, &mut cards)?;
-                    Some(cards)
-                } else {
-                    None
+                let completion = match r.u8()? {
+                    0 => DrawCompletion::Ignore,
+                    tag @ (1 | 2) => {
+                        let mut cards = Vec::new();
+                        read_card_handles_vec(r, &mut cards)?;
+                        if tag == 1 {
+                            DrawCompletion::DiscardNonzeroCost(cards)
+                        } else {
+                            DrawCompletion::ReturnToCard(cards)
+                        }
+                    }
+                    _ => return Err(()),
                 };
                 ContinuationFrame::DrawResume {
                     remaining_draws,
                     from_hand_draw,
                     stage,
-                    nonzero_draw_discard,
+                    completion,
                 }
             }
             14 => ContinuationFrame::FinishHandDrawResume {
@@ -2221,6 +2453,87 @@ fn read_pending(r: &mut ByteReader<'_>) -> Result<Option<PendingContinuation>, (
                     remaining_listeners,
                 }
             }
+            16 => {
+                let mut remaining_cards = Vec::new();
+                read_card_handles_vec(r, &mut remaining_cards)?;
+                let draw_count = r.i32()?;
+                let departed_hand = r.bool()?;
+                let mut sly_cards = SmallVec::new();
+                read_card_handles(r, &mut sly_cards)?;
+                ContinuationFrame::DiscardResume { remaining_cards, draw_count, departed_hand, sly_cards }
+            }
+            17 => {
+                let mut preloaded = SmallVec::new();
+                read_card_handles(r, &mut preloaded)?;
+                ContinuationFrame::AutoPlayFromTopResume {
+                    preloaded,
+                    remaining: r.var_u32()? as usize,
+                    force_exhaust: r.bool()?,
+                    upgrade_drawn: r.bool()?,
+                }
+            }
+            18 => {
+                let hook = match r.u8()? {
+                    0 => ResumableHook::AfterCardPlayed {
+                        ctx: read_card_play_context(r)?,
+                        run_late: r.bool()?,
+                    },
+                    1 => ResumableHook::AfterCardPlayedLate(read_card_play_context(r)?),
+                    2 => ResumableHook::AfterCardDiscarded(CardHandle(r.u32()?)),
+                    3 => ResumableHook::AfterCardExhausted {
+                        card: CardHandle(r.u32()?),
+                        caused_by_ethereal: r.bool()?,
+                    },
+                    4 => {
+                        let side = decode_combat_side(r.u8()?)?;
+                        let len = r.var_u32()? as usize;
+                        let participants = (0..len)
+                            .map(|_| r.u32().map(CreatureHandle))
+                            .collect::<Result<SmallVec<_>, _>>()?;
+                        ResumableHook::BeforeSideTurnEndEarly { side, participants }
+                    }
+                    5 => ResumableHook::AfterDeath {
+                        target: CreatureHandle(r.u32()?),
+                        card_source: r.opt_u32()?.map(CardHandle),
+                        was_removal_prevented: r.bool()?,
+                    },
+                    _ => return Err(()),
+                };
+                let len = r.var_u32()? as usize;
+                let mut remaining_listeners = Vec::with_capacity(len);
+                for _ in 0..len {
+                    remaining_listeners.push(read_hook_listener(r)?);
+                }
+                ContinuationFrame::HookResume { hook, remaining_listeners }
+            }
+            19 => ContinuationFrame::CardPlayFinish {
+                card: CardHandle(r.u32()?),
+                check_empty_hand: r.bool()?,
+            },
+            20 => {
+                let mut remaining_cards = Vec::new();
+                read_card_handles_vec(r, &mut remaining_cards)?;
+                ContinuationFrame::ExhaustResume {
+                    remaining_cards,
+                    notify_hand_departure: r.bool()?,
+                }
+            }
+            21 => ContinuationFrame::DeathCleanupResume {
+                target: CreatureHandle(r.u32()?),
+                card_source: r.opt_u32()?.map(CardHandle),
+                should_remove: r.bool()?,
+                defer_cleanup: r.bool()?,
+                is_primary_enemy: r.bool()?,
+            },
+            22 => {
+                let mut remaining = Vec::new();
+                read_creature_handles_vec(r, &mut remaining)?;
+                ContinuationFrame::DamageDeathsResume {
+                    remaining,
+                    card_source: r.opt_u32()?.map(CardHandle),
+                }
+            }
+            23 => ContinuationFrame::AttackResume(Box::new(read_attack_continuation(r)?)),
             _ => return Err(()),
         };
         frames.push(frame);
@@ -8100,7 +8413,7 @@ mod tests {
                     remaining_draws: 3,
                     from_hand_draw: true,
                     stage: DrawStage::Drawing,
-                    nonzero_draw_discard: None,
+                    completion: DrawCompletion::Ignore,
                 },
                 ContinuationFrame::AfterCardDrawnResume {
                     card: CardHandle(5),
@@ -8112,7 +8425,69 @@ mod tests {
                     remaining_draws: 1,
                     from_hand_draw: false,
                     stage: DrawStage::AfterShuffle,
-                    nonzero_draw_discard: Some(vec![CardHandle(7), CardHandle(11)]),
+                    completion: DrawCompletion::DiscardNonzeroCost(vec![CardHandle(7), CardHandle(11)]),
+                },
+                ContinuationFrame::DrawResume {
+                    remaining_draws: 0,
+                    from_hand_draw: false,
+                    stage: DrawStage::Drawing,
+                    completion: DrawCompletion::ReturnToCard(vec![CardHandle(8)]),
+                },
+                ContinuationFrame::AttackResume(Box::new(AttackContinuation {
+                    builder: AttackBuilder::from_card(
+                        CreatureHandle(1),
+                        CardHandle(0),
+                        CardPlayContext {
+                            card: CardHandle(0),
+                            target: Some(CreatureHandle(2)),
+                            result_pile: PileType::Discard,
+                            is_auto_play: true,
+                            play_index: 1,
+                            play_count: 2,
+                            play_ordinal: 2,
+                            energy_spent: 1,
+                            energy_value: 1,
+                            stars_spent: 0,
+                            star_value: 0,
+                        },
+                        Dec::from_i32(10),
+                        AttackTargetSpec::RandomOpponents { allow_duplicates: false },
+                    ).with_hit_count(5),
+                    attack_id: 19,
+                    target_side: CombatSide::Enemy,
+                    remaining: 1,
+                    repeat_on_kill_upgrade_bonus: Some(3),
+                    results: vec![DamageResult {
+                        receiver: CreatureHandle(2),
+                        original_target: CreatureHandle(2),
+                        props: ValueProp::MOVE,
+                        intended_hp_loss: 10,
+                        blocked_damage: 5,
+                        unblocked_damage: 3,
+                        overkill_damage: 2,
+                        was_target_killed: true,
+                        was_block_broken: true,
+                        was_fully_blocked: false,
+                    }],
+                })),
+                ContinuationFrame::DamageDeathsResume {
+                    remaining: vec![CreatureHandle(3), CreatureHandle(4)],
+                    card_source: Some(CardHandle(0)),
+                },
+                ContinuationFrame::DeathCleanupResume {
+                    target: CreatureHandle(2),
+                    card_source: Some(CardHandle(0)),
+                    should_remove: true,
+                    defer_cleanup: false,
+                    is_primary_enemy: true,
+                },
+                ContinuationFrame::HookResume {
+                    hook: ResumableHook::AfterDeath {
+                        target: CreatureHandle(2),
+                        card_source: Some(CardHandle(0)),
+                        was_removal_prevented: false,
+                    },
+                    remaining_listeners: vec![HookListener::Relic(1)],
                 },
                 ContinuationFrame::AfterShuffleResume {
                     paused_listener: side_done.then_some(HookListener::Relic(0)),
@@ -8148,5 +8523,115 @@ mod tests {
             let pending = unpacked.pending.expect("pending round-trip");
             assert_eq!(pending.frames, frames);
         }
+    }
+
+    #[test]
+    fn pack_unpack_suspended_card_discard_autoplay_hook_and_potion() {
+        let ctx = CardPlayContext {
+            card: CardHandle(1),
+            target: Some(CreatureHandle(2)),
+            result_pile: PileType::Discard,
+            is_auto_play: true,
+            play_index: 1,
+            play_count: 3,
+            play_ordinal: 11,
+            energy_spent: 2,
+            energy_value: 4,
+            stars_spent: 3,
+            star_value: 5,
+        };
+        let mut state = empty_scratch_state(dummy_ctx());
+        state.pending = Some(PendingContinuation {
+            request: ChoiceRequest {
+                timing: ChoiceTiming::Action,
+                source_id: "CARD.HEADBUTT".into(),
+                source_pile: PileType::Discard,
+                min_count: 1,
+                max_count: 2,
+                candidates: smallvec::smallvec![CardHandle(4), CardHandle(5)],
+                can_skip: true,
+            },
+            frames: smallvec::smallvec![
+                ContinuationFrame::PotionUseResume {
+                    potion_slot: 3,
+                    potion_id: PotionId::GamblersBrew,
+                    target: Some(CreatureHandle(3)),
+                    resume_step: u8::MAX,
+                },
+                ContinuationFrame::DiscardResume {
+                    remaining_cards: vec![CardHandle(5), CardHandle(4)],
+                    draw_count: 7,
+                    departed_hand: true,
+                    sly_cards: smallvec::smallvec![CardHandle(6), CardHandle(7)],
+                },
+                ContinuationFrame::CardPlayResume {
+                    card: ctx.card,
+                    original_owner_creature: CreatureHandle(1),
+                    target: ctx.target,
+                    play_index: ctx.play_index,
+                    play_count: ctx.play_count,
+                    play_ordinal: ctx.play_ordinal,
+                    is_auto_play: ctx.is_auto_play,
+                    result_pile: ctx.result_pile,
+                    result_position: CardPilePosition::Top,
+                    resources: CardPlayResources {
+                        energy_spent: ctx.energy_spent,
+                        energy_value: ctx.energy_value,
+                        stars_spent: ctx.stars_spent,
+                        star_value: ctx.star_value,
+                        captured_energy_x: Some(6),
+                        captured_star_x: None,
+                    },
+                    on_play_resume_step: 2,
+                    resume_cards: vec![CardHandle(8), CardHandle(9)],
+                },
+                ContinuationFrame::HookResume {
+                    hook: ResumableHook::AfterCardPlayed { ctx, run_late: true },
+                    remaining_listeners: vec![HookListener::Relic(3)],
+                },
+                ContinuationFrame::HookResume {
+                    hook: ResumableHook::AfterCardPlayedLate(ctx),
+                    remaining_listeners: vec![HookListener::Card(CardHandle(10))],
+                },
+                ContinuationFrame::HookResume {
+                    hook: ResumableHook::AfterCardDiscarded(CardHandle(9)),
+                    remaining_listeners: vec![],
+                },
+                ContinuationFrame::CardPlayFinish { card: CardHandle(4), check_empty_hand: true },
+                ContinuationFrame::ExhaustResume {
+                    remaining_cards: vec![CardHandle(24), CardHandle(25)],
+                    notify_hand_departure: false,
+                },
+                ContinuationFrame::ExhaustResume {
+                    remaining_cards: vec![],
+                    notify_hand_departure: true,
+                },
+                ContinuationFrame::HookResume {
+                    hook: ResumableHook::BeforeSideTurnEndEarly {
+                        side: CombatSide::Player,
+                        participants: smallvec::smallvec![CreatureHandle(2), CreatureHandle(3)],
+                    },
+                    remaining_listeners: vec![HookListener::Relic(4)],
+                },
+                ContinuationFrame::HookResume {
+                    hook: ResumableHook::AfterCardExhausted {
+                        card: CardHandle(4),
+                        caused_by_ethereal: true,
+                    },
+                    remaining_listeners: vec![],
+                },
+                ContinuationFrame::AutoPlayFromTopResume {
+                    preloaded: smallvec::smallvec![CardHandle(12), CardHandle(11)],
+                    remaining: 3,
+                    force_exhaust: true,
+                    upgrade_drawn: true,
+                },
+            ],
+        });
+        let mut packed = Vec::new();
+        pack_state(&state, &mut packed);
+        let mut unpacked = empty_scratch_state(Arc::clone(&state.static_ctx));
+        unsafe { unpack_state(&packed, &state.static_ctx, &mut unpacked) }.unwrap();
+        assert_eq!(unpacked.pending, state.pending);
     }
 }

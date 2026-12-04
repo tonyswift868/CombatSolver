@@ -6,7 +6,7 @@ use sts2_kernel::commands::{
 use sts2_kernel::content_dispatch::CardPlayOutcome;
 use sts2_kernel::{
     BattleState, CardHandle, CardInst, CardTempFlags, ChoiceTiming, ContentDispatcher,
-    CreatureHandle, HookArgs, HookResult, KernelError, LocalEnergyModifier, StepOutcome, hooks,
+    CreatureHandle, HookArgs, HookResult, KernelError, LocalEnergyModifier, hooks,
     ordering,
 };
 use sts2_types::generated_ids::generated_card_meta;
@@ -520,10 +520,7 @@ pub fn ashwater_resume(
     state: &mut BattleState,
     selected: &[CardHandle],
 ) -> Result<(), KernelError> {
-    for &h in selected {
-        card_pile::exhaust(state, content, h, false)?;
-    }
-    Ok(())
+    card_pile::exhaust_batch(state, content, selected)
 }
 
 pub fn gamblers_brew_candidates(
@@ -544,8 +541,7 @@ pub fn gamblers_brew_resume(
     if selected.is_empty() || hooks::is_over_or_ending_checked(state, content)? {
         return Ok(());
     }
-    card::discard_batch(state, content, selected)?;
-    let _ = card_pile::draw(state, content, selected.len() as i32, false)?;
+    card::discard_and_draw(state, content, selected, selected.len() as i32)?;
     Ok(())
 }
 
@@ -1113,13 +1109,7 @@ pub fn potion_on_use(
         }
         PotionId::DistilledChaos => {
             let _ = require_player_target(state, target, potion_id)?;
-            let outcome = autoplay::from_top_of_draw_pile(state, content, 3, false, choice_queue)?;
-            if let StepOutcome::NeedsChoice(req) = outcome {
-                return Err(KernelError::unsupported(
-                    "PotionAutoplayChoice",
-                    req.source_id.into_owned(),
-                ));
-            }
+            autoplay::from_top_of_draw_pile(state, content, 3, false, choice_queue)?;
             Ok(CardPlayOutcome::default())
         }
         PotionId::DropletOfPrecognition => {
@@ -1387,9 +1377,7 @@ pub fn potion_on_use(
         PotionId::GlowwaterPotion => {
             let _ = require_player_target(state, target, potion_id)?;
             let hand: SmallVec<[CardHandle; 16]> = SmallVec::from_slice(&state.player.hand);
-            for h in hand {
-                card_pile::exhaust(state, content, h, false)?;
-            }
+            card_pile::exhaust_batch(state, content, &hand)?;
             let _ = card_pile::draw(state, content, 10, false)?;
             Ok(CardPlayOutcome::default())
         }
