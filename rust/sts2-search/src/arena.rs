@@ -862,6 +862,28 @@ impl NodeArena {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn choice_arena_preserves_more_than_255_windows() {
+        use super::ChoiceArena;
+
+        let choices: Vec<_> = (0..300).map(|index| vec![index, index + 1]).collect();
+        let mut staged = ChoiceArena::default();
+        let (offset, len) = staged.push_choices(&choices);
+        assert_eq!(staged.materialize(offset, len).as_ref(), Some(&choices));
+
+        let mut promoted = ChoiceArena::default();
+        let (offset, len) = promoted.extend_from_arena_slice(&staged, offset, len);
+        assert_eq!(promoted.materialize(offset, len).as_ref(), Some(&choices));
+
+        let (offset, len) = promoted.push_raw_slab_slice(
+            &staged.steps_meta,
+            &staged.indices,
+            0,
+            choices.len() as u16,
+        );
+        assert_eq!(promoted.materialize(offset, len), Some(choices));
+    }
+
     use super::*;
 
     #[test]
