@@ -111,7 +111,6 @@ fn dev06_t3_retains_the_same_candidates_as_csharp() {
                 &root,
                 false,
                 false,
-                false,
                 boundary,
                 false,
             );

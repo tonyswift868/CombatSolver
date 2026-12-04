@@ -943,7 +943,6 @@ impl BeamRetentionPolicy {
         potion_beam_width: Option<usize>,
         root: &RootEvalBaseline,
         second_rank_band: bool,
-        aggressive_power_commitment: bool,
     ) -> Vec<NodeId> {
         Self::prune_wave_with_potion_bias(
             arena,
@@ -953,7 +952,6 @@ impl BeamRetentionPolicy {
             potion_beam_width,
             root,
             second_rank_band,
-            aggressive_power_commitment,
             false,
         )
     }
@@ -967,7 +965,6 @@ impl BeamRetentionPolicy {
         potion_beam_width: Option<usize>,
         root: &RootEvalBaseline,
         second_rank_band: bool,
-        aggressive_power_commitment: bool,
         prefer_potion_buckets: bool,
     ) -> Vec<NodeId> {
         Self::prune_wave_full(
@@ -978,7 +975,6 @@ impl BeamRetentionPolicy {
             potion_beam_width,
             root,
             second_rank_band,
-            aggressive_power_commitment,
             prefer_potion_buckets,
             false,
             false,
@@ -994,7 +990,6 @@ impl BeamRetentionPolicy {
         potion_beam_width: Option<usize>,
         root: &RootEvalBaseline,
         second_rank_band: bool,
-        aggressive_power_commitment: bool,
         prefer_potion_buckets: bool,
         pool: Option<&rayon::ThreadPool>,
         out: &mut Vec<NodeId>,
@@ -1008,7 +1003,6 @@ impl BeamRetentionPolicy {
             potion_beam_width,
             root,
             second_rank_band,
-            aggressive_power_commitment,
             prefer_potion_buckets,
             false,
             false,
@@ -1027,7 +1021,6 @@ impl BeamRetentionPolicy {
         potion_beam_width: Option<usize>,
         root: &RootEvalBaseline,
         second_rank_band: bool,
-        aggressive_power_commitment: bool,
         prefer_potion_buckets: bool,
         use_rollout_scores: bool,
     ) -> Vec<NodeId> {
@@ -1039,7 +1032,6 @@ impl BeamRetentionPolicy {
             potion_beam_width,
             root,
             second_rank_band,
-            aggressive_power_commitment,
             prefer_potion_buckets,
             true,
             use_rollout_scores,
@@ -1055,7 +1047,6 @@ impl BeamRetentionPolicy {
         potion_beam_width: Option<usize>,
         root: &RootEvalBaseline,
         second_rank_band: bool,
-        aggressive_power_commitment: bool,
         prefer_potion_buckets: bool,
         use_rollout_scores: bool,
         pool: Option<&rayon::ThreadPool>,
@@ -1070,7 +1061,6 @@ impl BeamRetentionPolicy {
             potion_beam_width,
             root,
             second_rank_band,
-            aggressive_power_commitment,
             prefer_potion_buckets,
             true,
             use_rollout_scores,
@@ -1089,7 +1079,6 @@ impl BeamRetentionPolicy {
         potion_beam_width: Option<usize>,
         root: &RootEvalBaseline,
         second_rank_band: bool,
-        aggressive_power_commitment: bool,
         prefer_potion_buckets: bool,
         is_turn_boundary: bool,
         use_rollout_scores: bool,
@@ -1104,7 +1093,6 @@ impl BeamRetentionPolicy {
             potion_beam_width,
             root,
             second_rank_band,
-            aggressive_power_commitment,
             prefer_potion_buckets,
             is_turn_boundary,
             use_rollout_scores,
@@ -1124,7 +1112,6 @@ impl BeamRetentionPolicy {
         potion_beam_width: Option<usize>,
         root: &RootEvalBaseline,
         second_rank_band: bool,
-        aggressive_power_commitment: bool,
         prefer_potion_buckets: bool,
         is_turn_boundary: bool,
         use_rollout_scores: bool,
@@ -1140,7 +1127,6 @@ impl BeamRetentionPolicy {
             potion_beam_width,
             root,
             second_rank_band,
-            aggressive_power_commitment,
             prefer_potion_buckets,
             is_turn_boundary,
             use_rollout_scores,
@@ -1159,7 +1145,6 @@ impl BeamRetentionPolicy {
         potion_beam_width: Option<usize>,
         root: &RootEvalBaseline,
         second_rank_band: bool,
-        aggressive_power_commitment: bool,
         prefer_potion_buckets: bool,
         is_turn_boundary: bool,
         use_rollout_scores: bool,
@@ -1255,7 +1240,6 @@ impl BeamRetentionPolicy {
                             b,
                             root,
                             second_rank_band,
-                            aggressive_power_commitment,
                             prefer_potion_buckets,
                             is_turn_boundary,
                             use_rollout_scores,
@@ -1271,7 +1255,6 @@ impl BeamRetentionPolicy {
                         largest_b,
                         root,
                         second_rank_band,
-                        aggressive_power_commitment,
                         prefer_potion_buckets,
                         is_turn_boundary,
                         use_rollout_scores,
@@ -1293,7 +1276,6 @@ impl BeamRetentionPolicy {
                     b,
                     root,
                     second_rank_band,
-                    aggressive_power_commitment,
                     prefer_potion_buckets,
                     is_turn_boundary,
                     use_rollout_scores,
@@ -1764,7 +1746,6 @@ fn select_from_potion_bucket_scratch<S: PruneSource>(
     bucket_index: usize,
     root: &RootEvalBaseline,
     second_rank_band: bool,
-    _aggressive_power_commitment: bool,
     prefer_potion_buckets: bool,
     is_turn_boundary: bool,
     use_rollout_scores: bool,
@@ -2166,7 +2147,6 @@ mod tests {
                 &root,
                 false,
                 false,
-                false,
                 case.use_rollout_scores,
             );
             let ids: Vec<_> = selected.into_iter().map(|id| id.0).collect();
@@ -2227,7 +2207,7 @@ mod tests {
 
         let root = RootEvalBaseline::default();
         let kept = BeamRetentionPolicy::prune_wave_full(
-            &mut arena, &ids, 16, None, None, &root, false, false, false, false, false,
+            &mut arena, &ids, 16, None, None, &root, false, false, false, false,
         );
         assert_eq!(kept.len(), 16);
     }
@@ -2317,7 +2297,6 @@ mod tests {
             false,
             false,
             false,
-            false,
             None,
             &mut actual_ids,
             &mut scratch,
@@ -2339,7 +2318,6 @@ mod tests {
             None,
             None,
             &root,
-            false,
             false,
             false,
             false,

@@ -15,9 +15,9 @@ use sts2_kernel::{CombatEngine, ContentDispatcher, CreatureHandle};
 #[cfg(debug_assertions)]
 use sts2_types::Dec;
 use sts2_types::{
-    CardId, CardKeywords, CardStaticFlags, CardType, GameMode, MonsterId, OrbId, PileType,
-    PlayerRngType, PotionId, PowerId, PowerStackType, PowerStaticFlags, PowerType, RelicId,
-    RelicStaticFlags, RoomType,
+    CardId, CardKeywords, CardStaticFlags, CardType, CombatSide, GameMode, MonsterId, OrbId,
+    PileType, PlayerRngType, PotionId, PowerId, PowerStackType, PowerStaticFlags, PowerType,
+    RelicId, RelicStaticFlags, RoomType,
 };
 
 pub mod weights {
@@ -3088,6 +3088,7 @@ pub struct FullEvalDetails {
     pub next_turn_block: i32,
     pub next_turn_energy: i32,
     pub next_turn_draw: i32,
+    pub pocketwatch_draw: i32,
     pub playable_card_count: i32,
     pub zero_cost_playable_count: i32,
     pub hand_clutter: i32,
@@ -3139,7 +3140,7 @@ impl FullEvalDetails {
             effective_defense: self.effective_defense,
             board_investment: self.board_investment,
             setup_score: self.setup_score,
-            optionality_cards: self.playable_card_count + self.next_turn_draw,
+            optionality_cards: self.playable_card_count + self.next_turn_draw + self.pocketwatch_draw,
             playable_hand_count: self.playable_card_count.clamp(0, 255) as u8,
             persistent_buff_value: self.persistent_buff_value,
             reachable_hand_value: self.reachable_hand_value,
@@ -4084,6 +4085,28 @@ pub(crate) fn evaluate_full_details_cached(
         + thin_deck_delta
         + melody_cards_finished;
 
+    // HotEvaluator counts the active Pocketwatch in Optionality using both card counters.
+    let pocketwatch_draw = if state.current_side == CombatSide::Player
+        && state.player.counters.cards_played_this_turn <= 3
+        && state.player.relics.iter().any(|relic| {
+            relic.id == RelicId::Pocketwatch
+                && !relic.is_melted
+                && match relic
+                    .private_fields
+                    .get(hot_keys::POCKETWATCH_CARDS_PLAYED_THIS_TURN)
+                {
+                    Some(FieldValue::Int(count) | FieldValue::NullableInt(Some(count))) => {
+                        *count <= 3
+                    }
+                    _ => true,
+                }
+        })
+    {
+        3
+    } else {
+        0
+    };
+
     FullEvalDetails {
         persistent_buff_value,
         setup_score,
@@ -4133,6 +4156,7 @@ pub(crate) fn evaluate_full_details_cached(
         next_turn_block,
         next_turn_energy,
         next_turn_draw,
+        pocketwatch_draw,
         playable_card_count,
         zero_cost_playable_count,
         hand_clutter,

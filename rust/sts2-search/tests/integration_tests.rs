@@ -1397,7 +1397,6 @@ fn stop_at_acceptable_hp_loss_and_split_beam_quotas_and_choice_caps() {
         Some(2),
         &baseline,
         false,
-        false,
     );
     assert_eq!(kept.len(), 3);
     assert_eq!(
@@ -1662,7 +1661,6 @@ fn beam_retention_niche_selectors_keep_best_not_worst() {
         &baseline,
         false,
         false,
-        false,
         true,
     );
     assert_eq!(kept.len(), 10);
@@ -1723,7 +1721,6 @@ fn potion_bucket_diversity_distinguishes_equal_cost_slots() {
         None,
         None,
         &baseline,
-        false,
         false,
         true,
         false,
@@ -3229,13 +3226,13 @@ fn outcome_rank_retention_prefers_no_death_save_to_higher_static_score() {
         None,
         &root,
         false,
-        false,
     );
     assert_eq!(kept, [clean]);
 }
 
 #[test]
 fn audit_pocketwatch_next_turn_draw_changes_signature_retention() {
+    use sts2_kernel::state::hot_keys;
     use sts2_search::eval::{evaluate_fast, evaluate_full};
 
     let mut state = build_combat(
@@ -3269,7 +3266,7 @@ fn audit_pocketwatch_next_turn_draw_changes_signature_retention() {
         state.player.counters.cards_played_this_turn = played;
         state.player.relics[0]
             .private_fields
-            .set_int_inplace("Pocketwatch._cardsPlayedThisTurn", played);
+            .set_int_inplace(hot_keys::POCKETWATCH_CARDS_PLAYED_THIS_TURN, played);
         let fast = evaluate_fast(&state, &Sts2Content, &root, None);
         let mut full = evaluate_full(&state, &Sts2Content, &fast, &root).to_stored();
         options.push(full.optionality_cards + i32::from(fast.energy) + i32::from(fast.stars));
@@ -3285,15 +3282,25 @@ fn audit_pocketwatch_next_turn_draw_changes_signature_retention() {
     }
     let narrow = BeamRetentionPolicy::prune_wave_full(
         &mut arena, &candidates[..5], 4, None, None, &root,
-        false, false, false, false, false,
-    ).into_iter().map(|id| id.0).collect::<Vec<_>>();
+        false, false, false, false,
+    )
+    .into_iter()
+    .map(|id| id.0)
+    .collect::<Vec<_>>();
     let normal = BeamRetentionPolicy::prune_wave_full(
         &mut arena, &candidates, 96, None, None, &root,
-        false, false, false, false, false,
+        false, false, false, false,
     );
-    eprintln!("pocketwatch options={:?} w4={narrow:?} w96_seats={} w96_kept_4={}",
-        &options[..5], normal.len(), normal.contains(&candidates[4]));
-    assert_eq!((narrow, normal.len(), normal.contains(&candidates[4])),
-               (vec![0, 1, 2, 4], 96, true), "3-card Pocketwatch route should keep its own signature seat");
+    eprintln!(
+        "pocketwatch options={:?} w4={narrow:?} w96_seats={} w96_kept_4={}",
+        &options[..5],
+        normal.len(),
+        normal.contains(&candidates[4])
+    );
+    assert_eq!(
+        (narrow, normal.len(), normal.contains(&candidates[4])),
+        (vec![0, 1, 2, 4], 96, true),
+        "3-card Pocketwatch route should keep its own signature seat"
+    );
     assert_eq!(options[4] - options[3], 3);
 }
