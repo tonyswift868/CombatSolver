@@ -15,9 +15,10 @@ use crate::early_turn::{
 use crate::eval::{
     allows_brightest_flame, compute_beam_rank_score_with_centi, evaluate_fast, evaluate_full,
     evaluate_full_details_cached, select_final_plan, ActEndingBossPolicy, EvalMode,
-    FastEvalSummary, FullEvalDetails, IntentHitsCache, PotionSpend, PotionUsePolicy,
-    PowerCardValuationRegistry, PowerRoutePriority, RareNodeEval, RelicCounterEvaluation,
-    RootEvalBaseline, SolverPotionPolicy, SolverTheftPolicy, StoredFastEval, StoredNodeEval,
+    EvaluatedCandidate, FastEvalSummary, FinalPlanTracker, FullEvalDetails, IntentHitsCache,
+    PotionSpend, PotionUsePolicy, PowerCardValuationRegistry, PowerRoutePriority, RareNodeEval,
+    RelicCounterEvaluation, RootEvalBaseline, SolverPotionPolicy, SolverTheftPolicy, StoredFastEval,
+    StoredNodeEval,
 };
 use crate::hash::StateHash;
 use crate::novelty::{
@@ -4681,6 +4682,37 @@ fn record_victory_and_tighten(
     );
 }
 
+fn victory_has_theft_or_strategy_upside(
+    victory: &EvaluatedCandidate,
+    root: &RootEvalBaseline,
+) -> bool {
+    (root.theft_policy == SolverTheftPolicy::PreserveResources
+        && (victory.quality.outstanding_stolen_resource != 0
+            || victory.quality.forfeits_encounter_gold))
+        || (root.effective_has_growth_targets
+            && !root.growth_opportunity_targets.is_satisfied_by(&victory.rare.growth_rewards))
+        || (!root.active_relic_targets.is_empty()
+            && !root.relic_targets_satisfied(&victory.rare.relic_eval))
+}
+
+fn keep_early_beam_width(best: Option<&EvaluatedCandidate>, root: &RootEvalBaseline) -> bool {
+    best.is_none_or(|victory| {
+        let quality = &victory.quality;
+        !quality.won
+            || root.prior_battle_hp_lost
+                + (quality.projected_battle_hp_lost - root.initial_cumulative_hp_lost).max(0)
+                > 0
+            || quality.strategic_hp_deficit > 0
+            || victory.optional_paid_potion_count > 0
+            || quality.death_save_use_count > 0
+            || victory_has_theft_or_strategy_upside(victory, root)
+    })
+}
+
+fn has_turn_boundary_rollout_time(budget_ms: u64, elapsed_ms: u64) -> bool {
+    budget_ms == 0 || budget_ms.saturating_sub(elapsed_ms) >= 150
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_beam_pass(
     root: &BattleState,
@@ -5121,8 +5153,19 @@ fn run_beam_pass_with_resources_inner(
     let mut best_victory_clean_zero_cost = false;
 
     const MAX_ACTIONS_PER_TURN: usize = 64;
+    const MAX_NORMAL_BEAM_WIDTH: usize = 640;
     let max_turns = policy.max_turns.max(1);
     let beam_width = profile.beam_width.max(1);
+    let round_width_limit = beam_width.max(MAX_NORMAL_BEAM_WIDTH);
+    let early_mid_turn_width = beam_width
+        .saturating_add(beam_width / 4)
+        .min(round_width_limit);
+    let early_boundary_width = beam_width
+        .saturating_add(beam_width / 2)
+        .min(round_width_limit);
+    let keep_width = |layer, tracker: &FinalPlanTracker| {
+        layer <= 2 && keep_early_beam_width(tracker.best_hard.as_ref(), &root_baseline)
+    };
     let check_theft = policy.theft_policy == SolverTheftPolicy::PreserveResources;
 
     #[inline]
@@ -6296,10 +6339,15 @@ fn run_beam_pass_with_resources_inner(
                     scratches,
                     accepted: accepted_mid_turn,
                 };
+                let mid_turn_width = if keep_width(turn_layer, &terminal_tracker) {
+                    early_mid_turn_width
+                } else {
+                    beam_width
+                };
                 BeamRetentionPolicy::prune_with_source_into(
                     &cand_source,
                     mid_turn_ords,
-                    beam_width,
+                    mid_turn_width,
                     profile.potion_free_beam_width,
                     profile.potion_beam_width,
                     &root_baseline,
@@ -6383,10 +6431,15 @@ fn run_beam_pass_with_resources_inner(
         }
 
         // Bounded StandPat EndTurn flush when a turn ended with mid-turn nodes still active
+        let stand_pat_boundary_width = if keep_width(turn_layer, &terminal_tracker) {
+            early_boundary_width
+        } else {
+            beam_width
+        };
         let need_stand_pat = !hp_target_reached
             && !cancel.load(Ordering::Relaxed)
             && !active_frontier.is_empty()
-            && ((next_turn_candidates.len() < beam_width && !aborted_limit)
+            && ((next_turn_candidates.len() < stand_pat_boundary_width && !aborted_limit)
                 || (!has_victory
                     && latest_completed_turn_nodes.is_empty()
                     && next_turn_candidates.is_empty()));
@@ -6686,13 +6739,37 @@ fn run_beam_pass_with_resources_inner(
             }
         }
 
-        let has_time_for_rollout = profile.soft_time_budget_ms == 0
-            || (started.elapsed().as_millis() as u64) < profile.soft_time_budget_ms;
+        let best_victory = terminal_tracker
+            .best_hard
+            .as_ref()
+            .filter(|candidate| candidate.quality.won);
+        let victory_has_upside = keep_early_beam_width(best_victory, &root_baseline);
+        let rollout_boundary_width = if turn_layer <= 2 && victory_has_upside {
+            early_boundary_width
+        } else {
+            beam_width
+        };
+        let needs_boundary_prune = next_turn_candidates.len() > rollout_boundary_width;
+        let run_non_prune_rollout = best_victory
+            .is_none_or(|victory| victory_has_theft_or_strategy_upside(victory, &root_baseline))
+            || (options.prefer_potion_buckets && victory_has_upside);
+        let has_time_for_rollout = has_turn_boundary_rollout_time(
+            profile.soft_time_budget_ms,
+            started.elapsed().as_millis() as u64,
+        );
         let ran_rollout = if options.rollout_horizon_turns > 0
             && !cancel.load(Ordering::Relaxed)
             && has_time_for_rollout
+            && (needs_boundary_prune || run_non_prune_rollout)
         {
-            let shortlist_cap = (beam_width * 2).min(next_turn_candidates.len());
+            let shortlist_limit = if needs_boundary_prune {
+                rollout_boundary_width.saturating_mul(2)
+            } else if options.prefer_potion_buckets {
+                rollout_boundary_width.max(64)
+            } else {
+                32
+            };
+            let shortlist_cap = shortlist_limit.min(next_turn_candidates.len());
             if next_turn_candidates.len() > shortlist_cap {
                 BeamRetentionPolicy::prune_with_source_into(
                     arena,
@@ -6882,9 +6959,14 @@ fn run_beam_pass_with_resources_inner(
                     completed.push(final_nid);
                 }
             }
-            std::mem::swap(&mut next_turn_candidates, &mut shortlist_buf);
+            let use_rollout_scores = needs_boundary_prune
+                || (options.prefer_potion_buckets
+                    && shortlist_buf.len() == next_turn_candidates.len());
+            if needs_boundary_prune {
+                std::mem::swap(&mut next_turn_candidates, &mut shortlist_buf);
+            }
             shortlist_buf.clear();
-            true
+            use_rollout_scores
         } else {
             false
         };
@@ -6903,10 +6985,15 @@ fn run_beam_pass_with_resources_inner(
             }
         }
 
+        let boundary_width = if keep_width(turn_layer, &terminal_tracker) {
+            early_boundary_width
+        } else {
+            beam_width
+        };
         BeamRetentionPolicy::prune_with_source_into(
             arena,
             &next_turn_candidates,
-            beam_width,
+            boundary_width,
             profile.potion_free_beam_width,
             profile.potion_beam_width,
             &root_baseline,
@@ -10207,5 +10294,142 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn early_width_stays_wide_until_the_current_win_is_clean() {
+        use crate::eval::{GrowthOpportunityTargets, RelicCounterId, RelicCounterTarget};
+
+        let mut root = RootEvalBaseline {
+            initial_player_hp: 10,
+            initial_player_max_hp: 10,
+            initial_cumulative_hp_lost: 3,
+            ..Default::default()
+        };
+        let mut fast_eval = StoredFastEval {
+            player_hp: 10,
+            projected_player_hp: 10,
+            player_max_hp: 10,
+            cumulative_hp_lost: 3,
+            ..Default::default()
+        };
+        fast_eval.set_won(true);
+        let mut arena = NodeArena::default();
+        let id = arena.push_node(SearchNode {
+            fast_eval,
+            action_count: 1,
+            ..Default::default()
+        });
+        let mut victories = FinalPlanTracker::new(&root, SolverPotionPolicy::Smart, None, 0);
+        victories.observe_node(&arena, id, &root);
+        let clean = victories.best_hard.unwrap();
+        assert!(keep_early_beam_width(None, &root));
+        assert!(!keep_early_beam_width(Some(&clean), &root));
+
+        let mut candidate = clean;
+        candidate.quality.won = false;
+        assert!(keep_early_beam_width(Some(&candidate), &root));
+        candidate = clean;
+        candidate.quality.projected_battle_hp_lost += 1;
+        assert!(keep_early_beam_width(Some(&candidate), &root));
+        root.prior_battle_hp_lost = 1;
+        assert!(keep_early_beam_width(Some(&clean), &root));
+        root.prior_battle_hp_lost = 0;
+        candidate = clean;
+        candidate.quality.strategic_hp_deficit = 1;
+        assert!(keep_early_beam_width(Some(&candidate), &root));
+        candidate = clean;
+        candidate.optional_paid_potion_count = 1;
+        assert!(keep_early_beam_width(Some(&candidate), &root));
+        candidate = clean;
+        candidate.quality.death_save_use_count = 1;
+        assert!(keep_early_beam_width(Some(&candidate), &root));
+
+        candidate = clean;
+        candidate.quality.outstanding_stolen_resource = 1;
+        assert!(!keep_early_beam_width(Some(&candidate), &root));
+        root.theft_policy = SolverTheftPolicy::PreserveResources;
+        assert!(keep_early_beam_width(Some(&candidate), &root));
+        candidate = clean;
+        candidate.quality.forfeits_encounter_gold = true;
+        assert!(keep_early_beam_width(Some(&candidate), &root));
+
+        candidate = clean;
+        root.effective_has_growth_targets = true;
+        root.growth_opportunity_targets = GrowthOpportunityTargets {
+            required_rewards: GrowthCounters {
+                feed: 1,
+                ..Default::default()
+            },
+            has_targets: true,
+            is_bounded: true,
+        };
+        assert!(keep_early_beam_width(Some(&candidate), &root));
+        candidate.rare.growth_rewards.feed = 1;
+        assert!(!keep_early_beam_width(Some(&candidate), &root));
+        root.active_relic_targets.push(RelicCounterTarget {
+            id: RelicCounterId::HappyFlower,
+            minimum: 1,
+            maximum: 1,
+            hp_allowance: 0,
+            period: 3,
+            priority: 1,
+        });
+        candidate.rare.relic_eval.target_mask = 1;
+        assert!(keep_early_beam_width(Some(&candidate), &root));
+        candidate.rare.relic_eval.satisfied_mask = 1;
+        assert!(!keep_early_beam_width(Some(&candidate), &root));
+    }
+
+    #[test]
+    fn early_width_uses_the_cleaner_of_equally_valuable_wins() {
+        let root = RootEvalBaseline {
+            initial_player_hp: 10,
+            initial_player_max_hp: 10,
+            initial_cumulative_hp_lost: 3,
+            ..Default::default()
+        };
+        let mut arena = NodeArena::default();
+        let mut add_win = |turn: i16, hp_lost: i16, potion_count: u8| {
+            let mut fast_eval = StoredFastEval {
+                player_hp: 10,
+                projected_player_hp: 10,
+                player_max_hp: 10,
+                cumulative_hp_lost: 3 + hp_lost,
+                ..Default::default()
+            };
+            fast_eval.set_won(true);
+            fast_eval.set_combat_ended_turn(Some(i32::from(turn)));
+            arena.push_node(SearchNode {
+                fast_eval,
+                action_count: 1,
+                potion_count,
+                turn,
+                ..Default::default()
+            })
+        };
+        let later_clean = add_win(8, 0, 0);
+        let earlier_damaged = add_win(7, 1, 0);
+        let earlier_free_potion = add_win(7, 0, 1);
+        for earlier in [earlier_damaged, earlier_free_potion] {
+            for wins in [[earlier, later_clean], [later_clean, earlier]] {
+                let mut tracker = FinalPlanTracker::new(&root, SolverPotionPolicy::Smart, None, 0);
+                for id in wins {
+                    tracker.observe_node(&arena, id, &root);
+                }
+                let winner = tracker.best_hard.as_ref().expect("a qualified win");
+                assert!(!keep_early_beam_width(Some(winner), &root));
+                assert_eq!(winner.node_id, later_clean);
+            }
+        }
+    }
+
+    #[test]
+    fn turn_boundary_rollout_requires_at_least_150_ms_remaining() {
+        assert!(has_turn_boundary_rollout_time(500, 349));
+        assert!(has_turn_boundary_rollout_time(500, 350));
+        assert!(!has_turn_boundary_rollout_time(500, 351));
+        assert!(!has_turn_boundary_rollout_time(500, 501));
+        assert!(has_turn_boundary_rollout_time(0, 501));
     }
 }

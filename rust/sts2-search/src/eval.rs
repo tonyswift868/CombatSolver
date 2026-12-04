@@ -4638,7 +4638,7 @@ pub(crate) fn cmp_eval_cand(
         - (a.net_potion_opportunity_cost_centi as i64);
     let b_v = (b.net_persistent_hp_delta_centi as i64)
         - (b.net_potion_opportunity_cost_centi as i64);
-    b.forced_uses_satisfied
+    let common_order = b.forced_uses_satisfied
         .cmp(&a.forced_uses_satisfied)
         .then_with(|| b.forced_use_count.cmp(&a.forced_use_count))
         .then_with(|| b.quality.won.cmp(&a.quality.won))
@@ -4670,7 +4670,26 @@ pub(crate) fn cmp_eval_cand(
             b.quality
                 .growth_reward_count
                 .cmp(&a.quality.growth_reward_count)
-        })
+        });
+
+    if a.quality.won && b.quality.won {
+        // Match HotRouteQuality so the chosen victory also agrees on when to narrow the beam.
+        return common_order
+            .then_with(|| {
+                let victory_key = |quality: &RouteQuality| {
+                    (
+                        quality.projected_battle_hp_lost,
+                        quality.projected_battle_potion_count,
+                        quality.combat_ended_turn.unwrap_or(i32::MAX),
+                        quality.enemy_hp,
+                    )
+                };
+                victory_key(&a.quality).cmp(&victory_key(&b.quality))
+            })
+            .then_with(|| RouteQualityPolicy::compare_score(a.quality.score, b.quality.score));
+    }
+
+    common_order
         .then_with(|| {
             if !a.quality.won && !a.quality.survives && !b.quality.won && !b.quality.survives {
                 b.turn.cmp(&a.turn)
