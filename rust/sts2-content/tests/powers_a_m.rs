@@ -1351,3 +1351,51 @@ fn w0b_wired_lifecycle_choices_and_commands_end_to_end() {
         .all(|p| p.id != PowerId::MagicBombPower));
 }
 
+#[test]
+fn hellraiser_second_stratagem_prompt_must_suspend_offering_again() {
+    let content = Sts2Content;
+    let deck = [
+        CardId::Offering,
+        CardId::PommelStrike,
+        CardId::DefendIronclad,
+        CardId::StrikeIronclad,
+    ];
+    let (mut state, player, _) = build_test_battle(CharacterId::Ironclad, &deck, 48);
+    CombatEngine::start_combat(&mut state, &content).unwrap();
+    for (handle, pile) in [
+        (CardHandle(1), PileType::Hand),
+        (CardHandle(2), PileType::Draw),
+        (CardHandle(3), PileType::Discard),
+        (CardHandle(4), PileType::Discard),
+    ] {
+        if state.card(handle).unwrap().pile != pile {
+            card_pile::add_sync(&mut state, handle, pile, sts2_types::CardPilePosition::Bottom);
+        }
+    }
+    for power_id in [PowerId::HellraiserPower, PowerId::StratagemPower] {
+        power::apply(&mut state, &content, power_id, player, Dec::ONE, Some(player), None).unwrap();
+    }
+
+    let first =
+        CombatEngine::play_card(&mut state, &content, CardHandle(1), None, &mut SmallVec::new())
+            .unwrap();
+    let StepOutcome::NeedsChoice(first_prompt) = first else {
+        panic!("first shuffle must suspend Offering, got {first:?}");
+    };
+    assert_eq!(first_prompt.source_id, "POWER.STRATAGEM_POWER");
+    let defend = first_prompt.candidates.iter().position(|&h| h == CardHandle(3)).unwrap();
+
+    let second = CombatEngine::resume_choice(&mut state, &content, &[defend]).unwrap();
+    let StepOutcome::NeedsChoice(second_prompt) = second else {
+        panic!("second shuffle must also suspend Offering, got {second:?}");
+    };
+    assert_eq!(second_prompt.source_id, "POWER.STRATAGEM_POWER");
+    assert_eq!(state.card(CardHandle(1)).unwrap().pile, PileType::Play);
+    let pommel = second_prompt.candidates.iter().position(|&h| h == CardHandle(2)).unwrap();
+
+    let outcome = CombatEngine::resume_choice(&mut state, &content, &[pommel]).unwrap();
+    assert!(matches!(outcome, StepOutcome::Completed));
+    assert!(state.pending.is_none());
+    assert!(state.player.hand.contains(&CardHandle(2)));
+    assert_eq!(state.card(CardHandle(1)).unwrap().pile, PileType::Exhaust);
+}
