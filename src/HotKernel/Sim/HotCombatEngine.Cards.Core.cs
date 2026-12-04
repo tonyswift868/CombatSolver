@@ -1325,7 +1325,10 @@ internal static partial class HotCombatEngine
                         DiscardCardsAndDraw(ref s, ref cold, rules, scratch, pickedUids[..pickedCount], drawCount: 0);
                 }
                 if (!scratch.NeedsChoice && !IsOverOrEnding(in s))
-                    GenerateShivsToHand(ref s, ref cold, rules, scratch, GetNamedVarInt(in playedCard, def, "Shivs", 2), upgraded: upgrade > 0, inky: false);
+                {
+                    int count = GetLiveNamedVarInt(in s, s.PlayStart + playOffsetInPlay, in playedCard, def, "Shivs", 2);
+                    GenerateShivsFromPlayedCard(ref s, ref cold, rules, scratch, count, playedCard.CardUid);
+                }
                 break;
             }
 
@@ -1542,7 +1545,7 @@ internal static partial class HotCombatEngine
                     if (scratch.NeedsChoice)
                         return;
                     if (!IsOverOrEnding(in s))
-                        GenerateShivsToHand(ref s, ref cold, rules, scratch, cap, upgraded: upgrade > 0, inky: false);
+                        GenerateShivsFromPlayedCard(ref s, ref cold, rules, scratch, cap, playedCard.CardUid);
                 }
                 break;
             }
@@ -3031,6 +3034,38 @@ internal static partial class HotCombatEngine
             ? s.PlayStart + playOffsetInPlay
             : -1;
         return GainBlockInternal(ref s, ref cold, rules, scratch, targetSlot: 0, baseAmount: baseAmount, isCardBlock: true, cardIdx: cardIdx, cardDefId: cardDefId);
+    }
+
+    private static void GenerateShivsFromPlayedCard(
+        ref CombatHotState s,
+        ref HotColdSidecar? cold,
+        HotRules rules,
+        HotExecScratch scratch,
+        int count,
+        ushort playedUid)
+    {
+        ushort shivId = rules.GetCardDefId(HotCustomCardId.Shiv);
+        if (shivId == 0 || count <= 0)
+            return;
+
+        Span<ushort> generatedUids = count <= HotLimits.MaxStackAllocElements
+            ? stackalloc ushort[count]
+            : new ushort[count];
+        int generatedCount = 0;
+        for (int i = 0; i < count; i++)
+        {
+            int idx = AddGeneratedFixedCard(ref s, ref cold, rules, scratch, shivId, HotPileKind.Hand);
+            if (idx >= 0)
+                generatedUids[generatedCount++] = s.Cards[idx].CardUid;
+        }
+
+        // Native reads IsUpgraded after CreateInHand, including the generation hooks.
+        int playedIdx = RefreshCardIdxByUid(in s, s.PlayStart, playedUid);
+        if (playedIdx < 0 || s.Cards[playedIdx].UpgradeLevel == 0)
+            return;
+
+        foreach (ushort uid in generatedUids[..generatedCount])
+            UpgradeCard(ref s, rules, RefreshCardIdxByUid(in s, -1, uid), ref cold);
     }
 
     internal static void GenerateShivsToHand(

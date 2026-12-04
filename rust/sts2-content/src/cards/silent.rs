@@ -707,7 +707,7 @@ pub fn on_play(
                     if !selected.is_empty() {
                         card_cmd::discard_batch(state, content, &selected)?;
                     }
-                    create_shivs_in_hand(state, content, owner, 2, upg, false)?;
+                    create_shivs_from_played_card(state, content, owner, 2, ctx.card)?;
                     Ok(CardPlayOutcome::default())
                 }
                 SelectResult::NeedsChoice(req) => Ok(CardPlayOutcome::with_choice(req, 1)),
@@ -1006,7 +1006,7 @@ pub fn on_play(
             if !hand.is_empty() {
                 card_cmd::discard_batch(state, content, &hand)?;
             }
-            create_shivs_in_hand(state, content, owner, count, upg, false)?;
+            create_shivs_from_played_card(state, content, owner, count, ctx.card)?;
             Ok(CardPlayOutcome::default())
         }
         CardId::Strangle => {
@@ -1129,7 +1129,6 @@ pub fn on_play_resume(
     let card = *state
         .card(ctx.card)
         .ok_or_else(|| KernelError::InvalidState("missing card".to_owned()))?;
-    let upg = card.upgrade_level > 0;
     let owner = state.player.creature_handle;
     match card.id {
         CardId::Acrobatics | CardId::DaggerThrow | CardId::Prepared | CardId::Survivor => {
@@ -1142,7 +1141,7 @@ pub fn on_play_resume(
             if !selected.is_empty() {
                 card_cmd::discard_batch(state, content, selected)?;
             }
-            create_shivs_in_hand(state, content, owner, 2, upg, false)?;
+            create_shivs_from_played_card(state, content, owner, 2, ctx.card)?;
             Ok(CardPlayOutcome::default())
         }
         CardId::HandTrick => {
@@ -1160,6 +1159,32 @@ pub fn on_play_resume(
             card.id.model_id_str().to_owned(),
         )),
     }
+}
+
+fn create_shivs_from_played_card(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+    owner: CreatureHandle,
+    count: usize,
+    source: CardHandle,
+) -> Result<(), KernelError> {
+    if count == 0 || hooks::is_over_or_ending(state) {
+        return Ok(());
+    }
+    let mut created = SmallVec::<[CardHandle; 8]>::new();
+    for _ in 0..count {
+        created.push(card_pile::add_generated_card_to_combat(
+            state, content, CardId::Shiv, PileType::Hand, CardPilePosition::Bottom, 0, Some(owner),
+        )?);
+    }
+
+    // Native reads IsUpgraded after CreateInHand, including the generation hooks.
+    if state.card(source).is_some_and(|card| card.upgrade_level > 0) {
+        for shiv in created {
+            card_cmd::upgrade(state, content, shiv)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn on_upgrade(state: &mut BattleState, card: CardHandle) -> Result<(), KernelError> {
