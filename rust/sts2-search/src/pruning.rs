@@ -60,7 +60,7 @@ pub(crate) struct PruneKey {
     energy: u8,
     potion_mask: u16,
     potion_cost: i16,
-    forced_match_count: u8,
+    forced_match_mask: u64,
     optional_paid: u8,
     explicit_potions: u8,
     theft_lost: bool,
@@ -143,7 +143,7 @@ impl PruneKey {
             energy,
             potion_mask,
             potion_cost,
-            forced_match_count: (forced_used_mask & root.all_forced_potion_mask).count_ones() as u8,
+            forced_match_mask: forced_used_mask & root.all_forced_potion_mask,
             optional_paid,
             explicit_potions,
             theft_lost,
@@ -1625,6 +1625,7 @@ impl RetentionPolicy {
             if a.theft_lost > b.theft_lost
                 || a.forfeits_gold > b.forfeits_gold
                 || a_stolen > b_stolen
+                || a.outstanding_stolen > b.outstanding_stolen
             {
                 return false;
             }
@@ -1633,10 +1634,10 @@ impl RetentionPolicy {
                 || a_stolen < b_stolen;
         }
         if self.forced {
-            if a.forced_match_count < b.forced_match_count {
+            if (a.forced_match_mask & b.forced_match_mask) != b.forced_match_mask {
                 return false;
             }
-            strictly_better |= a.forced_match_count > b.forced_match_count;
+            strictly_better |= a.forced_match_mask != b.forced_match_mask;
         }
         if self.require_explicit {
             if b.explicit_potions > 0 && a.explicit_potions == 0 {
@@ -2198,6 +2199,43 @@ mod tests {
             &mut arena, &ids, 16, None, None, &root, false, false, false, false, false,
         );
         assert_eq!(kept.len(), 16);
+    }
+
+    #[test]
+    fn pareto_protects_forced_directives_and_recoverable_theft() {
+        let mut arena = NodeArena::default();
+        let root = RootEvalBaseline {
+            all_forced_potion_mask: 3,
+            theft_policy: SolverTheftPolicy::PreserveResources,
+            ..Default::default()
+        };
+        let mut better = SearchNode {
+            beam_rank_score: 200.0,
+            forced_used_mask: 2,
+            ..Default::default()
+        };
+        better.fast_eval.outstanding_stolen = 10;
+        let a = arena.push_node(better);
+        let b = arena.push_node(SearchNode {
+            beam_rank_score: 100.0,
+            forced_used_mask: 1,
+            ..Default::default()
+        });
+        let policy = RetentionPolicy {
+            turn_boundary: false,
+            preserve_theft: true,
+            growth: false,
+            relic: false,
+            forced: true,
+            require_explicit: false,
+        };
+        let b = arena.build_prune_entry(b, &root, false);
+        let mut a = arena.build_prune_entry(a, &root, false);
+        assert!(!policy.dominates(&a, &b));
+        a.forced_match_mask = 3;
+        assert!(!policy.dominates(&a, &b));
+        a.outstanding_stolen = 0;
+        assert!(policy.dominates(&a, &b));
     }
 
     #[test]

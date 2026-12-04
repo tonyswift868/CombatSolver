@@ -115,7 +115,13 @@ fn dev06_t3_retains_the_same_candidates_as_csharp() {
                 boundary,
                 false,
             );
-            let selected: BTreeSet<_> = selected.iter().map(|id| id.0 as usize).collect();
+            let selected_order: Vec<_> = selected.iter().map(|id| id.0 as usize).collect();
+            assert_eq!(
+                &selected_order, expected,
+                "T3 step {} boundary={boundary} selection order",
+                pool.step
+            );
+            let selected: BTreeSet<_> = selected_order.into_iter().collect();
             let expected: BTreeSet<_> = expected.iter().copied().collect();
             eprintln!(
                 "T3 step {} boundary={boundary}: {} / {} seats. Includes #264: {}, #233: {}",
