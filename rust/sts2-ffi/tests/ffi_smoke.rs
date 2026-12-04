@@ -1368,4 +1368,12 @@ fn show_off_copies_share_keys_until_their_originals_differ() {
     );
     assert_eq!(key_pair(&state), (false, false));
     assert_ne!(card_equiv_key(&mut state, &Sts2Content, first), card_equiv_key(&mut state, &Sts2Content, second));
+
+    let mut cached = state.clone();
+    assert!(cached.cards_are_contiguous());
+    Arc::make_mut(&mut cached.static_ctx).set_root_initial_cards(&cached.cards, &cached.player);
+    cached.card_meta_dirty.0.fill(0);
+    cached.deck_dirty.0 = false;
+    assert_eq!(hash_canonical_key(&cached), hash_canonical_key(&state));
+    assert_eq!(key_pair(&cached), (false, false));
 }

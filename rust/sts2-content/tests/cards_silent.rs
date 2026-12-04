@@ -645,6 +645,9 @@ fn echoing_slash_the_hunt_bullet_time_expose_burst_memento_precise_cut_finisher_
         sts2_kernel::ordering::resolve_energy_cost(&mut bts, &Sts2Content, bth[1]).unwrap(),
         0
     );
+    let skewer = bts.card(bth[2]).unwrap();
+    assert!(skewer.temp_cost_override_this_turn_or_until_played.is_none());
+    assert!(bts.card_ext(skewer.ext_index).is_none_or(|ext| ext.temporary_star_costs.is_empty()));
     assert_eq!(power_amt(&bts, bts.player.creature_handle, PowerId::NoDrawPower), 1);
 
     // Expose removes block + Artifact, applies Vulnerable
