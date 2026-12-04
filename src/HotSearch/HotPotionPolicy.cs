@@ -332,15 +332,9 @@ internal static class HotPotionPolicy
     }
 
     /// <summary>
-    /// Single unified net opportunity cost in centi-HP (<c>100 = 1.00 Persistent HP</c>) shared identically
-    /// by <see cref="HotRouteQuality"/>, <see cref="HotEvaluator"/>, <see cref="HotIncumbentBound"/>, and
-    /// <see cref="HotSearchCoordinator"/>.
-    /// Transparent fixed-threshold pricing (no hidden low-HP or Elite/Boss multipliers):
-    /// - Forced / Token / PetrifiedToad Rock / combat-generated = <c>0</c>.
-    /// - Paid optional root potions = user-configured Standard/Elevated/High (or Ambergris <c>max(High, 40% MaxHp)</c>).
-    /// - Final Boss (<see cref="BossHpRelief.RunEnding"/>) = tiny <c>0.50 HP</c> tie-break per paid potion.
-    /// - Full-belt replacement credit subtracted ONCE per freed slot (PredictPotionReward exact cost, or
-    ///   WhiteBeastStatue deterministic Standard credit, plus Alchemize slot refill without double-counting).
+    /// Converts accumulated potion spending to centi-HP.
+    /// A run-ending boss uses a <c>0.50 HP</c> tie-break per paid potion instead.
+    /// The final inventory and replacement credits come from <see cref="InventoryCreditHp"/>.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int ComputeNetPotionOpportunityCostCenti(
