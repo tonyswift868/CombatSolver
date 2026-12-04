@@ -37,8 +37,9 @@ use crate::portfolio::{
     SolverSearchProfile,
 };
 use crate::pruning::{
-    BeamRetentionPolicy, ClosureCertificate, FrozenIncumbentBound, PrimaryIncumbentBucket,
-    PrimaryIncumbentTable, PrimarySearchIncumbent, PruneEvaluation, PruneKey, PruneScratch, potion_bucket_count, PruneSource,
+    BeamRetentionPolicy, ClosureCertificate, ContinuationKey, FrozenIncumbentBound, PackedContinuation,
+    PrimaryIncumbentBucket, PrimaryIncumbentTable, PrimarySearchIncumbent, PruneEvaluation,
+    PruneKey, PruneScratch, PruneSource, RetentionOptions, potion_bucket_count,
 };
 use crate::rollout::{
     encode_choice_probe_rank_score, evaluate_choice_probe_in_place,
@@ -161,6 +162,8 @@ struct ActionTask {
 struct PassSearchOptions {
     allow_paid_optional_potions: bool,
     prefer_potion_buckets: bool,
+    relax_potion_reserve: bool,
+    retain_distinct_continuations: bool,
     eval_mode: EvalMode,
     early_turn_scout_depth: i32,
     boss_tempo_scout_turns: i32,
@@ -172,10 +175,21 @@ impl Default for PassSearchOptions {
         Self {
             allow_paid_optional_potions: true,
             prefer_potion_buckets: false,
+            relax_potion_reserve: false,
+            retain_distinct_continuations: false,
             eval_mode: EvalMode::Balanced,
             early_turn_scout_depth: 0,
             boss_tempo_scout_turns: 0,
             rollout_horizon_turns: 0,
+        }
+    }
+}
+
+impl PassSearchOptions {
+    fn retention<'a>(&self, turn_layer: i32, key: &'a ContinuationKey<'a>) -> RetentionOptions<'a> {
+        RetentionOptions {
+            continuation_key: self.retain_distinct_continuations.then_some(key),
+            relaxed_potion_turn: self.relax_potion_reserve.then_some(turn_layer),
         }
     }
 }
@@ -471,6 +485,34 @@ struct PassResources {
 struct WorkerCandidateSource<'a> {
     scratches: &'a [WorkerScratch],
     accepted: &'a [AcceptedMidTurn],
+}
+
+impl WorkerCandidateSource<'_> {
+    fn continuation(&self, id: NodeId) -> PackedContinuation<'_> {
+        let accepted = &self.accepted[id.0 as usize];
+        let worker = &self.scratches[accepted.w_idx as usize];
+        let candidate = &worker.candidates[accepted.c_idx as usize];
+        PackedContinuation {
+            hash: candidate.state_hash,
+            bytes: worker.slab.get(candidate.state_slab_idx, candidate.state_off, candidate.state_len),
+            used_potion_slots: candidate.used_potion_slot_mask,
+            forced_uses: candidate.forced_used_mask,
+        }
+    }
+}
+
+fn node_continuation<'a>(
+    states: &'a MainStateArena,
+    arena: &NodeArena,
+    id: NodeId,
+) -> PackedContinuation<'a> {
+    let node = arena.get(id);
+    PackedContinuation {
+        hash: node.state_hash,
+        bytes: if node.state_handle.len == 0 { &[] } else { states.get(node.state_handle) },
+        used_potion_slots: node.used_potion_slot_mask,
+        forced_uses: node.forced_used_mask,
+    }
 }
 
 impl PruneSource for WorkerCandidateSource<'_> {
@@ -5989,7 +6031,7 @@ fn run_beam_pass_with_resources_inner(
             {
                 let shortlist_cap = next_step_candidates.len().min(beam_width * 2);
                 if next_step_candidates.len() > shortlist_cap {
-                    BeamRetentionPolicy::prune_wave_full_into(
+                    BeamRetentionPolicy::prune_with_source_into(
                         arena,
                         &next_step_candidates,
                         shortlist_cap,
@@ -6001,6 +6043,7 @@ fn run_beam_pass_with_resources_inner(
                         false,
                         false,
                         false,
+                        options.retention(0, &|id| node_continuation(step_arena, arena, id)),
                         active_pool,
                         &mut shortlist_buf,
                         prune_scratch,
@@ -6158,7 +6201,7 @@ fn run_beam_pass_with_resources_inner(
                 shortlist_buf.clear();
                 use_setup_rollout = true;
             }
-            BeamRetentionPolicy::prune_wave_full_into(
+            BeamRetentionPolicy::prune_with_source_into(
                 arena,
                 &next_step_candidates,
                 beam_width,
@@ -6170,6 +6213,7 @@ fn run_beam_pass_with_resources_inner(
                 false,
                 false,
                 use_setup_rollout,
+                options.retention(0, &|id| node_continuation(step_arena, arena, id)),
                 active_pool,
                 &mut current_turn_frontier,
                 prune_scratch,
@@ -6374,6 +6418,7 @@ fn run_beam_pass_with_resources_inner(
                     options.prefer_potion_buckets,
                     false,
                     false,
+                    options.retention(turn_layer, &|id| cand_source.continuation(id)),
                     active_pool,
                     surviving_ords,
                     prune_scratch,
@@ -6760,7 +6805,7 @@ fn run_beam_pass_with_resources_inner(
         {
             let shortlist_cap = (beam_width * 2).min(next_turn_candidates.len());
             if next_turn_candidates.len() > shortlist_cap {
-                BeamRetentionPolicy::prune_wave_with_rollout_into(
+                BeamRetentionPolicy::prune_with_source_into(
                     arena,
                     &next_turn_candidates,
                     shortlist_cap,
@@ -6770,7 +6815,11 @@ fn run_beam_pass_with_resources_inner(
                     profile.second_rank_band,
                     profile.aggressive_power_commitment,
                     options.prefer_potion_buckets,
+                    true,
                     false,
+                    options.retention(turn_layer, &|id| {
+                        node_continuation(turn_staging_arena, arena, id)
+                    }),
                     active_pool,
                     &mut shortlist_buf,
                     prune_scratch,
@@ -6966,7 +7015,7 @@ fn run_beam_pass_with_resources_inner(
             }
         }
 
-        BeamRetentionPolicy::prune_wave_with_rollout_into(
+        BeamRetentionPolicy::prune_with_source_into(
             arena,
             &next_turn_candidates,
             beam_width,
@@ -6976,7 +7025,9 @@ fn run_beam_pass_with_resources_inner(
             profile.second_rank_band,
             profile.aggressive_power_commitment,
             options.prefer_potion_buckets,
+            true,
             ran_rollout,
+            options.retention(turn_layer, &|id| node_continuation(turn_staging_arena, arena, id)),
             active_pool,
             &mut current_turn_frontier,
             prune_scratch,
@@ -8510,6 +8561,7 @@ fn run_adaptive_stage(
             early_turn_scout_depth: 0,
             boss_tempo_scout_turns: 0,
             rollout_horizon_turns,
+            ..Default::default()
         },
         None,
         resources,
@@ -8640,6 +8692,7 @@ fn run_adaptive_stage(
                     early_turn_scout_depth: 0,
                     boss_tempo_scout_turns: 0,
                     rollout_horizon_turns,
+                    ..Default::default()
                 },
                 None,
                 resources,
@@ -9055,7 +9108,89 @@ fn solve_beam_or_portfolio(
             }
         }
 
-        return Ok(selected_best.expect("adaptive stages produced no output"));
+        let mut selected = selected_best.expect("adaptive stages produced no output");
+        if !selected.won && smart_mode && root_baseline_info.paid_optional_potion_count > 0 {
+            const RESCUE_NODES_PER_PASS: usize = 520_000;
+            let total_node_ceiling = if is_default_adaptive_profile {
+                usize::MAX
+            } else {
+                profile.max_expanded_nodes
+            };
+            let mut wide = profile.clone();
+            wide.beam_width = 640;
+            wide.max_card_branches_per_node = 128;
+            wide.max_pile_choice_branches_per_action = 36;
+            wide.max_hand_choice_branches_per_action = 48;
+            for (allow_paid, retain_distinct_continuations) in
+                [(false, false), (true, false), (true, true)]
+            {
+                if cancel.load(Ordering::Relaxed)
+                    || (selected.won
+                        && selected.survives
+                        && selected.death_save_use_count == 0
+                        && (!check_theft
+                            || (selected.outstanding_stolen == 0 && !selected.forfeits_gold)))
+                    || (allow_paid
+                        && !should_run_smart_potion_pass(
+                            baseline_zero_potion.as_ref(),
+                            &root_baseline_info,
+                            check_theft,
+                        ))
+                {
+                    break;
+                }
+                wide.max_expanded_nodes = total_node_ceiling
+                    .saturating_sub(*total_expanded)
+                    .min(RESCUE_NODES_PER_PASS);
+                wide.soft_time_budget_ms = profile
+                    .soft_time_budget_ms
+                    .saturating_sub(started.elapsed().as_millis() as u64);
+                if wide.max_expanded_nodes == 0
+                    || (profile.soft_time_budget_ms != 0 && wide.soft_time_budget_ms == 0)
+                {
+                    break;
+                }
+                let mut incumbent = FrozenIncumbentBound::default();
+                let output = run_beam_pass_with_resources(
+                    root,
+                    content,
+                    policy,
+                    &wide,
+                    cert,
+                    incumbent_table,
+                    &mut incumbent,
+                    pool,
+                    cancel,
+                    abort,
+                    progress_cb,
+                    PassSearchOptions {
+                        allow_paid_optional_potions: allow_paid,
+                        prefer_potion_buckets: allow_paid,
+                        relax_potion_reserve: allow_paid,
+                        retain_distinct_continuations,
+                        rollout_horizon_turns: 6,
+                        ..Default::default()
+                    },
+                    None,
+                    resources,
+                )?;
+                *total_expanded += output.expanded_nodes;
+                *total_transitions += output.transition_count;
+                *total_choice_replays += output.choice_replay_attempts;
+                *total_tt_pruned += output.tt_pruned;
+                *total_incumbent_pruned += output.incumbent_pruned;
+                *total_por_pruned += output.por_pruned;
+                if is_better_run_output_with_policy(
+                    &output,
+                    &selected,
+                    Some(policy),
+                    baseline_zero_potion.as_ref(),
+                ) {
+                    selected = output;
+                }
+            }
+        }
+        return Ok(selected);
     }
 
     let started = Instant::now();
