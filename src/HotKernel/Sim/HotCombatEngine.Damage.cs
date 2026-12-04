@@ -582,34 +582,39 @@ internal static partial class HotCombatEngine
         Span<byte> targets = stackalloc byte[HotLimits.MaxEnemies];
         int count = SnapshotLivingEnemies(in s, targets);
         HotDamageSource source = new(dealerSlot, -1, 0, 0, isPoweredAttack, isUnblockable, false);
-        return DealDamageToEnemyTargets(ref s, ref cold, rules, scratch, in source, targets[..count], baseDamage);
+        return DealDamageToEnemyTargets(ref s, ref cold, rules, scratch, in source, targets[..count], baseDamage).Unblocked;
     }
 
-    private static int DealDamageToEnemyTargets(
+    private static (int Unblocked, int LethalHits) DealDamageToEnemyTargets(
         ref CombatHotState s, ref HotColdSidecar? cold, HotRules rules, HotExecScratch scratch,
         in HotDamageSource source, ReadOnlySpan<byte> targets, int baseDamage)
     {
         if (!CanDealDamage(ref s, source.DealerSlot))
-            return 0;
+            return default;
 
         // Enemy receivers do not redirect to player pets.
         Span<HotDamageResult> results = stackalloc HotDamageResult[HotLimits.MaxEnemies];
         int count = 0;
         int unblocked = 0;
+        int lethalHits = 0;
         foreach (byte enemySlot in targets)
         {
             if (scratch.NeedsChoice)
-                return unblocked;
+                return (unblocked, lethalHits);
             int added = SettleDamageTarget(ref s, ref cold, rules, scratch, in source,
                 (byte)(3 + enemySlot), baseDamage, results[count..]);
             if (added > 0)
+            {
                 unblocked += results[count].Unblocked;
+                if (results[count].Killed)
+                    lethalHits++;
+            }
             count += added;
         }
 
         if (!scratch.NeedsChoice)
             FinishDamageHit(ref s, ref cold, rules, scratch, in source, results[..count]);
-        return unblocked;
+        return (unblocked, lethalHits);
     }
 
     internal static int DamageRandomEnemy(

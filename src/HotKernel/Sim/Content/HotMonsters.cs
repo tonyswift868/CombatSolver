@@ -3800,7 +3800,9 @@ internal static class HotMonsters
         for (int r = 0; r < s.RosterCount; r++)
         {
             byte eSlot = s.ActiveEnemyRoster[r];
-            if (HotCombatEngine.GetPowerAmount(in s, (byte)(3 + eSlot), reattachDefId) > 0)
+            // Other lethal results in this batch still need their own death callbacks.
+            if (s.Enemies[eSlot].DeathPhase == HotDeathPhase.Reviving
+                && HotCombatEngine.GetPowerAmount(in s, (byte)(3 + eSlot), reattachDefId) > 0)
                 s.Enemies[eSlot].DeathPhase = HotDeathPhase.PermanentlyDead;
         }
     }

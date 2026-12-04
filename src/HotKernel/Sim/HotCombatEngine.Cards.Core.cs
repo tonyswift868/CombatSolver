@@ -1188,35 +1188,9 @@ internal static partial class HotCombatEngine
                         int waveDmg = curPlayIdx >= 0
                             ? def.GetDamage(s.Cards[curPlayIdx].UpgradeLevel, s.Cards[curPlayIdx].Var0Delta)
                             : baseDmg;
-                        int waveKills = 0;
-                        for (int t = 0; t < targetCount; t++)
-                        {
-                            if ((s.Player.Flags & HotCreatureFlags.Alive) == 0 || scratch.NeedsChoice)
-                                break;
-                            byte enemySlot = targets[t];
-                            if ((s.Enemies[enemySlot].Vital.Flags & HotCreatureFlags.Alive) == 0
-                                || s.Enemies[enemySlot].Vital.CurrentHp <= 0)
-                            {
-                                continue;
-                            }
-                            int hpBefore = s.Enemies[enemySlot].Vital.CurrentHp;
-                            curPlayIdx = RefreshCardIdxByUid(in s, curPlayIdx, cardUid);
-                            int unblocked = DealDamageInternal(ref s, ref cold, rules, scratch, dealerSlot: 0, targetSlot: (byte)(3 + enemySlot), baseDamage: waveDmg, isPoweredAttack: true, isUnblockable: false, cardIdx: curPlayIdx, cardDefId: cardDefId, deferKill: true);
-                            if (unblocked > 0 && (unblocked >= hpBefore || s.Enemies[enemySlot].Vital.CurrentHp <= 0))
-                                waveKills++;
-                        }
-                        for (int t = 0; t < targetCount; t++)
-                        {
-                            if (scratch.NeedsChoice)
-                                break;
-                            byte enemySlot = targets[t];
-                            if ((s.Enemies[enemySlot].Vital.Flags & HotCreatureFlags.Alive) != 0
-                                && s.Enemies[enemySlot].Vital.CurrentHp <= 0)
-                            {
-                                KillCreature(ref s, ref cold, rules, scratch, (byte)(3 + enemySlot), force: false, sourceCardDefId: cardDefId, sourceCardUid: cardUid);
-                            }
-                        }
-                        waves += waveKills;
+                        HotDamageSource source = new(0, curPlayIdx, cardDefId, cardUid, true, false, false);
+                        waves += DealDamageToEnemyTargets(ref s, ref cold, rules, scratch, in source,
+                            targets[..targetCount], waveDmg).LethalHits;
                     }
                     scratch.AttackActive = false;
                     if (!scratch.NeedsChoice)
