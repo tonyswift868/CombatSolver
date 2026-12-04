@@ -793,10 +793,14 @@ internal static class HotPlanMaterializer
         {
             CombatHotState probeState = stateBefore;
             HotColdSidecar? probeCold = coldBefore;
-            _ = HotCombatEngine.Step(ref probeState, ref probeCold, rules, probeScratch, action, choices[..cIdx]);
+            HotStepResult probe = HotCombatEngine.Step(ref probeState, ref probeCold, rules, probeScratch, action, choices[..cIdx]);
+            if (!probe.Executed)
+                throw new InvalidOperationException($"Choice prefix could not replay {action.Kind} at selection {cIdx}.");
+            if (!probe.NeedsChoice)
+                break;
 
             HotChoiceSelection sel = choices[cIdx];
-            HotChoiceKind pendingKind = probeScratch.NeedsChoice ? probeScratch.PendingChoiceKind : sel.Kind;
+            HotChoiceKind pendingKind = probeScratch.PendingChoiceKind;
             ushort sourceCardDefId = probeScratch.PendingChoiceSourceCardDefId;
             PlanChoiceTiming timing = ResolveChoiceTiming(in stateBefore, in probeState, action, timingOverride);
 
