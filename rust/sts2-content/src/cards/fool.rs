@@ -1433,28 +1433,24 @@ pub fn on_play(
             )
             .with_hit_count(2)
             .execute(state, content)?;
-            if !hooks::is_over_or_ending_checked(state, content)? {
-                match from_combat_pile_select(
-                    state,
-                    content,
-                    PileType::Discard,
-                    1,
-                    1,
-                    card.id.model_id_str(),
-                    |_, _| true,
-                    false,
-                    choice_queue,
-                )? {
-                    SelectResult::Selected(selected) => {
-                        if let Some(&picked) = selected.first() {
-                            card_pile::add_sync(state, picked, PileType::Draw, CardPilePosition::Top);
-                        }
-                        Ok(CardPlayOutcome::default())
+            match from_combat_pile_select(
+                state,
+                content,
+                PileType::Discard,
+                1,
+                1,
+                card.id.model_id_str(),
+                |_, _| true,
+                false,
+                choice_queue,
+            )? {
+                SelectResult::Selected(selected) => {
+                    if let Some(&picked) = selected.first() {
+                        card_pile::add_sync(state, picked, PileType::Draw, CardPilePosition::Top);
                     }
-                    SelectResult::NeedsChoice(req) => Ok(CardPlayOutcome::with_choice(req, 1)),
+                    Ok(CardPlayOutcome::default())
                 }
-            } else {
-                Ok(CardPlayOutcome::default())
+                SelectResult::NeedsChoice(req) => Ok(CardPlayOutcome::with_choice(req, 1)),
             }
         }
         CardId::WahSymphony => {
