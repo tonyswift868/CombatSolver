@@ -3199,3 +3199,34 @@ fn unsupported_branch_error_during_expansion_propagates_instead_of_pruning() {
         }
     ));
 }
+
+
+#[test]
+fn outcome_rank_retention_prefers_no_death_save_to_higher_static_score() {
+    let mut arena = NodeArena::default();
+    let root = RootEvalBaseline::default();
+    let mut used_death_save = SearchNode {
+        state_hash: StateHash(1),
+        beam_rank_score: 100.0,
+        ..Default::default()
+    };
+    used_death_save.fast_eval.death_save_use_count = 1;
+    let used_death_save = arena.push_node(used_death_save);
+    let clean = arena.push_node(SearchNode {
+        state_hash: StateHash(2),
+        beam_rank_score: -100.0,
+        ..Default::default()
+    });
+
+    let kept = BeamRetentionPolicy::prune_wave(
+        &mut arena,
+        &[used_death_save, clean],
+        1,
+        None,
+        None,
+        &root,
+        false,
+        false,
+    );
+    assert_eq!(kept, [clean]);
+}
