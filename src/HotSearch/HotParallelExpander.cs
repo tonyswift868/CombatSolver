@@ -48,6 +48,15 @@ internal struct HotChoicePrefix
             Count);
 }
 
+[InlineArray(HotLimits.MaxChoicesPerAction)]
+internal struct HotChoicePositions
+{
+    private ushort _position;
+}
+
+internal readonly record struct HotScreenedChoice(
+    HotChoicePrefix Prefix, long Score, HotChoicePositions Positions, int PickCount, int Order);
+
 [StructLayout(LayoutKind.Sequential)]
 internal struct HotResolvedChoice
 {
@@ -104,6 +113,7 @@ internal sealed class HotExpansionWorkspace : IDisposable
     public readonly HotChoiceSelection[] ChoiceProbeChoiceBuf = new HotChoiceSelection[128];
     public readonly HotChoicePrefix[] ChoiceLayerA = new HotChoicePrefix[TurnSetupChoiceLayerCapacity];
     public readonly HotChoicePrefix[] ChoiceLayerB = new HotChoicePrefix[TurnSetupChoiceLayerCapacity];
+    public readonly List<HotScreenedChoice> ScreenedChoices = new();
     public readonly HotResolvedChoice[] ChoiceResolved = new HotResolvedChoice[TurnSetupChoiceResolvedCapacity];
     public readonly HotHash128[] LocalChoiceTt = new HotHash128[ChoiceTtSize];
     public readonly byte[] LocalChoiceTtUsed = new byte[ChoiceTtSize];
@@ -1976,6 +1986,8 @@ internal sealed class HotParallelExpander : IDisposable
         Span<ushort> screenedDefIds = stackalloc ushort[16];
         int screenedCount = 0;
         bool hasScreenedFilter = false;
+        Span<HotChoicePrefix> greedyPrefixes = stackalloc HotChoicePrefix[HotLimits.MaxChoicesPerAction];
+        int greedyCount = 0;
 
         bool isMultiPick = (firstGroupFlags & HotChoiceGroupFlags.MultiPick) != 0;
         bool isOptional = (firstGroupFlags & HotChoiceGroupFlags.Optional) != 0;
@@ -1991,6 +2003,23 @@ internal sealed class HotParallelExpander : IDisposable
                 shouldScreenFixedK = (!isUnordered && optCount >= 6) || (isUnordered && optCount >= 9);
         }
 
+        Span<ushort> choicePileUids = stackalloc ushort[HotLimits.MaxCards];
+        int choicePileCount = 0;
+        if (isMultiPick && shouldScreenOptional && IsPileChoiceKind(firstKind))
+        {
+            HotPileKind pile = firstKind switch
+            {
+                HotChoiceKind.HandCard => HotPileKind.Hand,
+                HotChoiceKind.DrawPile => HotPileKind.Draw,
+                HotChoiceKind.DiscardPile => HotPileKind.Discard,
+                _ => HotPileKind.Exhaust,
+            };
+            int start = HotPiles.ZoneStart(in ws.WorkingState, pile);
+            choicePileCount = HotPiles.ZoneCount(in ws.WorkingState, pile);
+            for (int i = 0; i < choicePileCount; i++)
+                choicePileUids[i] = ws.WorkingState.Cards[start + i].CardUid;
+        }
+
         if (isMultiPick && (shouldScreenOptional || shouldScreenFixedK))
         {
             hasScreenedFilter = ScreenHighBranchingMultiPick(
@@ -2002,20 +2031,19 @@ internal sealed class HotParallelExpander : IDisposable
                 in policy,
                 in evalLookup,
                 in config,
-                in frozenIncumbent,
                 action,
                 isEndTurnStartPrefix,
                 firstGroupSeq,
                 firstGroupFlags,
                 resolvedCap,
-                nextExplicit,
                 nextOptionalPaid,
                 nextPotionCost,
                 ref optCount,
                 screenedUids,
                 screenedDefIds,
                 out screenedCount,
-                ref resolvedCount);
+                greedyPrefixes,
+                out greedyCount);
             if (hasScreenedFilter)
                 ws.RecordTruncation(HotSearchTruncation.Other);
         }
@@ -2056,8 +2084,55 @@ internal sealed class HotParallelExpander : IDisposable
         // Layer-by-layer BFS over choice sequences (eliminates DFS c_0 fixation and supports
         // exact 1-to-1 multiset bijection via strictly increasing min-class UIDs).
         bool choiceTreeTruncated = false;
-        while (currCount > 0 && resolvedCount < resolvedCap)
+        // Discover the first-group combinations before admitting any completed state.
+        bool collecting = hasScreenedFilter && isOptional;
+        bool collectingGreedy = false;
+        int greedyIndex = 0;
+        int rankedIndex = 0;
+        List<HotScreenedChoice> ranked = ws.ScreenedChoices;
+        ranked.Clear();
+        int netPotionCostCenti = collecting
+            ? HotPotionPolicy.ComputeNetPotionOpportunityCostCenti(nextPotionCost, nextOptionalPaid, in policy)
+            : 0;
+        while (resolvedCount < resolvedCap)
         {
+            if (currCount == 0)
+            {
+                if (collecting && greedyIndex < greedyCount)
+                {
+                    collectingGreedy = true;
+                    currLayer[currCount++] = greedyPrefixes[greedyIndex++];
+                }
+                else
+                {
+                    if (collecting)
+                    {
+                        collecting = false;
+                        collectingGreedy = false;
+                        ranked.Sort(static (a, b) =>
+                        {
+                            int scoreOrder = b.Score.CompareTo(a.Score);
+                            if (scoreOrder != 0)
+                                return scoreOrder;
+                            int sizeOrder = a.PickCount.CompareTo(b.PickCount);
+                            if (sizeOrder != 0)
+                                return sizeOrder;
+                            HotChoicePositions leftPositions = a.Positions;
+                            ReadOnlySpan<ushort> left = leftPositions;
+                            HotChoicePositions rightPositions = b.Positions;
+                            ReadOnlySpan<ushort> right = rightPositions;
+                            int positionOrder = left[..a.PickCount].SequenceCompareTo(right[..b.PickCount]);
+                            return positionOrder != 0 ? positionOrder : a.Order.CompareTo(b.Order);
+                        });
+                    }
+
+                    if (rankedIndex == ranked.Count)
+                        break;
+                    // Finish the current combination's continuation before starting the next.
+                    currLayer[currCount++] = ranked[rankedIndex++].Prefix;
+                }
+            }
+
             int nextCount = 0;
 
             for (int idx = 0; idx < currCount; idx++)
@@ -2091,6 +2166,30 @@ internal sealed class HotParallelExpander : IDisposable
 
                 if (!res.Executed)
                     continue;
+
+                if (collecting && (!res.NeedsChoice || ws.Scratch.PendingChoiceGroupSeq != firstGroupSeq))
+                {
+                    long score = res.NeedsChoice
+                        ? ProbeOptionalChoice(ws, in replayBaseState, replayBaseCold, rules, in policy, in evalLookup,
+                            in config, action, isEndTurnStartPrefix, pfx, netPotionCostCenti, parent.ActionCount + 1)
+                        : ScoreOptionalChoice(ws, branchCold, rules, in policy, in evalLookup, in config,
+                            netPotionCostCenti, parent.ActionCount + 1);
+                    // Use the same tie key as Rust: pick count, then original prompt positions.
+                    HotChoicePositions positions = default;
+                    Span<ushort> key = positions;
+                    int pickCount = 0;
+                    foreach (HotChoiceSelection selection in pfx.AsSpan())
+                    {
+                        if (selection.Kind == HotChoiceKind.None)
+                            continue;
+                        int position = choicePileUids[..choicePileCount].IndexOf(selection.CardUidOrIndex);
+                        key[pickCount++] = position >= 0 ? (ushort)position : selection.CardUidOrIndex;
+                    }
+                    if (isUnordered)
+                        key[..pickCount].Sort();
+                    ranked.Add(new HotScreenedChoice(pfx, score, positions, pickCount, ranked.Count));
+                    continue;
+                }
 
                 if (!res.NeedsChoice)
                 {
@@ -2165,6 +2264,9 @@ internal sealed class HotParallelExpander : IDisposable
                             continue;
                         }
 
+                        if (collectingGreedy)
+                            continue;
+
                         if (enforceCanonicalUid && opt.CardUidOrIndex <= pfx.LastChoiceUid)
                             continue;
 
@@ -2200,6 +2302,13 @@ internal sealed class HotParallelExpander : IDisposable
             currCount = nextCount;
         }
 
+        if (rankedIndex < ranked.Count)
+        {
+            choiceTreeTruncated = true;
+            if (TraceChoiceScreen)
+                Console.Error.WriteLine(
+                    $"choice_screen_capacity skipped={ranked.Count - rankedIndex} best_skipped_score={ranked[rankedIndex].Score}");
+        }
         if (choiceTreeTruncated || (currCount > 0 && resolvedCount >= resolvedCap))
             ws.RecordTruncation(HotSearchTruncation.Other);
 
@@ -2233,6 +2342,9 @@ internal sealed class HotParallelExpander : IDisposable
         }
     }
 
+    private static readonly bool TraceChoiceScreen =
+        Environment.GetEnvironmentVariable("COMBATSOLVER_CS_TRACE_CHOICE_SCREEN") != null;
+
     private static bool ScreenHighBranchingMultiPick(
         HotExpansionWorkspace ws,
         in HotSearchNode parent,
@@ -2242,22 +2354,22 @@ internal sealed class HotParallelExpander : IDisposable
         in HotSearchPolicy policy,
         in HotEvalLookup evalLookup,
         in HotWaveExpansionConfig config,
-        in HotIncumbentBound frozenIncumbent,
         HotAction action,
         bool isEndTurnStartPrefix,
         ushort firstGroupSeq,
         HotChoiceGroupFlags firstGroupFlags,
         int resolvedCap,
-        int nextExplicit,
         int nextOptionalPaid,
         short nextPotionCost,
         ref int optCount,
         Span<ushort> screenedUids,
         Span<ushort> screenedDefIds,
         out int screenedCount,
-        ref int resolvedCount)
+        Span<HotChoicePrefix> greedyPrefixes,
+        out int greedyCount)
     {
         screenedCount = 0;
+        greedyCount = 0;
         int n = optCount;
         bool isOptional = (firstGroupFlags & HotChoiceGroupFlags.Optional) != 0;
         bool isUnordered = (firstGroupFlags & HotChoiceGroupFlags.Unordered) != 0;
@@ -2274,7 +2386,10 @@ internal sealed class HotParallelExpander : IDisposable
             for (int i = 0; i < n; i++)
             {
                 ws.MarginalOrderBuf[i] = i;
-                ws.MarginalScoreBuf[i] = ProbeOptionalSingleItem(
+                HotChoicePrefix singleton = default;
+                singleton.Selections[0] = ws.ChoiceOptBuf[i];
+                singleton.Count = 1;
+                ws.MarginalScoreBuf[i] = ProbeOptionalChoice(
                     ws,
                     in replayBaseState,
                     replayBaseCold,
@@ -2284,18 +2399,16 @@ internal sealed class HotParallelExpander : IDisposable
                     in config,
                     action,
                     isEndTurnStartPrefix,
-                    ws.ChoiceOptBuf[i],
+                    singleton,
                     netPotionCostCenti,
                     parent.ActionCount + 1);
             }
 
             SortMarginalIndicesDescending(ws.MarginalOrderBuf.AsSpan(0, n), ws.MarginalScoreBuf, ws.ChoiceOptBuf);
 
-            // 2) Directly evaluate greedy cumulative subsets above the exhaustive top-k core
-            //    so keeping 1..3 cards and mulliganing 7..9 bricks on a 10-card hand is always explored!
             int exhaustiveKeep = resolvedCap >= 256 ? 7 : 6;
             int maxGreedy = Math.Min(n, HotLimits.MaxChoicesPerAction - 1);
-            for (int subsetSize = exhaustiveKeep + 1; subsetSize <= maxGreedy && resolvedCount < resolvedCap; subsetSize++)
+            for (int subsetSize = exhaustiveKeep + 1; subsetSize <= maxGreedy; subsetSize++)
             {
                 HotChoicePrefix greedyPfx = default;
                 for (int j = 0; j < subsetSize; j++)
@@ -2303,59 +2416,9 @@ internal sealed class HotParallelExpander : IDisposable
                 greedyPfx.Count = (byte)subsetSize;
                 if (isUnordered)
                     SortPrefixSelectionsByUid(ref greedyPfx);
-
-                ws.WorkingState = replayBaseState;
-                HotColdSidecar? branchCold = replayBaseCold;
-                if (isEndTurnStartPrefix)
-                    ws.WaveEndTurnPrefixReuses++;
-                ws.WaveChoiceBranches++;
-
-                HotStepResult res;
-                try
-                {
-                    res = isEndTurnStartPrefix
-                        ? HotCombatEngine.StepStartPlayerTurn(ref ws.WorkingState, ref branchCold, rules, ws.Scratch, greedyPfx.AsSpan())
-                        : HotCombatEngine.Step(ref ws.WorkingState, ref branchCold, rules, ws.Scratch, action, greedyPfx.AsSpan());
-
-                    if (res.Executed && res.NeedsChoice && ws.Scratch.PendingChoiceMin == 0 && greedyPfx.Count < HotLimits.MaxChoicesPerAction)
-                    {
-                        greedyPfx.Selections[greedyPfx.Count++] = new HotChoiceSelection(HotChoiceKind.None, 0, 0);
-                        ws.WorkingState = replayBaseState;
-                        branchCold = replayBaseCold;
-                        ws.WaveChoiceBranches++;
-                        res = isEndTurnStartPrefix
-                            ? HotCombatEngine.StepStartPlayerTurn(ref ws.WorkingState, ref branchCold, rules, ws.Scratch, greedyPfx.AsSpan())
-                            : HotCombatEngine.Step(ref ws.WorkingState, ref branchCold, rules, ws.Scratch, action, greedyPfx.AsSpan());
-                    }
-                }
-                catch (HotCapacityExceededException)
-                {
-                    ws.WaveCapacityExceededDrops++;
-                    continue;
-                }
-
-                if (res.Executed && !res.NeedsChoice)
-                {
-                    ws.WaveTransitions++;
-                    TryRecordResolvedChoice(
-                        ws,
-                        in parent,
-                        branchCold,
-                        rules,
-                        in policy,
-                        in evalLookup,
-                        in config,
-                        in frozenIncumbent,
-                        in greedyPfx,
-                        resolvedCap,
-                        nextExplicit,
-                        nextOptionalPaid,
-                        nextPotionCost,
-                        ref resolvedCount);
-                }
+                greedyPrefixes[greedyCount++] = greedyPfx;
             }
 
-            // 3) Exhaustively explore all 2^exhaustiveKeep subsets over the Top marginal items.
             int keep = Math.Min(exhaustiveKeep, Math.Min(n, screenedUids.Length));
             CompactScreenedOptions(ws, keep, screenedUids, screenedDefIds, out screenedCount, out optCount);
             return true;
@@ -2549,7 +2612,7 @@ internal sealed class HotParallelExpander : IDisposable
         optCount = keep;
     }
 
-    private static long ProbeOptionalSingleItem(
+    private static long ProbeOptionalChoice(
         HotExpansionWorkspace ws,
         in CombatHotState replayBaseState,
         HotColdSidecar? replayBaseCold,
@@ -2559,15 +2622,11 @@ internal sealed class HotParallelExpander : IDisposable
         in HotWaveExpansionConfig config,
         HotAction action,
         bool isEndTurnStartPrefix,
-        HotChoiceSelection item,
+        HotChoicePrefix pfx,
         int netPotionCostCenti,
         int childActionCount)
     {
-        HotChoicePrefix pfx = default;
-        pfx.Selections[0] = item;
-        pfx.Count = 1;
-
-        for (int step = 0; step < 4; step++)
+        while (true)
         {
             ws.WorkingState = replayBaseState;
             HotColdSidecar? branchCold = replayBaseCold;
@@ -2588,28 +2647,8 @@ internal sealed class HotParallelExpander : IDisposable
 
             if (!res.NeedsChoice)
             {
-                if (policy.BrightestFlameEffectiveMaxHpLimit.HasValue
-                    && !policy.AllowsBrightestFlame(ws.WorkingState.BrightestFlameMaxHpSpent))
-                {
-                    return long.MinValue / 4;
-                }
-
-                AssignDeterministicCardUids(ref ws.WorkingState);
-                HotMiniRolloutResult probe = HotRolloutEvaluator.EvaluateChoiceProbe(
-                    in ws.WorkingState,
-                    branchCold,
-                    ref ws.ChoiceProbeState,
-                    ws.ChoiceProbeScratch,
-                    ws.ChoiceProbeActionBuf,
-                    ws.ChoiceProbeChoiceBuf,
-                    rules,
-                    in policy,
-                    in evalLookup,
-                    config.EvalMode,
-                    maxTurnsAhead: 1,
-                    parentNetPotionCostCenti: netPotionCostCenti,
-                    parentActionCount: childActionCount);
-                return EncodeProbeRankScore(in probe, in policy);
+                return ScoreOptionalChoice(ws, branchCold, rules, in policy, in evalLookup, in config,
+                    netPotionCostCenti, childActionCount);
             }
 
             if (pfx.Count >= HotLimits.MaxChoicesPerAction)
@@ -2628,8 +2667,40 @@ internal sealed class HotParallelExpander : IDisposable
                 pfx.Selections[pfx.Count++] = ws.ChoiceSubOptBuf[subCount - 1];
             }
         }
+    }
 
-        return long.MinValue / 4;
+    private static long ScoreOptionalChoice(
+        HotExpansionWorkspace ws,
+        HotColdSidecar? branchCold,
+        HotRules rules,
+        in HotSearchPolicy policy,
+        in HotEvalLookup evalLookup,
+        in HotWaveExpansionConfig config,
+        int netPotionCostCenti,
+        int childActionCount)
+    {
+        if (policy.BrightestFlameEffectiveMaxHpLimit.HasValue
+            && !policy.AllowsBrightestFlame(ws.WorkingState.BrightestFlameMaxHpSpent))
+        {
+            return long.MinValue / 4;
+        }
+
+        AssignDeterministicCardUids(ref ws.WorkingState);
+        HotMiniRolloutResult probe = HotRolloutEvaluator.EvaluateChoiceProbe(
+            in ws.WorkingState,
+            branchCold,
+            ref ws.ChoiceProbeState,
+            ws.ChoiceProbeScratch,
+            ws.ChoiceProbeActionBuf,
+            ws.ChoiceProbeChoiceBuf,
+            rules,
+            in policy,
+            in evalLookup,
+            config.EvalMode,
+            maxTurnsAhead: 1,
+            parentNetPotionCostCenti: netPotionCostCenti,
+            parentActionCount: childActionCount);
+        return EncodeProbeRankScore(in probe, in policy);
     }
 
     private static long ProbeFixedKItem(
