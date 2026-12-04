@@ -3233,3 +3233,69 @@ fn outcome_rank_retention_prefers_no_death_save_to_higher_static_score() {
     );
     assert_eq!(kept, [clean]);
 }
+
+#[test]
+fn packed_structure_input_distinguishes_reshuffle_from_random_insertion() {
+    use sts2_kernel::commands::card_pile;
+    use sts2_types::CardPilePosition;
+
+    let mut root = build_combat(
+        CharacterId::Ironclad, &[], &[], &[], &[(MonsterId::Nibbit, 40)],
+        RoomType::Monster, "PACK-SHUFFLE-INPUT",
+    );
+    let content = Sts2Content;
+    let card = card_pile::create_card_in_combat(&mut root, &content, CardId::StrikeIronclad, 0).unwrap();
+    let mut reshuffle = root.clone();
+    card_pile::add_sync(&mut reshuffle, card, PileType::Discard, CardPilePosition::Bottom);
+    card_pile::shuffle(&mut reshuffle, &content).unwrap();
+
+    let mut insertion = root;
+    card_pile::add_sync(&mut insertion, card, PileType::Draw, CardPilePosition::Random);
+    assert_eq!(reshuffle.player.draw, insertion.player.draw);
+    assert_eq!(reshuffle.run_rngs, insertion.run_rngs);
+
+    let mut scratch = empty_scratch_state(reshuffle.static_ctx.clone());
+    for (branch, expected) in [(&reshuffle, 1), (&insertion, 0)] {
+        let mut bytes = Vec::new();
+        pack_state(&branch.clone(), &mut bytes);
+        unsafe { unpack_state(&bytes, &branch.static_ctx, &mut scratch) }.unwrap();
+        let wire = serde_json::to_value(export_live_state(&scratch).unwrap()).unwrap();
+        assert_eq!(wire["semanticHistory"]["shuffleEventCount"], expected);
+    }
+}
+
+#[test]
+fn packed_structure_input_preserves_cross_card_cost_overflow_order() {
+    use sts2_kernel::{commands::card_pile, snapshot::import_live_state};
+    use sts2_types::CardPilePosition;
+
+    let mut root = build_combat(
+        CharacterId::Ironclad, &[], &[], &[], &[(MonsterId::Nibbit, 40)],
+        RoomType::Monster, "PACK-COST-INPUT",
+    );
+    let content = Sts2Content;
+    let cards = [CardId::StrikeIronclad, CardId::DefendIronclad].map(|id| {
+        let handle = card_pile::create_card_in_combat(&mut root, &content, id, 0).unwrap();
+        card_pile::add_sync(&mut root, handle, PileType::Hand, CardPilePosition::Bottom);
+        handle.0
+    });
+    let mut wire = serde_json::to_value(export_live_state(&root).unwrap()).unwrap();
+    for card in wire["cards"].as_array_mut().unwrap() {
+        card["temporaryStarCosts"] = serde_json::json!([
+            {"cost": 0, "clearsWhenTurnEnds": false, "clearsWhenCardIsPlayed": true},
+            {"cost": 0, "clearsWhenTurnEnds": false, "clearsWhenCardIsPlayed": false}
+        ]);
+    }
+
+    let mut scratch = empty_scratch_state(root.static_ctx.clone());
+    for order in [cards, [cards[1], cards[0]]] {
+        wire["semanticHistory"]["costOverflowOrder"] = serde_json::json!(order);
+        let branch = import_live_state(&serde_json::from_value(wire.clone()).unwrap(), &content).unwrap();
+        let mut bytes = Vec::new();
+        pack_state(&branch.clone(), &mut bytes);
+        unsafe { unpack_state(&bytes, &branch.static_ctx, &mut scratch) }.unwrap();
+        let actual = serde_json::to_value(export_live_state(&scratch).unwrap()).unwrap();
+        assert_eq!(actual["semanticHistory"]["costOverflowOrder"], serde_json::json!(order));
+    }
+}
+
