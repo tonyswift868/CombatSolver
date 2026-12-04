@@ -750,6 +750,35 @@ internal static class SpecBatchEvaluator
         return inputs;
     }
 
+    internal static string EvaluateSetupForVerification(
+        MainLoopContext loop,
+        string specId,
+        CombatSetupSpec setup,
+        string workspaceDir,
+        string logDir,
+        bool emitPostState = true,
+        string profile = "Low",
+        SolverPotionPolicy potionPolicy = SolverPotionPolicy.Smart,
+        int budgetMs = 10_000,
+        int dop = 1,
+        int maxTurns = 15)
+    {
+        EvalSpecInput input = new()
+        {
+            SpecId = specId,
+            Setup = setup,
+            EmitPostState = emitPostState,
+            IncludePerTurn = false,
+        };
+        EvalSpecResultRecord record = EvaluateSingleSpec(
+            loop, input, workspaceDir, logDir,
+            profile, defaultBeam: null, defaultNodes: null,
+            potionPolicy, budgetMs, dop, maxTurns,
+            emitPostState: emitPostState,
+            includePerTurn: false);
+        return JsonSerializer.Serialize(record, WriteJsonLineOptions);
+    }
+
     private static EvalSpecResultRecord EvaluateSingleSpec(
         MainLoopContext loop,
         EvalSpecInput input,
