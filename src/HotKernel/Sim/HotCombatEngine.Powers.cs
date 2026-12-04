@@ -944,7 +944,8 @@ internal static partial class HotCombatEngine
                 if (args.TargetSlot == ownerSlot && amount > 0)
                 {
                     decimal vulnMult = 1.5m;
-                    if ((args.ActorSlot == 0 || args.ActorSlot == 1) && args.TargetSlot >= 3 && rules.HasOwnedRelic(HotRelicId.PaperPhrog))
+                    // Native reads the damage dealer's Creature.Player before checking its relics.
+                    if (args.ActorSlot == 0 && args.TargetSlot >= 3 && rules.HasOwnedRelic(HotRelicId.PaperPhrog))
                         vulnMult += 0.25m;
                     else if (args.TargetSlot == 0 && rules.HasOddMushroom)
                         vulnMult -= 0.25m;

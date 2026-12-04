@@ -3079,11 +3079,7 @@ pub fn modify_vulnerable_multiplier(
 ) -> Result<Dec, KernelError> {
     let base_multiplier = if target != Some(state.player.creature_handle)
         && props.is_powered_attack()
-        && dealer.is_some_and(|dealer| {
-            state
-                .creature(dealer)
-                .is_some_and(|creature| creature.is_player || creature.is_pet())
-        })
+        && dealer == Some(state.player.creature_handle)
         && state.player.has_owned_relic(RelicId::PaperPhrog)
     {
         base_multiplier.checked_add(Dec::from_parts(25, 2)?)?
