@@ -3,6 +3,7 @@ use crate::commands::creature::{
     resolve_potential_death,
 };
 use crate::content_dispatch::{AttackContextInfo, CardPlayContext, ContentDispatcher, HookArgs};
+use crate::continuation::ContinuationFrame;
 use crate::error::KernelError;
 use crate::hooks::{self, HpLossPhase};
 pub use crate::hooks::ModifyDamageHookType;
@@ -12,14 +13,14 @@ use crate::state::{
 use smallvec::SmallVec;
 use sts2_types::{CombatSide, Dec, HookMask, HookSlot, Rng, ValueProp};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AttackTargetSpec {
     Single(CreatureHandle),
     AllOpponents,
     RandomOpponents { allow_duplicates: bool },
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AttackBuilder {
     pub damage_per_hit: Dec,
     pub hit_count: i32,
@@ -32,7 +33,43 @@ pub struct AttackBuilder {
     pub hook_type: ModifyDamageHookType,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AttackContinuation {
+    pub builder: AttackBuilder,
+    pub attack_id: u64,
+    pub target_side: CombatSide,
+    pub remaining: i32,
+    pub repeat_on_kill_upgrade_bonus: Option<i32>,
+    pub results: Vec<DamageResult>,
+}
+
+impl AttackContinuation {
+    pub(crate) fn run(
+        self,
+        state: &mut BattleState,
+        content: &dyn ContentDispatcher,
+    ) -> Result<(), KernelError> {
+        let info = self.builder.attack_info(self.attack_id, self.target_side);
+        self.builder.execute_remaining(
+            state, content, info, self.remaining, self.repeat_on_kill_upgrade_bonus,
+            SmallVec::from_vec(self.results),
+        )?;
+        Ok(())
+    }
+}
+
 impl AttackBuilder {
+    fn attack_info(self, attack_id: u64, target_side: CombatSide) -> AttackContextInfo {
+        AttackContextInfo {
+            attack_id,
+            attacker: self.attacker,
+            target_side,
+            card_source: self.card_source,
+            damage_props: self.props,
+            hit_count: self.hit_count,
+        }
+    }
+
     pub fn from_card(
         attacker: CreatureHandle,
         card: CardHandle,
@@ -92,6 +129,25 @@ impl AttackBuilder {
         state: &mut BattleState,
         content: &dyn ContentDispatcher,
     ) -> Result<SmallVec<[DamageResult; 16]>, KernelError> {
+        self.start_attack(state, content, None)
+    }
+
+    pub fn execute_repeating_on_kill(
+        self,
+        state: &mut BattleState,
+        content: &dyn ContentDispatcher,
+        upgrade_bonus: i32,
+    ) -> Result<(), KernelError> {
+        self.start_attack(state, content, Some(upgrade_bonus))?;
+        Ok(())
+    }
+
+    fn start_attack(
+        self,
+        state: &mut BattleState,
+        content: &dyn ContentDispatcher,
+        repeat_on_kill_upgrade_bonus: Option<i32>,
+    ) -> Result<SmallVec<[DamageResult; 16]>, KernelError> {
         let attacker_dead = state
             .creature(self.attacker)
             .map_or(true, |c| c.is_dead());
@@ -114,151 +170,116 @@ impl AttackBuilder {
                 opposite_side
             }
         };
-        let info = AttackContextInfo {
-            attack_id,
-            attacker: self.attacker,
-            target_side,
-            card_source: self.card_source,
-            damage_props: self.props,
-            hit_count: self.hit_count,
-        };
+        let info = self.attack_info(attack_id, target_side);
 
         hooks::before_attack(state, content, info)?;
-        let attack_count = hooks::modify_attack_hit_count(state, content, info, self.hit_count)?;
+        let attack_count = if repeat_on_kill_upgrade_bonus.is_some() {
+            self.hit_count
+        } else {
+            hooks::modify_attack_hit_count(state, content, info, self.hit_count)?
+        };
+        self.execute_remaining(
+            state, content, info, attack_count, repeat_on_kill_upgrade_bonus,
+            SmallVec::with_capacity(attack_count.max(0) as usize),
+        )
+    }
 
-        state.enter_attacking(self.attacker);
-        let res = (|| -> Result<SmallVec<[DamageResult; 16]>, KernelError> {
-            let mut all_results: SmallVec<[DamageResult; 16]> =
-                SmallVec::with_capacity(attack_count.max(0) as usize);
-            match self.target_spec {
-                AttackTargetSpec::Single(t) => {
-                    if attack_count == 1 {
-                        if state.creature(self.attacker).is_some_and(|c| !c.is_dead())
-                            && state.creature(t).is_some_and(|c| c.is_alive())
-                        {
-                            let targets_for_hit = [t];
-                            let mut hit_results: SmallVec<[(DamageResult, bool); 8]> = SmallVec::new();
-                            damage_targets_with_hook_mode_into(
-                                state,
-                                content,
-                                &targets_for_hit,
-                                self.damage_per_hit,
-                                self.props,
-                                Some(self.attacker),
-                                self.card_source,
-                                self.card_play,
-                                self.hook_type,
-                                &mut hit_results,
-                            )?;
-                            for &(r, _) in &hit_results {
-                                all_results.push(r);
-                            }
-                        }
-                    } else if attack_count > 1 {
-                        let mut hit_results: SmallVec<[(DamageResult, bool); 8]> = SmallVec::new();
-                        for _ in 0..attack_count {
-                            if state.creature(self.attacker).is_none_or(|c| c.is_dead()) {
-                                break;
-                            }
-                            if !state.creature(t).is_some_and(|c| c.is_alive()) {
-                                break;
-                            }
-                            let targets_for_hit = [t];
-                            hit_results.clear();
-                            damage_targets_with_hook_mode_into(
-                                state,
-                                content,
-                                &targets_for_hit,
-                                self.damage_per_hit,
-                                self.props,
-                                Some(self.attacker),
-                                self.card_source,
-                                self.card_play,
-                                self.hook_type,
-                                &mut hit_results,
-                            )?;
-                            all_results.extend(hit_results.iter().map(|&(r, _)| r));
+    fn execute_remaining(
+        self,
+        state: &mut BattleState,
+        content: &dyn ContentDispatcher,
+        info: AttackContextInfo,
+        mut remaining: i32,
+        repeat_on_kill_upgrade_bonus: Option<i32>,
+        mut all_results: SmallVec<[DamageResult; 16]>,
+    ) -> Result<SmallVec<[DamageResult; 16]>, KernelError> {
+        let attach_to_attacker = repeat_on_kill_upgrade_bonus.is_none();
+        if attach_to_attacker {
+            state.enter_attacking(self.attacker);
+        }
+        let result = (|| {
+            let mut hit_results: SmallVec<[(DamageResult, bool); 8]> = SmallVec::new();
+            while remaining > 0 && state.pending.is_none() {
+                if !state.creature(self.attacker).is_some_and(|c| c.is_alive()) {
+                    break;
+                }
+                let mut targets = collect_valid_targets(state, self);
+                let mut damage = self.damage_per_hit;
+                if let Some(upgrade_bonus) = repeat_on_kill_upgrade_bonus {
+                    if hooks::is_over_or_ending_checked(state, content)? {
+                        break;
+                    }
+                    let mut write = 0;
+                    for read in 0..targets.len() {
+                        let target = targets[read];
+                        if hooks::should_allow_hitting(state, content, target)? {
+                            targets[write] = target;
+                            write += 1;
                         }
                     }
-                }
-                AttackTargetSpec::AllOpponents | AttackTargetSpec::RandomOpponents { .. } => {
-                    let mut hit_results: SmallVec<[(DamageResult, bool); 8]> = SmallVec::new();
-                    for _ in 0..attack_count {
-                        if state.creature(self.attacker).is_none_or(|c| c.is_dead()) {
-                            break;
-                        }
-                        let valid_targets = collect_valid_targets(state, self);
-                        if valid_targets.is_empty() {
-                            break;
-                        }
-                        let targets_for_hit: SmallVec<[CreatureHandle; 8]> = match self.target_spec {
-                            AttackTargetSpec::AllOpponents => valid_targets,
-                            AttackTargetSpec::RandomOpponents { allow_duplicates } => {
-                                let chosen = if allow_duplicates {
-                                    state
-                                        .run_rngs
-                                        .get_mut(sts2_types::RunRngType::CombatTargets)
-                                        .next_item(&valid_targets)
-                                        .copied()
-                                        .ok_or_else(|| {
-                                            KernelError::InvalidState("empty target pool".to_owned())
-                                        })?
-                                } else {
-                                    let pool: SmallVec<[CreatureHandle; 8]> = valid_targets
-                                        .into_iter()
-                                        .filter(|h| !all_results.iter().any(|r| r.receiver == *h))
-                                        .collect();
-                                    if pool.is_empty() {
-                                        return Err(KernelError::InvalidState(
-                                            "No valid targets for attack with duplicates disallowed"
-                                                .to_owned(),
-                                        ));
-                                    }
-                                    state
-                                        .run_rngs
-                                        .get_mut(sts2_types::RunRngType::CombatTargets)
-                                        .next_item(&pool)
-                                        .copied()
-                                        .ok_or_else(|| {
-                                            KernelError::InvalidState("empty target pool".to_owned())
-                                        })?
-                                };
-                                smallvec::smallvec![chosen]
-                            }
-                            AttackTargetSpec::Single(_) => unreachable!(),
-                        };
-                        hit_results.clear();
-                        damage_targets_with_hook_mode_into(
-                            state,
-                            content,
-                            &targets_for_hit,
-                            self.damage_per_hit,
-                            self.props,
-                            Some(self.attacker),
-                            self.card_source,
-                            self.card_play,
-                            self.hook_type,
-                            &mut hit_results,
-                        )?;
-                        all_results.extend(hit_results.iter().map(|&(r, _)| r));
+                    targets.truncate(write);
+                    if self.card_source.and_then(|card| state.card(card)).is_some_and(|c| c.upgrade_level > 0) {
+                        damage = damage.checked_add(Dec::from_i32(upgrade_bonus))?;
                     }
                 }
+                if targets.is_empty() {
+                    break;
+                }
+                if let AttackTargetSpec::RandomOpponents { allow_duplicates } = self.target_spec {
+                    if !allow_duplicates {
+                        targets.retain(|h| !all_results.iter().any(|r| r.receiver == *h));
+                        if targets.is_empty() {
+                            return Err(KernelError::InvalidAction(
+                                "No valid targets for attack with duplicates disallowed".to_owned(),
+                            ));
+                        }
+                    }
+                    let chosen = *state.run_rngs.get_mut(sts2_types::RunRngType::CombatTargets)
+                        .next_item(&targets).ok_or_else(|| KernelError::InvalidState("empty target pool".to_owned()))?;
+                    targets.clear();
+                    targets.push(chosen);
+                }
+
+                remaining -= 1;
+                hit_results.clear();
+                damage_targets_with_hook_mode_into(
+                    state, content, &targets, damage, self.props, Some(self.attacker),
+                    self.card_source, self.card_play, self.hook_type, &mut hit_results,
+                )?;
+                if repeat_on_kill_upgrade_bonus.is_some() {
+                    remaining += hit_results.iter().filter(|(r, _)| r.was_target_killed).count() as i32;
+                }
+                all_results.extend(hit_results.iter().map(|&(r, _)| r));
+            }
+
+            if let Some(pending) = &mut state.pending {
+                pending.frames.insert(0, ContinuationFrame::AttackResume(Box::new(AttackContinuation {
+                    builder: self,
+                    attack_id: info.attack_id,
+                    target_side: info.target_side,
+                    remaining,
+                    repeat_on_kill_upgrade_bonus,
+                    results: all_results.to_vec(),
+                })));
+                return Ok(all_results);
             }
 
             if !state.pet_handles.is_empty()
-                && state
-                    .creature(self.attacker)
+                && state.creature(self.attacker)
                     .is_some_and(|c| c.monster_id == Some(sts2_types::MonsterId::Osty) && c.is_pet())
             {
                 state.record_actor_event("OstyAttack");
             }
-
             hooks::after_attack(state, content, info, &all_results)?;
             Ok(all_results)
         })();
-        state.exit_attacking(self.attacker);
-        crate::commands::creature::flush_all_eligible_deferred_death_cleanups(state, content)?;
-        res
+        if attach_to_attacker {
+            state.exit_attacking(self.attacker);
+            if state.pending.is_none() {
+                crate::commands::creature::flush_all_eligible_deferred_death_cleanups(state, content)?;
+            }
+        }
+        result
     }
 }
 
@@ -488,10 +509,25 @@ fn damage_targets_with_hook_mode_into(
         }
     }
 
-    for receiver in killed {
-        resolve_potential_death(state, content, receiver, card_source)?;
-    }
+    resolve_damage_deaths(state, content, &killed, card_source)
+}
 
+pub(crate) fn resolve_damage_deaths(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+    targets: &[CreatureHandle],
+    card_source: Option<CardHandle>,
+) -> Result<(), KernelError> {
+    for (index, &target) in targets.iter().enumerate() {
+        if let Some(pending) = &mut state.pending {
+            pending.frames.insert(0, ContinuationFrame::DamageDeathsResume {
+                remaining: targets[index..].to_vec(),
+                card_source,
+            });
+            break;
+        }
+        resolve_potential_death(state, content, target, card_source)?;
+    }
     Ok(())
 }
 

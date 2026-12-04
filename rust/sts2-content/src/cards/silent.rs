@@ -3,11 +3,11 @@ use std::borrow::Cow;
 use std::sync::LazyLock;
 use sts2_kernel::commands::card_select::SelectResult;
 use sts2_kernel::commands::{
-    autoplay, block, card as card_cmd, card_pile, card_select, damage,
+    autoplay, block, card as card_cmd, card_pile, card_select,
     damage::{AttackBuilder, AttackTargetSpec},
     gold, power,
 };
-use sts2_kernel::content_dispatch::{AttackContextInfo, CardPlayContext, CardPlayOutcome};
+use sts2_kernel::content_dispatch::{CardPlayContext, CardPlayOutcome};
 use sts2_kernel::{
     hooks, BattleState, CardHandle, CardTempFlags, ChoiceTiming, ContentDispatcher, CreatureHandle,
     EnchantmentInst, FieldValue, HookArgs, HookListener, HookResult, KernelError,
@@ -166,6 +166,8 @@ const AFTER_DISCARD: u8 = 2;
 const SELECT_ONE_DISCARD: u8 = 3;
 const SELECT_TWO_DISCARDS: u8 = 4;
 const AFTER_DRAW: u8 = 5;
+const AFTER_ATTACK: u8 = 6;
+const AFTER_ATTACK_UPGRADED: u8 = 7;
 
 fn add_local_energy_modifier(
     state: &mut BattleState,
@@ -294,11 +296,9 @@ pub fn on_play(
         CardId::Assassinate => {
             let target = require_target(ctx, "Assassinate")?;
             let dmg = Dec::from_i32(if upg { 13 } else { 10 });
-            let vuln = Dec::from_i32(if upg { 2 } else { 1 });
             AttackBuilder::from_card(owner, ctx.card, *ctx, dmg, AttackTargetSpec::Single(target))
                 .execute(state, content)?;
-            power::apply(state, content, PowerId::VulnerablePower, target, vuln, Some(owner), src)?;
-            Ok(CardPlayOutcome::default())
+            finish_attack_effect(content, state, ctx, upg)
         }
         CardId::Backflip => {
             let blk = Dec::from_i32(if upg { 8 } else { 5 });
@@ -467,44 +467,8 @@ pub fn on_play(
             Ok(CardPlayOutcome::default())
         }
         CardId::EchoingSlash => {
-            let dmg = Dec::from_i32(if upg { 13 } else { 10 });
-            let attacker_dead = state.creature(owner).is_none_or(|c| c.is_dead());
-            if hooks::is_over_or_ending_checked(state, content)? || attacker_dead {
-                return Ok(CardPlayOutcome::default());
-            }
-            let attack_id = state.next_attack_id;
-            state.next_attack_id += 1;
-            let info = AttackContextInfo {
-                attack_id,
-                attacker: owner,
-                target_side: CombatSide::Enemy,
-                card_source: src,
-                damage_props: ValueProp::MOVE,
-                hit_count: 1,
-            };
-            hooks::before_attack(state, content, info)?;
-            let mut all_results = Vec::new();
-            let mut attacks = 1i32;
-            while attacks > 0 {
-                attacks -= 1;
-                if hooks::is_over_or_ending_checked(state, content)? || state.creature(owner).is_none_or(|c| c.is_dead()) {
-                    break;
-                }
-                let targets = collect_hittable_enemies(state, content)?;
-                let results = damage::damage_targets(
-                    state,
-                    content,
-                    &targets,
-                    dmg,
-                    ValueProp::MOVE,
-                    Some(owner),
-                    src,
-                    Some(*ctx),
-                )?;
-                attacks += results.iter().filter(|r| r.was_target_killed).count() as i32;
-                all_results.extend(results);
-            }
-            hooks::after_attack(state, content, info, &all_results)?;
+            AttackBuilder::from_card(owner, ctx.card, *ctx, Dec::from_i32(10), AttackTargetSpec::AllOpponents)
+                .execute_repeating_on_kill(state, content, 3)?;
             Ok(CardPlayOutcome::default())
         }
         CardId::Envenom => {
@@ -693,8 +657,7 @@ pub fn on_play(
             let dmg = Dec::from_i32(if upg { 6 } else { 3 });
             AttackBuilder::from_card(owner, ctx.card, *ctx, dmg, AttackTargetSpec::Single(target))
                 .execute(state, content)?;
-            create_shivs_in_hand(state, content, owner, 2, false, false)?;
-            Ok(CardPlayOutcome::default())
+            finish_attack_effect(content, state, ctx, upg)
         }
         CardId::LegSweep => {
             let target = require_target(ctx, "LegSweep")?;
@@ -758,11 +721,9 @@ pub fn on_play(
         CardId::Neutralize => {
             let target = require_target(ctx, "Neutralize")?;
             let dmg = Dec::from_i32(if upg { 4 } else { 3 });
-            let weak = Dec::from_i32(if upg { 2 } else { 1 });
             AttackBuilder::from_card(owner, ctx.card, *ctx, dmg, AttackTargetSpec::Single(target))
                 .execute(state, content)?;
-            power::apply(state, content, PowerId::WeakPower, target, weak, Some(owner), src)?;
-            Ok(CardPlayOutcome::default())
+            finish_attack_effect(content, state, ctx, upg)
         }
         CardId::Nightmare => {
             if hooks::is_over_or_ending_checked(state, content)? || state.player_creature().is_none_or(|c| c.is_dead()) {
@@ -843,19 +804,16 @@ pub fn on_play(
         CardId::PoisonedStab => {
             let target = require_target(ctx, "PoisonedStab")?;
             let dmg = Dec::from_i32(if upg { 8 } else { 6 });
-            let poison = Dec::from_i32(if upg { 4 } else { 3 });
             AttackBuilder::from_card(owner, ctx.card, *ctx, dmg, AttackTargetSpec::Single(target))
                 .execute(state, content)?;
-            power::apply(state, content, PowerId::PoisonPower, target, poison, Some(owner), src)?;
-            Ok(CardPlayOutcome::default())
+            finish_attack_effect(content, state, ctx, upg)
         }
         CardId::Pounce => {
             let target = require_target(ctx, "Pounce")?;
             let dmg = Dec::from_i32(if upg { 20 } else { 14 });
             AttackBuilder::from_card(owner, ctx.card, *ctx, dmg, AttackTargetSpec::Single(target))
                 .execute(state, content)?;
-            power::apply(state, content, PowerId::FreeSkillPower, owner, Dec::ONE, Some(owner), src)?;
-            Ok(CardPlayOutcome::default())
+            finish_attack_effect(content, state, ctx, upg)
         }
         CardId::PreciseCut => {
             let target = require_target(ctx, "PreciseCut")?;
@@ -870,8 +828,7 @@ pub fn on_play(
             let dmg = Dec::from_i32(if upg { 20 } else { 15 });
             AttackBuilder::from_card(owner, ctx.card, *ctx, dmg, AttackTargetSpec::Single(target))
                 .execute(state, content)?;
-            power::apply(state, content, PowerId::DrawCardsNextTurnPower, owner, Dec::TWO, Some(owner), src)?;
-            Ok(CardPlayOutcome::default())
+            finish_attack_effect(content, state, ctx, upg)
         }
         CardId::Prepared => {
             let count = if upg { 2 } else { 1 };
@@ -957,11 +914,9 @@ pub fn on_play(
         CardId::Strangle => {
             let target = require_target(ctx, "Strangle")?;
             let dmg = Dec::from_i32(if upg { 10 } else { 8 });
-            let strangle = Dec::from_i32(if upg { 3 } else { 2 });
             AttackBuilder::from_card(owner, ctx.card, *ctx, dmg, AttackTargetSpec::Single(target))
                 .execute(state, content)?;
-            power::apply(state, content, PowerId::StranglePower, target, strangle, Some(owner), src)?;
-            Ok(CardPlayOutcome::default())
+            finish_attack_effect(content, state, ctx, upg)
         }
         CardId::StrikeSilent => {
             let target = require_target(ctx, "StrikeSilent")?;
@@ -973,20 +928,16 @@ pub fn on_play(
         CardId::SuckerPunch => {
             let target = require_target(ctx, "SuckerPunch")?;
             let dmg = Dec::from_i32(if upg { 10 } else { 8 });
-            let weak = Dec::from_i32(if upg { 2 } else { 1 });
             AttackBuilder::from_card(owner, ctx.card, *ctx, dmg, AttackTargetSpec::Single(target))
                 .execute(state, content)?;
-            power::apply(state, content, PowerId::WeakPower, target, weak, Some(owner), src)?;
-            Ok(CardPlayOutcome::default())
+            finish_attack_effect(content, state, ctx, upg)
         }
         CardId::Suppress => {
             let target = require_target(ctx, "Suppress")?;
             let dmg = Dec::from_i32(if upg { 17 } else { 11 });
-            let weak = Dec::from_i32(if upg { 5 } else { 3 });
             AttackBuilder::from_card(owner, ctx.card, *ctx, dmg, AttackTargetSpec::Single(target))
                 .execute(state, content)?;
-            power::apply(state, content, PowerId::WeakPower, target, weak, Some(owner), src)?;
-            Ok(CardPlayOutcome::default())
+            finish_attack_effect(content, state, ctx, upg)
         }
         CardId::Survivor => {
             let blk = Dec::from_i32(if upg { 11 } else { 8 });
@@ -1011,20 +962,7 @@ pub fn on_play(
             )
             .execute(state, content)?;
             if should_trigger_fatal && results.iter().any(|r| r.was_target_killed) {
-                if let Some(ext) = state.card_ext_mut(ctx.card) {
-                    let prev = match ext.private_fields.get("TheHunt._pendingCardRewards") {
-                        Some(FieldValue::Int(v)) => *v,
-                        _ => 0,
-                    };
-                    ext.private_fields.insert(
-                        Cow::Borrowed("TheHunt._pendingCardRewards"),
-                        FieldValue::Int(prev + 1),
-                    );
-                }
-                power::apply(state, content, PowerId::TheHuntPower, owner, Dec::ONE, Some(owner), src)?;
-                state
-                    .semantic_history
-                    .record_growth(sts2_kernel::GrowthSource::TheHunt);
+                return finish_attack_effect(content, state, ctx, upg);
             }
             Ok(CardPlayOutcome::default())
         }
@@ -1064,6 +1002,60 @@ pub fn on_play(
     }
 }
 
+fn finish_attack_effect(
+    content: &dyn ContentDispatcher,
+    state: &mut BattleState,
+    ctx: &CardPlayContext,
+    upgraded: bool,
+) -> Result<CardPlayOutcome, KernelError> {
+    if state.pending.is_some() {
+        let step = if upgraded { AFTER_ATTACK_UPGRADED } else { AFTER_ATTACK };
+        return Ok(CardPlayOutcome::resume_after_child(step));
+    }
+    let id = state.card(ctx.card)
+        .ok_or_else(|| KernelError::InvalidState("missing card".to_owned()))?.id;
+    let owner = state.player.creature_handle;
+    let src = Some(ctx.card);
+    let (power_id, target, amount) = match id {
+        CardId::LeadingStrike => {
+            create_shivs_in_hand(state, content, owner, 2, false, false)?;
+            return Ok(CardPlayOutcome::default());
+        }
+        CardId::TheHunt => {
+            if let Some(ext) = state.card_ext_mut(ctx.card) {
+                let prev = match ext.private_fields.get("TheHunt._pendingCardRewards") {
+                    Some(FieldValue::Int(v)) => *v,
+                    _ => 0,
+                };
+                ext.private_fields.insert(
+                    Cow::Borrowed("TheHunt._pendingCardRewards"),
+                    FieldValue::Int(prev + 1),
+                );
+            }
+            power::apply(state, content, PowerId::TheHuntPower, owner, Dec::ONE, Some(owner), src)?;
+            state
+                .semantic_history
+                .record_growth(sts2_kernel::GrowthSource::TheHunt);
+            return Ok(CardPlayOutcome::default());
+        }
+        CardId::Assassinate => (PowerId::VulnerablePower, require_target(ctx, id.model_id_str())?, if upgraded { 2 } else { 1 }),
+        CardId::Neutralize | CardId::SuckerPunch | CardId::Suppress => {
+            let amount = match id {
+                CardId::Suppress => if upgraded { 5 } else { 3 },
+                _ => if upgraded { 2 } else { 1 },
+            };
+            (PowerId::WeakPower, require_target(ctx, id.model_id_str())?, amount)
+        }
+        CardId::PoisonedStab => (PowerId::PoisonPower, require_target(ctx, id.model_id_str())?, if upgraded { 4 } else { 3 }),
+        CardId::Strangle => (PowerId::StranglePower, require_target(ctx, id.model_id_str())?, if upgraded { 3 } else { 2 }),
+        CardId::Pounce => (PowerId::FreeSkillPower, owner, 1),
+        CardId::Predator => (PowerId::DrawCardsNextTurnPower, owner, 2),
+        _ => return Err(KernelError::unsupported("CardAttackResume", id.model_id_str().to_owned())),
+    };
+    power::apply(state, content, power_id, target, Dec::from_i32(amount), Some(owner), src)?;
+    Ok(CardPlayOutcome::default())
+}
+
 pub fn on_play_resume(
     content: &dyn ContentDispatcher,
     state: &mut BattleState,
@@ -1071,6 +1063,9 @@ pub fn on_play_resume(
     selected: &[CardHandle],
     resume_step: u8,
 ) -> Result<CardPlayOutcome, KernelError> {
+    if matches!(resume_step, AFTER_ATTACK | AFTER_ATTACK_UPGRADED) {
+        return finish_attack_effect(content, state, ctx, resume_step == AFTER_ATTACK_UPGRADED);
+    }
     let card = *state
         .card(ctx.card)
         .ok_or_else(|| KernelError::InvalidState("missing card".to_owned()))?;

@@ -4572,16 +4572,11 @@ pub fn after_death(
             events.push((id, was_removal_prevented));
         }
     });
-    dispatch_void_run_combat_slot(
-        state,
-        content,
-        HookSlot::AfterDeath,
-        &HookArgs::AfterDeath {
-            target,
-            card_source,
-            was_removal_prevented,
-        },
-    )
+    dispatch_resumable_hook(state, content, ResumableHook::AfterDeath {
+        target,
+        card_source,
+        was_removal_prevented,
+    })
 }
 
 #[inline]
@@ -5278,6 +5273,14 @@ impl ResumableHook {
                 HookSlot::AfterCardExhausted,
                 HookArgs::CardExhausted { card: *card, caused_by_ethereal: *caused_by_ethereal },
             ),
+            Self::AfterDeath { target, card_source, was_removal_prevented } => (
+                HookSlot::AfterDeath,
+                HookArgs::AfterDeath {
+                    target: *target,
+                    card_source: *card_source,
+                    was_removal_prevented: *was_removal_prevented,
+                },
+            ),
             Self::BeforeSideTurnEndEarly { side, participants } => (
                 HookSlot::BeforeSideTurnEndEarly,
                 HookArgs::SideTurn { side: *side, participants },
@@ -5300,16 +5303,22 @@ fn dispatch_resumable_hook(
 ) -> Result<(), KernelError> {
     let (slot, args) = hook.slot_and_args();
     let cache = &state.hook_cache;
+    let run_and_combat = matches!(hook, ResumableHook::AfterDeath { .. });
     if hook.next().is_none()
         && cache.is_valid()
         && cache.flat_uses_single_word_masks()
         && cache.slot_listener_mask(slot as usize).count_ones() <= 1
+        && (!run_and_combat || !cache.masks.cards_deck.contains(slot))
     {
         // A single listener in the final phase leaves no work for a hook frame.
         return dispatch_void_combat_slot(state, content, slot, &args, false);
     }
-    let listeners =
-        collect_combat_only_listeners_for_mask(state, content, HookMask::EMPTY.with(slot))?;
+    let mask = HookMask::EMPTY.with(slot);
+    let listeners = if run_and_combat {
+        collect_run_combat_listeners_for_mask(state, content, mask)?
+    } else {
+        collect_combat_only_listeners_for_mask(state, content, mask)?
+    };
     continue_resumable_hook(state, content, hook, &listeners)
 }
 

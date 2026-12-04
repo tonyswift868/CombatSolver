@@ -401,13 +401,11 @@ fn resolve_confirmed_death(
     target: CreatureHandle,
     card_source: Option<CardHandle>,
 ) -> Result<(), KernelError> {
-    let (side, is_player, is_primary_enemy, is_performing_move) = {
+    let (is_primary_enemy, is_performing_move) = {
         let c = state
             .creature(target)
             .ok_or_else(|| KernelError::InvalidState("missing dead target".to_owned()))?;
         (
-            c.side,
-            c.is_player,
             c.side == CombatSide::Enemy && !c.is_secondary_enemy(),
             c.monster.as_ref().is_some_and(|m| m.is_performing_move),
         )
@@ -424,6 +422,32 @@ fn resolve_confirmed_death(
 
     hooks::after_death(state, content, target, card_source, false)?;
 
+    if let Some(pending) = &mut state.pending {
+        pending.frames.insert(0, crate::ContinuationFrame::DeathCleanupResume {
+            target,
+            card_source,
+            should_remove,
+            defer_cleanup,
+            is_primary_enemy,
+        });
+        return Ok(());
+    }
+    finish_confirmed_death(state, content, target, card_source, should_remove, defer_cleanup, is_primary_enemy)
+}
+
+pub(crate) fn finish_confirmed_death(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+    target: CreatureHandle,
+    card_source: Option<CardHandle>,
+    should_remove: bool,
+    defer_cleanup: bool,
+    is_primary_enemy: bool,
+) -> Result<(), KernelError> {
+    let dead = state.creature(target)
+        .ok_or_else(|| KernelError::InvalidState("missing dead target".to_owned()))?;
+    let side = dead.side;
+    let is_player = dead.is_player;
     let side_handles: SmallVec<[CreatureHandle; 8]> = if side == CombatSide::Player {
         state.ally_handles.iter().copied().collect()
     } else {

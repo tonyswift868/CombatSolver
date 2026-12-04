@@ -2141,6 +2141,19 @@ impl CombatEngine {
                         state, content, &remaining_cards, notify_hand_departure,
                     )?;
                 }
+                ContinuationFrame::DeathCleanupResume {
+                    target, card_source, should_remove, defer_cleanup, is_primary_enemy,
+                } => {
+                    crate::commands::creature::finish_confirmed_death(
+                        state, content, target, card_source, should_remove, defer_cleanup, is_primary_enemy,
+                    )?;
+                }
+                ContinuationFrame::DamageDeathsResume { remaining, card_source } => {
+                    crate::commands::damage::resolve_damage_deaths(state, content, &remaining, card_source)?;
+                }
+                ContinuationFrame::AttackResume(attack) => {
+                    attack.run(state, content)?;
+                }
                 ContinuationFrame::CardPlayFinish { card, check_empty_hand } => {
                     let outcome = Self::finish_card_result(state, content, card, check_empty_hand)?;
                     if matches!(outcome, StepOutcome::CombatEnded { .. }) {

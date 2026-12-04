@@ -71,6 +71,11 @@ pub enum ResumableHook {
         card: CardHandle,
         caused_by_ethereal: bool,
     },
+    AfterDeath {
+        target: CreatureHandle,
+        card_source: Option<CardHandle>,
+        was_removal_prevented: bool,
+    },
     BeforeSideTurnEndEarly {
         side: CombatSide,
         participants: SmallVec<[CreatureHandle; 8]>,
@@ -189,6 +194,18 @@ pub enum ContinuationFrame {
         remaining_cards: Vec<CardHandle>,
         notify_hand_departure: bool,
     },
+    DeathCleanupResume {
+        target: CreatureHandle,
+        card_source: Option<CardHandle>,
+        should_remove: bool,
+        defer_cleanup: bool,
+        is_primary_enemy: bool,
+    },
+    DamageDeathsResume {
+        remaining: Vec<CreatureHandle>,
+        card_source: Option<CardHandle>,
+    },
+    AttackResume(Box<crate::commands::damage::AttackContinuation>),
 }
 
 impl ContinuationFrame {
@@ -231,12 +248,17 @@ impl ContinuationFrame {
                 let hook_cards_match = match hook {
                     ResumableHook::AfterCardPlayed { ctx, .. } | ResumableHook::AfterCardPlayedLate(ctx) => ctx.card == card,
                     ResumableHook::AfterCardDiscarded(h) | ResumableHook::AfterCardExhausted { card: h, .. } => *h == card,
+                    ResumableHook::AfterDeath { card_source, .. } => *card_source == Some(card),
                     ResumableHook::BeforeSideTurnEndEarly { .. } => false,
                 };
                 hook_cards_match || remaining_listeners.iter().any(listener_matches)
             }
             Self::CardPlayFinish { card: played, .. } => *played == card,
             Self::ExhaustResume { remaining_cards, .. } => remaining_cards.contains(&card),
+            Self::DeathCleanupResume { card_source, .. } | Self::DamageDeathsResume { card_source, .. } => {
+                *card_source == Some(card)
+            }
+            Self::AttackResume(attack) => attack.builder.card_source == Some(card),
             Self::PotionUseResume { .. }
             | Self::FinishHandDrawResume { .. }
             | Self::EndTurnResume { .. }
