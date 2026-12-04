@@ -122,6 +122,54 @@ fn pending_frames_survive_clone_two_slabs_and_resume() {
     ]);
 }
 
+#[test]
+fn pillage_draw_after_gremlin_horn_resumes_from_a_packed_window() {
+    use sts2_kernel::commands::card_pile;
+    use sts2_types::CardPilePosition;
+
+    let mut state = build_combat(
+        CharacterId::Ironclad,
+        &[CardId::Pillage, CardId::DefendIronclad, CardId::StrikeIronclad, CardId::StrikeIronclad, CardId::StrikeIronclad],
+        &[RelicId::GremlinHorn],
+        &[],
+        &[(MonsterId::Nibbit, 1), (MonsterId::Nibbit, 100)],
+        RoomType::Monster,
+        "PILLAGE_PACKED_DRAW",
+    );
+    let hand = state.player.hand.clone();
+    let pillage = hand.iter().copied().find(|&h| state.card(h).unwrap().id == CardId::Pillage).unwrap();
+    for &card in &hand {
+        if card != pillage {
+            card_pile::add_sync(&mut state, card, PileType::Discard, CardPilePosition::Bottom);
+        }
+    }
+    let player = state.player.creature_handle;
+    let target = state.enemy_handles[0];
+    power::apply(&mut state, &Sts2Content, PowerId::StratagemPower, player, Dec::ONE, Some(player), None).unwrap();
+    let StepOutcome::NeedsChoice(choice) = CombatEngine::play_card(
+        &mut state, &Sts2Content, pillage, Some(target), &mut SmallVec::new(),
+    ).unwrap() else {
+        panic!("Gremlin Horn must suspend Pillage at the shuffle");
+    };
+    assert_eq!(choice.source_id, "POWER.STRATAGEM_POWER");
+    assert!(state.player.hand.is_empty());
+    assert!(state.enemy_handles.contains(&target));
+    let index = choice.candidates.iter().position(|&h| state.card(h).unwrap().id == CardId::DefendIronclad).unwrap();
+
+    let mut bytes = Vec::new();
+    pack_state(&state, &mut bytes);
+    let mut restored = empty_scratch_state(state.static_ctx.clone());
+    unsafe { unpack_state(&bytes, &state.static_ctx, &mut restored) }.unwrap();
+    assert_eq!(restored, state);
+    for branch in [&mut state, &mut restored] {
+        assert_eq!(CombatEngine::resume_choice(branch, &Sts2Content, &[index]).unwrap(), StepOutcome::Completed);
+        let hand: Vec<_> = branch.player.hand.iter().map(|&h| branch.card(h).unwrap().id).collect();
+        assert_eq!(hand, [CardId::DefendIronclad, CardId::StrikeIronclad, CardId::StrikeIronclad, CardId::StrikeIronclad]);
+        assert!(!branch.enemy_handles.contains(&target));
+    }
+    assert_eq!(restored, state);
+}
+
 fn forced_potion_policy() -> SearchPolicy {
     SearchPolicy {
         beam_width: 32,

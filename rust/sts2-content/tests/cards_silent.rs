@@ -923,6 +923,29 @@ fn expertise_applies_retain_after_stratagem_draw() {
 }
 
 #[test]
+fn random_attack_reports_invalid_state_when_unique_targets_are_exhausted() {
+    use sts2_kernel::commands::damage::{AttackBuilder, AttackTargetSpec, ModifyDamageHookType};
+    use sts2_kernel::error::KernelErrorKind;
+    use sts2_types::ValueProp;
+
+    let (mut state, _, enemies) = build_combat(&[], &[], &[100], 4);
+    let attack = AttackBuilder {
+        damage_per_hit: Dec::ONE,
+        hit_count: 2,
+        attacker: state.player.creature_handle,
+        card_source: None,
+        card_play: None,
+        is_monster_source: false,
+        props: ValueProp::MOVE,
+        target_spec: AttackTargetSpec::RandomOpponents { allow_duplicates: false },
+        hook_type: ModifyDamageHookType::ALL,
+    };
+    let err = attack.execute(&mut state, &Sts2Content).unwrap_err();
+    assert!(matches!(err.kind(), KernelErrorKind::InvalidState(_)), "{err}");
+    assert_eq!(state.creature(enemies[0]).unwrap().current_hp, 99);
+}
+
+#[test]
 fn echoing_slash_waits_for_gremlin_horn_shuffle() {
     assert_attack_waits_for_gremlin_horn(CardId::EchoingSlash, 50, 40, 0);
 }
