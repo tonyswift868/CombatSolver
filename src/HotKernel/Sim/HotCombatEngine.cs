@@ -427,10 +427,6 @@ internal static partial class HotCombatEngine
                 cost = Math.Max(0, cost - 2);
         }
 
-        // 2. Early relic modifiers
-        if (def.Type == CardType.Power && rules.HasRelic(HotRelicId.SpikedGauntlets))
-            cost += 1;
-
         if ((s.ActiveHookMask & (ulong)HotHookMask.ModifyEnergyCost) == 0)
             return Math.Max(0, cost);
 
@@ -438,7 +434,7 @@ internal static partial class HotCombatEngine
             ? rules.Afflictions[card.AfflId].AfflictionId
             : HotAfflictionId.None;
 
-        // 3. Early power pass (BorrowedTime, Tangled, Curious)
+        // 2. Early player powers run before the player's relics in CombatState.IterateHookListeners.
         int powerCount = s.PowerCount;
         for (int i = 0; i < powerCount; i++)
         {
@@ -463,6 +459,10 @@ internal static partial class HotCombatEngine
                     break;
             }
         }
+
+        // 3. Early relic modifiers
+        if (def.Type == CardType.Power && rules.HasRelic(HotRelicId.SpikedGauntlets))
+            cost += 1;
 
         // 4. Late power & relic pass (Corruption, FreeAttack/Skill/Power, Veilpiercer, VoidForm, Ensemble, BrilliantScarf)
         for (int i = 0; i < powerCount; i++)
