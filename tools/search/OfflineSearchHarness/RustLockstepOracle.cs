@@ -507,7 +507,7 @@ internal sealed class RustLockstepOracle : IDisposable
                 [typeof(IRunState), typeof(ICombatState), typeof(Creature), typeof(CardModel), typeof(bool), typeof(float)]);
             _harmony.Patch(afterDeath, prefix: new HarmonyMethod(typeof(NativeAccounting), nameof(ObserveDeath)));
             var afterPreventingDeath = AccessTools.Method(typeof(Hook), nameof(Hook.AfterPreventingDeath),
-                [typeof(IRunState), typeof(ICombatState), typeof(Creature), typeof(AbstractModel)]);
+                [typeof(IRunState), typeof(ICombatState), typeof(AbstractModel), typeof(Creature)]);
             _harmony.Patch(afterPreventingDeath,
                 prefix: new HarmonyMethod(typeof(NativeAccounting), nameof(ObserveDeathPreventer)));
             _active = this;
@@ -523,10 +523,10 @@ internal sealed class RustLockstepOracle : IDisposable
                 current._deathSaveCount++;
         }
 
-        private static void ObserveDeathPreventer(ICombatState __1, Creature __2, AbstractModel __3)
+        private static void ObserveDeathPreventer(ICombatState __1, AbstractModel __2, Creature __3)
         {
-            if (_active is { } current && ReferenceEquals(current._combat, __1) && ReferenceEquals(current._player, __2))
-                current._deathPreventer = __3;
+            if (_active is { } current && ReferenceEquals(current._combat, __1) && ReferenceEquals(current._player, __3))
+                current._deathPreventer = __2;
         }
 
         private void OnHpChanged(int before, int after)
