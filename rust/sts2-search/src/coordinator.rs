@@ -59,7 +59,7 @@ use sts2_kernel::state::{
     RelicDirtyMask, RootStaticContext, SemanticHistory, HOOK_DIRTY_ALL,
 };
 use sts2_kernel::{CombatEngine, ContentDispatcher, KernelError, KernelErrorKind, StepOutcome};
-use sts2_types::{PileType, PlayerTurnPhase, PotionId, RoomType, TargetType};
+use sts2_types::{MonsterId, PileType, PlayerTurnPhase, PotionId, RoomType, TargetType};
 
 struct SearchAbortSlot {
     tripped: AtomicBool,
@@ -4891,6 +4891,130 @@ fn run_beam_pass_with_resources(
     )
 }
 
+fn remaining_enemies(node: &SearchNode) -> i32 {
+    i32::from(node.fast_eval.alive_enemy_count) + i32::from(node.fast_eval.reviving_enemy_count)
+}
+
+fn enemy_phases_changed(before: &BattleState, after: &BattleState) -> bool {
+    #[derive(PartialEq)]
+    struct EnemyPhase {
+        combat_id: Option<u32>,
+        monster_id: Option<MonsterId>,
+        max_hp: i32,
+        death: u8,
+        steam: u8,
+        flags: u8,
+    }
+
+    fn phase(state: &BattleState, handle: CreatureHandle) -> Option<EnemyPhase> {
+        let creature = state.creature(handle)?;
+        let death = if creature.is_alive() {
+            0
+        } else if crate::eval::is_creature_reviving(state, creature) {
+            1
+        } else {
+            2
+        };
+        let mut steam = 0;
+        let mut flags = 0;
+        if let Some(monster) = &creature.monster {
+            // Move IDs are local to a monster. Gas Bomb also has EXPLODE_MOVE.
+            if monster.monster_id == MonsterId::WaterfallGiant {
+                steam = match monster.next_move_id.as_deref() {
+                    Some("ABOUT_TO_BLOW_MOVE") => 1,
+                    Some("EXPLODE_MOVE") => 2,
+                    _ => 0,
+                };
+            }
+            for (bit, key) in [
+                "LagavulinMatriarch._isAwake",
+                "SlumberingBeetle._isAwake",
+                "ToughEgg._isHatched",
+                "FrogKnight._charged",
+                "Queen._hasAmalgamDied",
+                "TheObscura._hasSummoned",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if monster.private_fields.get_bool_static(key).unwrap_or(false) {
+                    flags |= 1 << bit;
+                }
+            }
+        }
+        Some(EnemyPhase {
+            combat_id: creature.combat_id,
+            monster_id: creature.monster_id,
+            max_hp: creature.max_hp,
+            death,
+            steam,
+            flags,
+        })
+    }
+
+    before.enemy_handles.len() != after.enemy_handles.len()
+        || before
+            .enemy_handles
+            .iter()
+            .zip(&after.enemy_handles)
+            .any(|(&old, &new)| phase(before, old) != phase(after, new))
+}
+
+fn has_boss_branch_progress(
+    arena: &NodeArena,
+    frontier: &[NodeId],
+    turn_starts: &[NodeId],
+    before_states: &MainStateArena,
+    after_states: &MainStateArena,
+    static_ctx: &Arc<RootStaticContext>,
+    scratch: &mut Option<(BattleState, BattleState)>,
+) -> Result<bool, KernelError> {
+    const PHASE_PROBES: usize = 8;
+    let stride = (frontier.len() / PHASE_PROBES).max(1);
+    for (i, &id) in frontier.iter().enumerate() {
+        let node = arena.get(id);
+        let Some(start_id) = std::iter::successors(node.parent_id(), |&id| arena.get(id).parent_id())
+            .find(|id| turn_starts.binary_search_by_key(&id.0, |id| id.0).is_ok())
+        else {
+            // A prefix can finish the first turn before the normal turn pass.
+            continue;
+        };
+        let start = arena.get(start_id);
+        if node.fast_eval.enemy_hp < start.fast_eval.enemy_hp
+            || remaining_enemies(node) < remaining_enemies(start)
+            || node.total_poison_and_doom > start.total_poison_and_doom
+            || node.max_dark_evoke > start.max_dark_evoke
+            || node.fast_eval.strategy_goal_count > start.fast_eval.strategy_goal_count
+            || node.fast_eval.strategy_goal_hp_credit > start.fast_eval.strategy_goal_hp_credit
+            || arena.rare_eval(id).relic_eval.distance < arena.rare_eval(start_id).relic_eval.distance
+            || (node.board_investment > start.board_investment && node.setup_score > start.setup_score)
+        {
+            return Ok(true);
+        }
+        if i % stride == 0
+            && i / stride < PHASE_PROBES
+            && start.state_handle.len != 0
+            && node.state_handle.len != 0
+        {
+            let (before, after) = scratch.get_or_insert_with(|| {
+                (
+                    empty_scratch_state(Arc::clone(static_ctx)),
+                    empty_scratch_state(Arc::clone(static_ctx)),
+                )
+            });
+            // The retained turn starts and ends are still in their respective arenas.
+            unsafe {
+                unpack_state(before_states.get(start.state_handle), static_ctx, before)?;
+                unpack_state(after_states.get(node.state_handle), static_ctx, after)?;
+            }
+            if enemy_phases_changed(before, after) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_beam_pass_with_resources_inner(
     root: &BattleState,
@@ -5008,6 +5132,11 @@ fn run_beam_pass_with_resources_inner(
     let mut best_seen_max_dark_evoke = root_full.max_dark_evoke;
     let mut best_seen_poison_and_doom = root_full.total_poison_and_doom;
     let mut best_seen_board_investment = root_full.board_investment;
+    let has_strategy_targets =
+        root_baseline.effective_has_growth_targets || !root_baseline.active_relic_targets.is_empty();
+    let mut best_seen_strategy_credit = root_fast.strategy_goal_hp_credit;
+    let mut best_seen_strategy_count = root_fast.strategy_goal_count;
+    let mut seen_relic_satisfied = root_fast.relic_eval.satisfied_mask;
     let root_rare_idx = arena.push_rare_eval(RareNodeEval {
         growth_rewards: root_fast.growth_rewards,
         relic_eval: root_fast.relic_eval,
@@ -5087,7 +5216,9 @@ fn run_beam_pass_with_resources_inner(
     let mut best_seen_enemy_hp = root_fast.enemy_hp;
     let mut best_seen_alive_enemies = root_fast.alive_enemy_count + root_fast.reviving_enemy_count;
     let mut turns_without_progress = 0i32;
-    let mut turns_since_enemy_hp_decreased = 0i32;
+    let is_boss = root.static_ctx.room_type == RoomType::Boss;
+    let mut boss_turn_starts = Vec::new();
+    let mut boss_phase_scratch = None;
     let mut best_victory_turn: Option<i32> = None;
     let mut best_victory_key: Option<(i64, i32, i32)> = None;
     let mut best_victory_clean_zero_cost = false;
@@ -6118,6 +6249,11 @@ fn run_beam_pass_with_resources_inner(
         }
         active_frontier.clear();
         active_frontier.append(&mut current_turn_frontier);
+        if is_boss {
+            boss_turn_starts.clear();
+            boss_turn_starts.extend_from_slice(&active_frontier);
+            boss_turn_starts.sort_unstable_by_key(|id| id.0);
+        }
         next_turn_candidates.clear();
         if turn_layer == 0 && !turn_setup_ended_turn.is_empty() {
             next_turn_candidates.append(&mut turn_setup_ended_turn);
@@ -6888,15 +7024,13 @@ fn run_beam_pass_with_resources_inner(
         );
 
         let mut layer_progressed = false;
-        let mut enemy_hp_decreased = false;
         for &nid in &current_turn_frontier {
             let n = arena.get(nid);
             let f = &n.fast_eval;
-            let rem_enemies = (f.alive_enemy_count as i32) + (f.reviving_enemy_count as i32);
+            let rem_enemies = remaining_enemies(n);
             if f.enemy_hp < best_seen_enemy_hp {
                 best_seen_enemy_hp = f.enemy_hp;
                 layer_progressed = true;
-                enemy_hp_decreased = true;
             }
             if rem_enemies < best_seen_alive_enemies {
                 best_seen_alive_enemies = rem_enemies;
@@ -6916,27 +7050,49 @@ fn run_beam_pass_with_resources_inner(
                     layer_progressed = true;
                 }
             }
+            if has_strategy_targets {
+                let credit = i32::from(f.strategy_goal_hp_credit);
+                let count = i32::from(f.strategy_goal_count);
+                let satisfied = arena.rare_eval(nid).relic_eval.satisfied_mask;
+                if credit > best_seen_strategy_credit
+                    || count > best_seen_strategy_count
+                    || (satisfied & !seen_relic_satisfied) != 0
+                {
+                    layer_progressed = true;
+                    best_seen_strategy_credit = best_seen_strategy_credit.max(credit);
+                    best_seen_strategy_count = best_seen_strategy_count.max(count);
+                    seen_relic_satisfied |= satisfied;
+                }
+            }
+        }
+        if !layer_progressed && is_boss {
+            layer_progressed = has_boss_branch_progress(
+                arena,
+                &current_turn_frontier,
+                &boss_turn_starts,
+                step_arena,
+                turn_staging_arena,
+                &root.static_ctx,
+                &mut boss_phase_scratch,
+            )?;
         }
         turns_without_progress = if layer_progressed { 0 } else { turns_without_progress + 1 };
-        turns_since_enemy_hp_decreased = if enemy_hp_decreased {
-            0
-        } else {
-            turns_since_enemy_hp_decreased + 1
-        };
-        if turns_without_progress >= crate::eval::weights::SETUP_VALUE_HORIZON_TURNS {
-            if !has_victory {
-                termination = "TurnLimit";
+        if !current_turn_frontier.is_empty() {
+            let stop = if turn_layer + 1 == max_turns {
+                Some("TurnLimit")
+            } else if is_boss && turn_layer + 1 >= 28 && turns_without_progress >= 4 {
+                Some("BossStagnation")
+            } else if turns_without_progress >= crate::eval::weights::SETUP_VALUE_HORIZON_TURNS {
+                Some("ProgressStall")
+            } else {
+                None
+            };
+            if let Some(reason) = stop {
+                if !has_victory {
+                    termination = reason;
+                }
+                break;
             }
-            break;
-        }
-        if root.static_ctx.room_type == RoomType::Boss
-            && turn_layer + 1 >= 28
-            && turns_since_enemy_hp_decreased > 2
-        {
-            if !has_victory && termination == "None" {
-                termination = "TurnLimit";
-            }
-            break;
         }
         step_arena.clear();
         for &nid in &current_turn_frontier {
@@ -7075,6 +7231,16 @@ fn run_beam_pass_with_resources_inner(
             Vec::new(),
         ),
     };
+
+    // A live boundary at the depth limit is stored among completed candidates.
+    if termination == "None"
+        && !won
+        && survives
+        && !is_event_defeat
+        && best_turn - root_baseline.start_turn_number >= max_turns
+    {
+        termination = "TurnLimit";
+    }
 
     let frontier_exhausted_in_event_defeat =
         !has_victory && !won && termination == "None" && is_event_defeat;
@@ -9749,6 +9915,47 @@ impl CombatSearchCoordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boss_progress_compares_turn_start_of_the_same_branch() {
+        let mut arena = NodeArena::default();
+        let mut add_node = |parent: Option<NodeId>, hp| {
+            arena.push_node(SearchNode {
+                parent_raw: parent.map_or(u32::MAX, |id| id.0),
+                fast_eval: StoredFastEval {
+                    enemy_hp: hp,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        };
+        let historical_best = add_node(None, 1);
+        let start = add_node(Some(historical_best), 200);
+        let unrelated = add_node(Some(historical_best), 100);
+        let mid_turn = add_node(Some(start), 170);
+        let actual_progress = add_node(Some(mid_turn), 180);
+        let no_progress = add_node(Some(unrelated), 180);
+        let packed = MainStateArena::default();
+        let context = Arc::new(RootStaticContext::default());
+        let mut scratch = None;
+        let turn_starts = [start, unrelated];
+
+        for (node, expected) in [(actual_progress, true), (no_progress, false)] {
+            assert_eq!(
+                has_boss_branch_progress(
+                    &arena,
+                    &[node],
+                    &turn_starts,
+                    &packed,
+                    &packed,
+                    &context,
+                    &mut scratch,
+                )
+                .unwrap(),
+                expected
+            );
+        }
+    }
 
     fn make_resolved(
         hash: u128,

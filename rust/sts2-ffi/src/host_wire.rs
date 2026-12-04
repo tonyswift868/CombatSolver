@@ -1384,7 +1384,7 @@ fn replay_solution_trace(
         match sol.stats.termination.as_str() {
             "EventDefeat" => "EventDefeat",
             "TimeLimit" => "TimeLimit",
-            "TurnLimit" => "TurnLimit",
+            "TurnLimit" | "BossStagnation" | "ProgressStall" => "TurnLimit",
             _ => "NodeLimit",
         }
     };
