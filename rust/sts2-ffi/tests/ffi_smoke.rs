@@ -1344,9 +1344,11 @@ fn show_off_copies_share_keys_until_their_originals_differ() {
         deck_card_handle: sts2_kernel::OptCardHandle::some(duplicate),
         ..left
     };
-    for deck in [original, duplicate] {
-        state.card_mut(deck).unwrap().id = CardId::ShowOff;
-    }
+    let master = state.card_mut(original).unwrap();
+    master.id = CardId::ShowOff;
+    master.deck_card_handle = sts2_kernel::OptCardHandle::NONE;
+    let master = *master;
+    *state.card_mut(duplicate).unwrap() = CardInst { handle: duplicate, ..master };
     let key_pair = |state: &BattleState| {
         let mut other = state.clone();
         other.player.hand.swap(0, 1);
