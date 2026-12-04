@@ -25,7 +25,10 @@ internal sealed record FuzzScenarioSpec
     public int FirstEnemyBlock { get; init; }
     public bool BattleAccounting { get; init; }
     public int? ExpectedPotionCostHp { get; init; }
+    public ReplayPotionLedger? ExpectedPotionLedger { get; init; }
 }
+
+internal sealed record ReplayPotionLedger(int SpendHp, int InventoryHp, int NetCostCenti);
 
 internal sealed record ReplayOpeningPiles
 {

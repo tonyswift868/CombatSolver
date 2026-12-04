@@ -28,7 +28,7 @@ internal sealed class RustLockstepOracle : IDisposable
         int AbiVersion, string Outcome, bool? Won, RustKernelLiveStateDto? State,
         OracleChoice? PendingChoice, string? ErrorCode, string? Error,
         int? EnemyProgressHp, int? EnemyProgressBlock, OracleAccounting? Accounting,
-        short[]? RootPotionCosts);
+        short[]? RootPotionCosts, ReplayPotionLedger? PotionLedger);
 
     private sealed record OracleAccounting(int HpLost, int DeathSaveCount, int DeathSaveHp, JsonElement Deaths);
     private sealed record OracleChoice(int MinCount, int MaxCount, IReadOnlyList<int> Candidates);
@@ -48,6 +48,16 @@ internal sealed class RustLockstepOracle : IDisposable
     private NativeAccounting? _accounting;
     private HotRootBundle? _potionRoot;
     private int? _expectedPotionCost;
+    private ReplayPotionLedger? _expectedLedger;
+    private CombatRootSnapshot? _ledgerRoot;
+    private SolverDisplayNames _ledgerNames = null!;
+    private SearchPolicySnapshot _ledgerSearchPolicy = null!;
+    private BattleDamageSnapshot _ledgerDamage;
+    private HotSearchPolicy _ledgerPolicy;
+    private short[] _rootCosts = [];
+    private readonly List<HotAction> _fixedLedgerActions = [];
+    private short _spendHp;
+    private byte _paidUses;
 
     public RustLockstepOracle(string libraryPath)
     {
@@ -109,10 +119,42 @@ internal sealed class RustLockstepOracle : IDisposable
         };
     }
 
-    public void SetRootPotionAudit(HotRootBundle root, int? expected)
+    public void SetRootPotionAudit(CombatState combat, HotRootBundle root, FuzzScenarioSpec spec)
     {
         _potionRoot = root;
-        _expectedPotionCost = expected;
+        _expectedPotionCost = spec.ExpectedPotionCostHp;
+        _expectedLedger = spec.ExpectedPotionLedger;
+        if (_expectedLedger is null)
+            return;
+
+        _ledgerRoot = CombatRootSnapshot.Capture(combat);
+        _ledgerNames = SolverDisplayNames.Capture(combat);
+        _ledgerDamage = new(0, 0, 0, []);
+        _ledgerSearchPolicy = new(SolverSearchProfile.Default, SolverPotionPolicy.Smart,
+            new(SolverPotionPolicy.Smart, []), false, false, true, false, 1, null, false, null,
+            BossHpStrategy.MinimizeHpLoss, BossHpStrategy.MinimizeHpLoss, 0, new(_ => { }, _ => { }));
+        CombatHotState state = root.RootState;
+        _rootCosts = HotPotionPolicy.BuildRootSlotCosts(_ledgerRoot, in state, root.Rules, _ledgerSearchPolicy.PotionStrategy.Thresholds);
+        _ledgerPolicy = new HotSearchPolicy(_ledgerRoot, _ledgerDamage, _ledgerSearchPolicy,
+            root.Rules, in state, _rootCosts);
+    }
+
+    public void RecordManagedAction(HotAction action, in CombatHotState before, in CombatHotState after)
+    {
+        if (_expectedLedger is null)
+            return;
+
+        _fixedLedgerActions.Add(action);
+        if (action.Kind != HotActionKind.UsePotion)
+            return;
+
+        int slot = action.SlotOrHandIdx;
+        if (!HotPotionPolicy.TryClassifyPotionUseForPass(in before, slot, before.Potions[slot],
+                _potionRoot!.Rules, _rootCosts, in _ledgerPolicy, true, true, true, 0, -1,
+                out _, out _, out short spend, out byte paidUses, out _))
+            throw new InvalidDataException($"Cannot audit fixed potion use in slot {slot}.");
+        _spendHp += spend;
+        _paidUses += paidUses;
     }
 
     public void CompareAfter(
@@ -206,7 +248,45 @@ internal sealed class RustLockstepOracle : IDisposable
             if (_expectedPotionCost is { } expectedCost && (managed != expectedCost || rustCost != expectedCost))
                 throw new InvalidDataException($"[ORACLE DIFF] {label} root potion cost HP: v1.0.7 policy={expectedCost}; C#={managed}; Rust={rustCost}");
         }
+        if (_expectedLedger is { } expectedLedger && liveOutcome == HotCombatOutcome.Victory)
+            CheckTerminalPotionLedger(label, in hot, response.PotionLedger, expectedLedger);
         Console.WriteLine($"[ORACLE] {label} C# matches native; playerHP={hot.Player.CurrentHp}; energy={hot.Energy}; hand={hot.HandCount}");
+    }
+
+    private void CheckTerminalPotionLedger(string label, in CombatHotState state,
+        ReplayPotionLedger? rust, ReplayPotionLedger expected)
+    {
+        HotFastSummary summary = HotEvaluator.ExtractStage1(in state, in _ledgerPolicy);
+        HotSearchNode node = new()
+        {
+            ActionCount = (ushort)_fixedLedgerActions.Count,
+            Outcome = HotCombatOutcome.Victory,
+            PlayerHp = summary.PlayerHp,
+            Turn = (byte)summary.Turn,
+            PotionStrategicCost = _spendHp,
+            PotionCount = _paidUses,
+            OptionalPaidPotionCount = _paidUses,
+            ExplicitPotionCount = _paidUses,
+            AlchemizeCount = summary.AlchemizeCount,
+            EmptyPotionSlots = summary.EmptyPotionSlots,
+        };
+        nint outcomeOffset = System.Runtime.CompilerServices.Unsafe.ByteOffset(
+            ref System.Runtime.CompilerServices.Unsafe.As<HotSearchNode, byte>(ref node),
+            ref System.Runtime.CompilerServices.Unsafe.As<HotCombatOutcome, byte>(ref node.Outcome));
+        Console.WriteLine($"[ORACLE] node size={System.Runtime.CompilerServices.Unsafe.SizeOf<HotSearchNode>()}; outcomeOffset={outcomeOffset}");
+        HotRouteKey candidate = HotRouteQuality.Capture(in node, in _ledgerPolicy);
+        SolverResult result = HotPlanMaterializer.MaterializeFromSteps(_ledgerRoot!, _ledgerNames,
+            _ledgerDamage, _ledgerSearchPolicy, _potionRoot!, in _ledgerPolicy, _rootCosts,
+            _fixedLedgerActions.ToArray(), [], in candidate, default);
+        HotRouteKey materialized = HotRouteQuality.FromSolverResult(result, in _ledgerPolicy);
+        Console.WriteLine($"[ORACLE] {label} terminal potion ledger expected={expected}; C# candidate={AsLedger(candidate)}; C# materialized={AsLedger(materialized)}; Rust={rust}");
+        Equal(label, "fixed-route potion ledger (C# candidate, C# materialized, Rust)",
+            new[] { expected, expected, expected }, new[] { AsLedger(candidate), AsLedger(materialized), rust });
+
+        // Both fixed Brew cases win at opening HP and have no other persistent credit.
+        static ReplayPotionLedger AsLedger(HotRouteKey key) =>
+            new(key.RawPotionStrategicCost, key.NetPersistentHpDeltaCenti / 100,
+                key.NetPotionOpportunityCostCenti - key.NetPersistentHpDeltaCenti);
     }
 
     private static RustKernelRngStreamDto RngWords(SerializableRng rng) =>
@@ -284,7 +364,7 @@ internal sealed class RustLockstepOracle : IDisposable
     private unsafe OracleResponse Invoke(IEnumerable<OracleAction> actions)
     {
         byte[] request = JsonSerializer.SerializeToUtf8Bytes(
-            new { state = _root, actions, traceDeaths = _accounting is not null }, RustKernelAbi.JsonOptions);
+            new { state = _root, actions, traceDeaths = _accounting is not null, auditPotionLedger = _expectedLedger is not null }, RustKernelAbi.JsonOptions);
         fixed (byte* requestPtr = request)
         {
             int code = _stepOracle((nint)requestPtr, (nuint)request.Length, out nint buffer, out nuint length);

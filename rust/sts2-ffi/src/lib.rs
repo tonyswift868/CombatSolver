@@ -17,7 +17,11 @@ use sts2_kernel::{
     BattleState, CardHandle, ChoiceRequest, CombatEngine, CreatureHandle, KernelError,
     KernelErrorKind, StepOutcome,
 };
-use sts2_search::{InCombatSolveRequest, InCombatSolveResponse, SearchEngine, SearchProgress};
+use sts2_search::eval::{PotionUsePolicy, RootEvalBaseline};
+use sts2_search::por::try_classify_potion_use_for_pass;
+use sts2_search::{
+    InCombatSolveRequest, InCombatSolveResponse, SearchEngine, SearchPolicy, SearchProgress,
+};
 use sts2_types::Dec;
 
 pub const ABI_VERSION: u32 = 1;
@@ -69,6 +73,8 @@ pub struct OracleStepRequest {
     pub actions: Vec<OracleActionJson>,
     #[serde(default)]
     pub trace_deaths: bool,
+    #[serde(default)]
+    pub audit_potion_ledger: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -86,6 +92,16 @@ pub struct OracleStepResponse {
     pub enemy_progress_block: Option<i32>,
     pub accounting: Option<OracleAccounting>,
     pub root_potion_costs: Option<[i16; 16]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub potion_ledger: Option<OraclePotionLedger>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OraclePotionLedger {
+    pub spend_hp: i32,
+    pub inventory_hp: i32,
+    pub net_cost_centi: i32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -115,6 +131,7 @@ fn error_response(code: &str, msg: String) -> OracleStepResponse {
         enemy_progress_block: None,
         accounting: None,
         root_potion_costs: None,
+        potion_ledger: None,
     }
 }
 
@@ -155,7 +172,10 @@ pub fn step_oracle_json(req_json: &[u8]) -> OracleStepResponse {
 
     let mut last_outcome = StepOutcome::Completed;
     let death_trace = req.trace_deaths.then(hooks::DeathTrace::start);
-    let root = sts2_search::eval::RootEvalBaseline::from_state(&state, &content);
+    let root = RootEvalBaseline::from_state(&state, &content);
+    let ledger_policy = req.audit_potion_ledger.then(SearchPolicy::default);
+    let mut spend_hp = 0;
+    let mut paid_count = 0;
     for action in req.actions {
         let step_res = match action {
             OracleActionJson::StartCombat => CombatEngine::start_combat(&mut state, &content),
@@ -180,15 +200,32 @@ pub fn step_oracle_json(req_json: &[u8]) -> OracleStepResponse {
                 potion_slot,
                 target_handle,
                 choices,
-            } => run_action_with_choices(&mut state, &content, choices, |s, q| {
-                CombatEngine::use_potion(
-                    s,
-                    &content,
-                    potion_slot,
-                    target_handle.map(|h| CreatureHandle(h as u32)),
-                    q,
-                )
-            }),
+            } => {
+                if let Some(policy) = &ledger_policy
+                    && let Some(Some(pid)) = state.player.potion_slots.get(potion_slot)
+                    && let Some(class) = try_classify_potion_use_for_pass(
+                        &state,
+                        potion_slot,
+                        *pid,
+                        policy,
+                        Some(&root),
+                        true,
+                        root.renewable_potion_shaped_rock,
+                    )
+                {
+                    spend_hp += class.optional_paid_cost_delta;
+                    paid_count += i32::from(class.optional_paid_count_delta);
+                }
+                run_action_with_choices(&mut state, &content, choices, |s, q| {
+                    CombatEngine::use_potion(
+                        s,
+                        &content,
+                        potion_slot,
+                        target_handle.map(|h| CreatureHandle(h as u32)),
+                        q,
+                    )
+                })
+            }
             OracleActionJson::EndTurn { choices } => {
                 run_action_with_choices(&mut state, &content, choices, |s, _q| {
                     CombatEngine::end_player_turn(s, &content)
@@ -230,6 +267,17 @@ pub fn step_oracle_json(req_json: &[u8]) -> OracleStepResponse {
     }
     let rng_streams = export_rng_streams(&state);
     let eval = sts2_search::eval::evaluate_fast(&state, &content, &root, None);
+    let potion_ledger = req.audit_potion_ledger.then(|| OraclePotionLedger {
+        spend_hp,
+        inventory_hp: 0,
+        net_cost_centi: PotionUsePolicy::compute_net_potion_opportunity_cost_centi(
+            spend_hp,
+            paid_count,
+            i32::from(eval.alchemize_count),
+            i32::from(eval.empty_potion_slots),
+            &root,
+        ),
+    });
     let accounting = death_trace.map(|trace| OracleAccounting {
         hp_lost: eval.cumulative_hp_lost,
         death_save_count: eval.death_save_use_count,
@@ -251,6 +299,7 @@ pub fn step_oracle_json(req_json: &[u8]) -> OracleStepResponse {
             enemy_progress_block: Some(eval.enemy_block),
             accounting,
             root_potion_costs: Some(root.root_slot_costs),
+            potion_ledger,
         },
         StepOutcome::NeedsChoice(req) => OracleStepResponse {
             abi_version: ABI_VERSION,
@@ -265,6 +314,7 @@ pub fn step_oracle_json(req_json: &[u8]) -> OracleStepResponse {
             enemy_progress_block: Some(eval.enemy_block),
             accounting,
             root_potion_costs: Some(root.root_slot_costs),
+            potion_ledger,
         },
         StepOutcome::CombatEnded { won } => OracleStepResponse {
             abi_version: ABI_VERSION,
@@ -279,6 +329,7 @@ pub fn step_oracle_json(req_json: &[u8]) -> OracleStepResponse {
             enemy_progress_block: Some(eval.enemy_block),
             accounting,
             root_potion_costs: Some(root.root_slot_costs),
+            potion_ledger,
         },
     }
 }

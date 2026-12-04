@@ -651,7 +651,7 @@ internal static class CombatDiffFuzzer
             }
 
             rustOracle?.Start(combat, spec.BattleAccounting);
-            rustOracle?.SetRootPotionAudit(bundle, spec.ExpectedPotionCostHp);
+            rustOracle?.SetRootPotionAudit(combat, bundle, spec);
             Random rng = new(spec.ActionRngSeed);
             int maxSteps = replaySteps != null ? replaySteps.Length : Math.Max(20, spec.MaxTurns * 20);
             int actionsThisTurn = 0;
@@ -724,6 +724,7 @@ internal static class CombatDiffFuzzer
                 HotCombatOutcome liveOutcome;
                 List<LockstepChoicePrompt>? nativePrompts = rustOracle is null ? null : [];
                 rustOracle?.Bind(combat, chosen, liveAction);
+                rustOracle?.RecordManagedAction(chosen, in hot, in nextHot);
                 LockstepCardSelector lockstepSelector = new(
                     chosenSpecs, autoSkippableChoices, nativePrompts is null ? null : nativePrompts.Add);
                 using (RunManager.Instance.CardSelectorStack.PushSelector(player, lockstepSelector))

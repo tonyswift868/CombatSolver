@@ -1,6 +1,6 @@
 {
   "Scenario": {
-    "Tag": "brew-generates-inventory-before-victory-A",
+    "Tag": "brew-generates-inventory-before-victory-A", "ExpectedPotionLedger": { "SpendHp": 28, "InventoryHp": 27, "NetCostCenti": 100 },
     "Setup": {
       "CharacterId": "IRONCLAD",
       "EncounterId": "FUZZY_WURM_CRAWLER_WEAK",
