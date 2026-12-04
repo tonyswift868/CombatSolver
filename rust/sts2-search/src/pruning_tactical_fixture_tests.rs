@@ -24,6 +24,7 @@ struct Candidate {
     energy: i16,
     defense_hp: i32,
     optionality: i32,
+    playable: u8,
     setup: i32,
     board: i32,
     max_dark: i32,
@@ -38,6 +39,7 @@ struct Pool {
     initial_max_hp: i32,
     candidates: Vec<Candidate>,
     csharp_selected: Vec<usize>,
+    csharp_boundary_selected: Vec<usize>,
 }
 
 #[test]
@@ -80,44 +82,63 @@ fn dev06_t3_retains_the_same_candidates_as_csharp() {
                     beam_rank_score: row.score,
                     effective_defense: row.defense_hp - i32::from(row.best_hp),
                     optionality_cards: row.optionality - i32::from(row.energy),
+                    playable_hand_count: row.playable,
                     setup_score: row.setup,
                     board_investment: row.board,
                     max_dark_evoke: row.max_dark,
                     total_poison_and_doom: row.poison_doom,
                     ..Default::default()
                 });
-                arena.push_node(node)
+                let id = arena.push_node(node);
+                let expected_signature = u64::from_str_radix(&row.signature, 16).unwrap();
+                assert_eq!(
+                    arena.build_prune_entry(id, &root, false).signature,
+                    expected_signature
+                );
+                id
             })
             .collect();
-        let selected = BeamRetentionPolicy::prune_wave_full(
-            &mut arena,
-            &candidates,
-            pool.width,
-            None,
-            None,
-            &root,
-            false,
-            false,
-            false,
-            false,
-            false,
-        );
-        let selected: BTreeSet<_> = selected.iter().map(|id| id.0 as usize).collect();
-        let expected: BTreeSet<_> = pool.csharp_selected.into_iter().collect();
-        let count_signatures = |ids: &BTreeSet<usize>| {
-            let mut counts = BTreeMap::new();
-            for &id in ids {
-                *counts
-                    .entry(pool.candidates[id].signature.as_str())
-                    .or_insert(0) += 1;
-            }
-            counts
-        };
-        let rust_counts = count_signatures(&selected);
-        let csharp_counts = count_signatures(&expected);
-        if selected != expected || rust_counts != csharp_counts {
-            differences.push(format!(
-                "T3 step {}: {} shared / {} Rust / {} C# candidates, {} Rust / {} C# distinct signatures, max clones {} Rust / {} C#",
+        for (boundary, expected) in [
+            (false, &pool.csharp_selected),
+            (true, &pool.csharp_boundary_selected),
+        ] {
+            let selected = BeamRetentionPolicy::prune_wave_full(
+                &mut arena,
+                &candidates,
+                pool.width,
+                None,
+                None,
+                &root,
+                false,
+                false,
+                false,
+                boundary,
+                false,
+            );
+            let selected: BTreeSet<_> = selected.iter().map(|id| id.0 as usize).collect();
+            let expected: BTreeSet<_> = expected.iter().copied().collect();
+            eprintln!(
+                "T3 step {} boundary={boundary}: {} / {} seats. Includes #264: {}, #233: {}",
+                pool.step,
+                selected.intersection(&expected).count(),
+                pool.width,
+                selected.contains(&264),
+                selected.contains(&233)
+            );
+            let count_signatures = |ids: &BTreeSet<usize>| {
+                let mut counts = BTreeMap::new();
+                for &id in ids {
+                    *counts
+                        .entry(pool.candidates[id].signature.as_str())
+                        .or_insert(0) += 1;
+                }
+                counts
+            };
+            let rust_counts = count_signatures(&selected);
+            let csharp_counts = count_signatures(&expected);
+            if selected != expected || rust_counts != csharp_counts {
+                differences.push(format!(
+                "T3 step {} boundary={boundary}: {} shared / {} Rust / {} C# candidates, {} Rust / {} C# distinct signatures, max clones {} Rust / {} C#",
                 pool.step,
                 selected.intersection(&expected).count(),
                 selected.len(),
@@ -127,6 +148,7 @@ fn dev06_t3_retains_the_same_candidates_as_csharp() {
                 rust_counts.values().max().unwrap(),
                 csharp_counts.values().max().unwrap(),
             ));
+            }
         }
     }
     assert!(differences.is_empty(), "{}", differences.join("\n"));
