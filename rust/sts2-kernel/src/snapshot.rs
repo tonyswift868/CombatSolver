@@ -96,6 +96,8 @@ pub struct CardDto {
     pub deck_card_handle: Option<i32>,
     pub clone_of_handle: Option<i32>,
     pub is_dupe: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removed_from_state: bool,
     pub exhaust_on_next_play: bool,
     pub base_replay_count: i32,
     pub captured_energy_x_value: i32,
@@ -1090,6 +1092,13 @@ pub fn import_live_state(
         };
 
         let local_kw = parse_keywords(&c.local_keywords, "cards[].localKeywords")?;
+        let pile = handle_to_pile.get(&c.handle).copied().unwrap_or(PileType::None);
+        if c.removed_from_state && pile != PileType::None {
+            return Err(KernelError::snapshot_import(
+                "cards[].removedFromState".to_owned(),
+                format!("removed card is still in a pile: {handle_u}"),
+            ));
+        }
 
         cards.push(CardInst {
             handle: CardHandle(handle_u),
@@ -1133,8 +1142,8 @@ pub fn import_live_state(
             temp_flags: flags,
             affliction,
             ext_index,
-            pile: handle_to_pile.get(&c.handle).copied().unwrap_or(PileType::None),
-            removed_from_state: false,
+            pile,
+            removed_from_state: c.removed_from_state,
             transform_into_after_play: None,
         });
     }
@@ -1250,7 +1259,14 @@ pub fn import_live_state(
             let pid = PowerId::from_model_id_str(&p.power_id)
                 .ok_or_else(|| KernelError::unsupported("Power", p.power_id.clone()))?;
             let _ = content.power_meta(pid)?;
-            let pf = import_fields(&p.private_fields)?;
+            let mut pf = import_fields(&p.private_fields)?;
+            if pid == PowerId::DampenPower
+                && let Some(FieldValue::CreatureHandleArray(casters) | FieldValue::IntArray(casters)) =
+                    pf.get_mut("DampenPower._casters")
+            {
+                casters.sort_unstable();
+                casters.dedup();
+            }
             let ext_index = if pid == PowerId::ImpaledPower || !pf.is_empty() {
                 let idx = power_extensions.len() as u32;
                 let mut ext = PowerExtension {
@@ -1578,6 +1594,7 @@ pub fn import_live_state(
         for &id in order {
             let handle = CardHandle(id);
             let has_overflow = out_state.card(handle)
+                .filter(|card| !card.removed_from_state)
                 .and_then(|card| out_state.card_ext(card.ext_index))
                 .is_some_and(crate::CardExtension::has_cost_overflow);
             if !has_overflow || validated.contains(&handle) {
@@ -1652,10 +1669,20 @@ pub fn export_live_state(state: &BattleState) -> Result<LiveStateJson, KernelErr
         );
     }
 
+    // History Course can still clone the original card after it leaves the combat piles.
+    let history_sources: SmallVec<[CardHandle; 2]> = state.player.relics.iter()
+        .filter(|relic| relic.id == RelicId::HistoryCourse && !relic.is_melted)
+        .flat_map(|relic| ["HistoryCourse._lastAttack", "HistoryCourse._previousAttack"]
+            .into_iter()
+            .filter_map(|key| match relic.private_fields.get(key) {
+                Some(FieldValue::CardHandle(raw)) => u32::try_from(*raw).ok().map(CardHandle),
+                _ => None,
+            }))
+        .collect();
     let cards = state
         .cards
         .iter()
-        .filter(|c| !c.removed_from_state)
+        .filter(|c| !c.removed_from_state || history_sources.contains(&c.handle))
         .map(|c| {
             let ext = state.card_ext(c.ext_index);
             CardDto {
@@ -1665,6 +1692,7 @@ pub fn export_live_state(state: &BattleState) -> Result<LiveStateJson, KernelErr
                 deck_card_handle: c.deck_card_handle.get().map(|h| h.0 as i32),
                 clone_of_handle: c.clone_of_handle.get().map(|h| h.0 as i32),
                 is_dupe: c.temp_flags.contains(CardTempFlags::IS_DUPE),
+                removed_from_state: c.removed_from_state,
                 exhaust_on_next_play: c.temp_flags.contains(CardTempFlags::EXHAUST_ON_NEXT_PLAY),
                 base_replay_count: c.base_replay_count as i32,
                 captured_energy_x_value: c.captured_energy_x_value as i32,

@@ -1410,7 +1410,10 @@ internal static partial class HotCombatEngine
                             // CreateClone() + ClearAffliction() + EndOfTurnCleanup().
                             HotCard clone = s.Cards[idx];
                             ushort srcUid = clone.CardUid;
-                            clone.CardUid = 0;
+                            clone.CardUid = HotColdSidecar.GetDecimalVarDelta(cold, srcUid) != 0m
+                                || (clone.Flags & HotCardFlags.HasCostOverflow) != 0
+                                ? s.NextCardUid++ : (ushort)0;
+                            HotColdSidecar.CloneDecimalVar(ref cold, srcUid, clone.CardUid);
                             clone.DampenOrigUpg = 0;
                             clone.AfflId = 0;
                             clone.AfflAmt = 0;
@@ -3057,6 +3060,18 @@ internal static partial class HotCombatEngine
         }
     }
 
+    internal static void KeepHistoryCourseSourceOnRemoval(
+        ref CombatHotState s,
+        ref HotColdSidecar? cold,
+        int cardIdx)
+    {
+        ref readonly HotCard source = ref s.Cards[cardIdx];
+        if (source.CardUid != 0 && s.HistoryCourseUid == source.CardUid)
+            s.HistoryCourseCard = source;
+        else
+            HotColdSidecar.RemoveDecimalVar(ref cold, source.CardUid);
+    }
+
     internal static void TransformCardInPlace(
         ref CombatHotState s,
         ref HotColdSidecar? cold,
@@ -3078,7 +3093,7 @@ internal static partial class HotCombatEngine
         if (cardIdx < 0 || cardIdx >= s.TotalCardCount || newCardDefId == 0 || newCardDefId >= rules.Cards.Length)
             return;
         ushort oldCardUid = s.Cards[cardIdx].CardUid;
-        HotColdSidecar.RemoveDecimalVar(ref cold, oldCardUid);
+        KeepHistoryCourseSourceOnRemoval(ref s, ref cold, cardIdx);
         HotCardDef newDef = rules.Cards[newCardDefId];
         bool doUpgrade = upgraded && newDef.MaxUpgradeLevel > 0;
         HotCard transformed = new()
@@ -3205,8 +3220,7 @@ internal static partial class HotCombatEngine
 
             HotPileKind pile = HotPiles.PileOfIndex(in s, liveIdx);
             int pileOffset = liveIdx - HotPiles.ZoneStart(in s, pile);
-            ushort oldCardUid = s.Cards[liveIdx].CardUid;
-            HotColdSidecar.RemoveDecimalVar(ref cold, oldCardUid);
+            KeepHistoryCourseSourceOnRemoval(ref s, ref cold, liveIdx);
             HotPiles.RemoveCard(ref s, liveIdx);
 
             entries[entryCount++] = new BatchTransformEntry

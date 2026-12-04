@@ -6028,8 +6028,9 @@ pub fn dampen_add_caster(
             .or_insert_with(|| FieldValue::CreatureHandleArray(Vec::new()));
         if let FieldValue::CreatureHandleArray(arr) | FieldValue::IntArray(arr) = entry {
             let v = caster.0 as i32;
-            if !arr.contains(&v) {
-                arr.push(v);
+            // Native casters is a set. Keep its packed representation ordered by identity.
+            if let Err(index) = arr.binary_search(&v) {
+                arr.insert(index, v);
             }
         }
     }

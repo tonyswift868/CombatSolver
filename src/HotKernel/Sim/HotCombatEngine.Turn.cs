@@ -1166,6 +1166,7 @@ internal static partial class HotCombatEngine
                 dupe.Flags |= HotCardFlags.IsDupe;
                 dupe.Flags &= ~(HotCardFlags.HasDeckVersion | HotCardFlags.RemovedFromState | HotCardFlags.ExhaustOnNextPlay | HotCardFlags.FetchPlayedThisTurn);
                 ClearPerInstanceHistoryOnClone(ref dupe, rules);
+                HotColdSidecar.CloneDecimalVar(ref cold, template.CardUid, dupe.CardUid);
                 AutoPlayTransientCard(ref s, ref cold, rules, scratch, in dupe, targetEnemySlot: -1, forceExhaust: false);
                 if (scratch.NeedsChoice || CheckWinCondition(ref s, rules))
                     return;

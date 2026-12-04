@@ -212,9 +212,21 @@ internal static unsafe class HotStatePacker
                 cold = cold with { DetachedCards = nextDetached };
         }
 
-        s.HistoryCourseUid = LookupMappedUid(remap, mapCount, s.HistoryCourseUid);
         if ((s.CombatFlags & HotCombatFlags.HasHistoryCourseCard) != 0)
-            s.HistoryCourseCard.CardUid = LookupMappedUid(remap, mapCount, s.HistoryCourseCard.CardUid);
+        {
+            ushort oldUid = s.HistoryCourseCard.CardUid;
+            ushort newUid = LookupMappedUid(remap, mapCount, oldUid);
+            // History can still own a card which is no longer in any combat pile.
+            if (newUid == 0 && HotColdSidecar.GetDecimalVarDelta(cold, oldUid) != 0m)
+            {
+                if (mapCount >= remap.Length)
+                    throw new HotCapacityExceededException("Referenced CardUid count exceeded HotLimits.MaxCards.");
+                remap[mapCount++] = oldUid;
+                newUid = (ushort)mapCount;
+            }
+            s.HistoryCourseCard.CardUid = newUid;
+        }
+        s.HistoryCourseUid = LookupMappedUid(remap, mapCount, s.HistoryCourseUid);
 
         for (int i = 0; i < 3; i++)
             s.Fool.FirstPlayCardUid[i] = LookupMappedUid(remap, mapCount, s.Fool.FirstPlayCardUid[i]);
@@ -390,7 +402,7 @@ internal static unsafe class HotStatePacker
                 {
                     ushort mapped = LookupMappedUid(remap, mapCount, dampens[i].CardUid);
                     if (mapped != 0)
-                        next![dstIdx++] = new HotDampenEntry(mapped, dampens[i].OriginalUpgrade, dampens[i].CasterPowerIdx);
+                        next![dstIdx++] = new HotDampenEntry(mapped, dampens[i].OriginalUpgrade);
                 }
                 cold = cold with { DampenEntries = next };
             }

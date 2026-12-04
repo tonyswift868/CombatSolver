@@ -14,7 +14,7 @@ internal sealed record HotCardCostOverflow(
 
 internal sealed record HotRuptureEntry(ushort CardUid, int Strength);
 
-internal sealed record HotDampenEntry(ushort CardUid, byte OriginalUpgrade, int CasterPowerIdx);
+internal sealed record HotDampenEntry(ushort CardUid, byte OriginalUpgrade);
 
 internal sealed record HotMonsterStateLogOverflow(byte EnemySlot, ushort[] MoveNodeIds);
 
@@ -206,7 +206,7 @@ internal sealed record HotColdSidecar(
         {
             acc.MixUInt64((ulong)dampens.Length);
             for (int i = 0; i < dampens.Length; i++)
-                acc.MixUInt64(dampens[i].CardUid | ((ulong)dampens[i].OriginalUpgrade << 16) | ((ulong)(uint)dampens[i].CasterPowerIdx << 32));
+                acc.MixUInt64(dampens[i].CardUid | ((ulong)dampens[i].OriginalUpgrade << 16));
         }
         if (MonsterLogs is { Length: > 0 } logs)
         {
