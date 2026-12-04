@@ -9966,6 +9966,101 @@ mod tests {
         }
     }
 
+    #[test]
+    fn progress_counts_an_enemy_waiting_to_return() {
+        use sts2_content::Sts2Content;
+        use sts2_kernel::state::{CreatureInst, FieldValue, PowerExtension, PowerInst};
+        use sts2_types::{CombatSide, PowerId};
+
+        let content = Sts2Content;
+        let ctx = Arc::new(RootStaticContext {
+            room_type: RoomType::Boss,
+            ..Default::default()
+        });
+        for (power, flag) in [
+            (PowerId::ReattachPower, "ReattachPower._isReviving"),
+            (PowerId::AdaptablePower, "AdaptablePower._isReviving"),
+            (PowerId::IllusionPower, "IllusionPower._isReviving"),
+        ] {
+            let mut state = empty_scratch_state(Arc::clone(&ctx));
+            state.is_in_progress = true;
+            for (id, hp) in [(1, 42), (2, 0)] {
+                let handle = CreatureHandle(id);
+                state.push_creature(CreatureInst {
+                    handle,
+                    current_hp: hp,
+                    max_hp: 42,
+                    block: 0,
+                    cumulative_hp_lost: 0,
+                    side: CombatSide::Enemy,
+                    is_player: false,
+                    is_detached: false,
+                    has_minion_power: power == PowerId::IllusionPower && id == 2,
+                    powers: Vec::new(),
+                    monster: None,
+                    monster_id: None,
+                    combat_id: Some(id),
+                    pet_owner_player_index: None,
+                    slot_name: None,
+                });
+                state.enemy_handles.push(handle);
+            }
+            let mut ext = PowerExtension::default();
+            ext.private_fields.insert(flag, FieldValue::Bool(true));
+            state.power_extensions.push(ext);
+            state.creature_mut(CreatureHandle(2)).unwrap().powers.push(PowerInst {
+                handle: 0,
+                id: power,
+                amount: 1,
+                amount_on_turn_start: 1,
+                skip_next_duration_tick: false,
+                applier_handle: None,
+                ext_index: Some(0),
+            });
+
+            let root = RootEvalBaseline::default();
+            let fast = evaluate_fast(&state, &content, &root, None);
+            assert_eq!(fast.alive_enemy_count + fast.reviving_enemy_count, 2, "{power:?}");
+            assert!(!fast.all_enemies_dead);
+        }
+    }
+
+    #[test]
+    fn progress_uses_the_root_when_depth_zero_setup_ends_the_turn() {
+        let mut arena = NodeArena::default();
+        let root = arena.push_node(SearchNode {
+            turn: 1,
+            fast_eval: StoredFastEval {
+                enemy_hp: 40,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let (action, por_key) = CompactAction::new(CompactActionKind::TurnSetup, 1, PorActionClass::Barrier);
+        let after_setup = arena.push_node(SearchNode {
+            parent_raw: root.0,
+            turn: 2,
+            action,
+            por_key,
+            action_count: 1,
+            fast_eval: StoredFastEval {
+                enemy_hp: 39,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let packed = MainStateArena::default();
+        let context = Arc::new(RootStaticContext::default());
+
+        assert!(
+            has_boss_branch_progress(
+                &arena, &[after_setup], &[], &packed, &packed, &context, &mut None,
+            ).unwrap(),
+            "the depth-zero setup completed the turn and damaged the enemy on its own branch",
+        );
+    }
+
+
     fn make_resolved(
         hash: u128,
         beam_score: f64,
