@@ -1,0 +1,47 @@
+{
+  "Scenario": {
+    "Tag": "echoing-slash-wings-multi",
+    "Setup": {
+      "CharacterId": "SILENT",
+      "EncounterId": "KNIGHTS_ELITE",
+      "Seed": "559ECHO",
+      "ActIndex": 2,
+      "ClearStarterDeck": true,
+      "ClearStarterRelics": true,
+      "PlayerHp": 70,
+      "InitialPowers": [
+        {
+          "PowerId": "STRENGTH_POWER",
+          "Amount": 5
+        }
+      ],
+      "RelicSpecs": [
+        {
+          "RelicId": "PEN_NIB",
+          "IntegerMembers": {
+            "AttacksPlayed": 9
+          }
+        }
+      ],
+      "Cards": [
+        {
+          "CardId": "ECHOING_SLASH"
+        }
+      ],
+      "Relics": [
+        "MIGHTY_WINGS"
+      ]
+    }
+  },
+  "Steps": [
+    {
+      "StepIndex": 0,
+      "Turn": 1,
+      "Kind": "PlayCard",
+      "SlotOrHandIdx": 0,
+      "TargetEnemySlot": -1,
+      "EntityId": "ECHOING_SLASH",
+      "Choices": []
+    }
+  ]
+}
