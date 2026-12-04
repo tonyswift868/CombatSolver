@@ -2256,7 +2256,7 @@ mod tests {
         ] {
             BeamRetentionPolicy::prune_with_source_into(
                 &arena, &candidates, width, explicit, None, &root,
-                false, false, false, boundary, false, options, None,
+                false, false, boundary, false, options, None,
                 &mut selected, &mut scratch,
             );
             assert_eq!(selected, expected);
@@ -2328,7 +2328,7 @@ mod tests {
                 for structured in [false, true] {
                     let mut selected = Vec::new();
                     BeamRetentionPolicy::prune_with_source_into(
-                        &arena, &candidates, 640, None, None, &root, false, false, true,
+                        &arena, &candidates, 640, None, None, &root, false, true,
                         false, false,
                         RetentionOptions {
                             continuation_key: structured.then_some(&key),
