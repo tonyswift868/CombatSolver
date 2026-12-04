@@ -607,7 +607,7 @@ internal static class HotSearchCoordinator
                 }
 
                 completedEscalationStage = stageNumber;
-                bool CleanRescueWin() => bestPass.HasVictory && bestPassKey.Survives
+                bool CleanRescueWin() => hasBestPass && bestPass.HasVictory && bestPassKey.Survives
                     && bestPassKey.DeathSaveUseCount == 0 && IsCleanTheftRecovery(in bestPassKey, in hotPolicy);
                 if (survivalOnly && (exhaustedAllowedPotionSearch
                     || (paidW640Rescue ? CleanRescueWin() : bestPass.HasVictory)))
@@ -628,11 +628,7 @@ internal static class HotSearchCoordinator
                     && !bestPassUnimprovablePaidWin
                     && HotPotionPolicy.ShouldRunSmartPotionPass(in baselineKey, in hotPolicy, rootPotionCosts, in rootState, rootBundle.Rules);
 
-                bool hasCleanSurvivalBest = hasBestPass
-                    && bestPass.HasVictory
-                    && bestPassKey.Survives
-                    && bestPassKey.DeathSaveUseCount == 0
-                    && IsCleanTheftRecovery(in bestPassKey, in hotPolicy);
+                bool hasCleanSurvivalBest = CleanRescueWin();
 
                 // Avoid micro-fragmenting Stage 2B and Stage 3B into tiny slices when Stage 1B timed out
                 // or bestPass still takes heavy damage (>=20 HP) while a clean survival victory already exists

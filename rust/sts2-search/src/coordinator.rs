@@ -9109,7 +9109,12 @@ fn solve_beam_or_portfolio(
         }
 
         let mut selected = selected_best.expect("adaptive stages produced no output");
-        if !selected.won && smart_mode && root_baseline_info.paid_optional_potion_count > 0 {
+        if !selected.won
+            && smart_mode
+            && root_baseline_info.paid_optional_potion_count > 0
+            && (profile.soft_time_budget_ms == 0
+                || profile.soft_time_budget_ms.saturating_sub(started.elapsed().as_millis() as u64) >= 400)
+        {
             const RESCUE_NODES_PER_PASS: usize = 520_000;
             let total_node_ceiling = if is_default_adaptive_profile {
                 usize::MAX
@@ -9121,6 +9126,7 @@ fn solve_beam_or_portfolio(
             wide.max_card_branches_per_node = 128;
             wide.max_pile_choice_branches_per_action = 36;
             wide.max_hand_choice_branches_per_action = 48;
+            let mut needs_paid = false;
             for (allow_paid, retain_distinct_continuations) in
                 [(false, false), (true, false), (true, true)]
             {
@@ -9130,12 +9136,7 @@ fn solve_beam_or_portfolio(
                         && selected.death_save_use_count == 0
                         && (!check_theft
                             || (selected.outstanding_stolen == 0 && !selected.forfeits_gold)))
-                    || (allow_paid
-                        && !should_run_smart_potion_pass(
-                            baseline_zero_potion.as_ref(),
-                            &root_baseline_info,
-                            check_theft,
-                        ))
+                    || (allow_paid && !needs_paid)
                 {
                     break;
                 }
@@ -9180,6 +9181,18 @@ fn solve_beam_or_portfolio(
                 *total_tt_pruned += output.tt_pruned;
                 *total_incumbent_pruned += output.incumbent_pruned;
                 *total_por_pruned += output.por_pruned;
+                if !allow_paid {
+                    let baseline = baseline_zero_potion.as_ref();
+                    let use_w640_baseline = output.optional_paid_potion_count == 0
+                        && baseline.is_none_or(|current| {
+                            is_better_run_output_with_policy(&output, current, Some(policy), None)
+                        });
+                    needs_paid = should_run_smart_potion_pass(
+                        if use_w640_baseline { Some(&output) } else { baseline },
+                        &root_baseline_info,
+                        check_theft,
+                    );
+                }
                 if is_better_run_output_with_policy(
                     &output,
                     &selected,
