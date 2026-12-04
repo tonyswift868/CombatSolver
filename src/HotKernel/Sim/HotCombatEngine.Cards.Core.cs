@@ -3061,7 +3061,7 @@ internal static partial class HotCombatEngine
 
         // Native reads IsUpgraded after CreateInHand, including the generation hooks.
         int playedIdx = RefreshCardIdxByUid(in s, s.PlayStart, playedUid);
-        if (playedIdx < 0 || s.Cards[playedIdx].UpgradeLevel == 0)
+        if (playedIdx < 0 || s.Cards[playedIdx].UpgradeLevel == 0 || IsCombatEnding(in s, rules))
             return;
 
         foreach (ushort uid in generatedUids[..generatedCount])

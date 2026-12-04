@@ -557,4 +557,3 @@ internal sealed record HarnessOptions
         };
     }
 }
-
