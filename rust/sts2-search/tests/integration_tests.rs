@@ -3573,3 +3573,64 @@ fn card_removal_clears_overflow_but_exhaust_preserves_it() {
     round_trip(&state, offered, false);
     round_trip(&state, exhausted, true);
 }
+
+#[test]
+fn dampen_key_uses_caster_set_and_pre_downgrade_level() {
+    use sts2_content::powers::batch_a_m::dampen_add_caster;
+    use sts2_kernel::{commands::{card_pile, power}, snapshot::import_live_state};
+    use sts2_search::packer::hash_canonical_key;
+    use sts2_types::{CardPilePosition, Dec, PowerId};
+
+    let content = Sts2Content;
+    let root = build_combat(
+        CharacterId::Necrobinder, &[], &[], &[],
+        &[(MonsterId::MagiKnight, 80), (MonsterId::MagiKnight, 80), (MonsterId::Nibbit, 80)],
+        RoomType::Elite, "DAMPEN-KEY-NATIVE-STATE",
+    );
+    let a = root.enemy_handles[0];
+    let b = root.enemy_handles[1];
+    let unrelated = root.enemy_handles[2];
+    let player = root.player.creature_handle;
+    let branch = |cas: &[CreatureHandle], orig: i32, remove_first| {
+        let mut state = root.clone();
+        let card = card_pile::create_card_in_combat(&mut state, &content, CardId::DingyDagger, orig).unwrap();
+        card_pile::add_sync(&mut state, card, PileType::Hand, CardPilePosition::Bottom);
+        assert_eq!(state.card(card).unwrap().upgrade_level, orig);
+        power::apply(&mut state, &content, PowerId::DexterityPower, unrelated, Dec::TWO, Some(unrelated), None).unwrap();
+        if remove_first {
+            power::remove_by_id(&mut state, &content, unrelated, PowerId::DexterityPower).unwrap();
+        }
+        let index = power::apply(&mut state, &content, PowerId::DampenPower, player, Dec::ONE, Some(a), None)
+            .unwrap().unwrap();
+        let handle = state.creature(player).unwrap().powers[index].handle;
+        for &caster in cas {
+            dampen_add_caster(&mut state, player, handle, caster);
+        }
+        if !remove_first {
+            power::remove_by_id(&mut state, &content, unrelated, PowerId::DexterityPower).unwrap();
+        }
+        let mut restored = review_559d_pack_restore(&state);
+        let key = hash_canonical_key(&state);
+        assert_eq!(hash_canonical_key(&restored), key);
+        assert_eq!(restored.card(card).unwrap().upgrade_level, 0);
+        let dto = export_live_state(&restored).unwrap();
+        let imported = import_live_state(&dto, &content).unwrap();
+        let private = |state: &BattleState| {
+            let power = state.creature(player).unwrap().powers.iter().find(|p| p.id == PowerId::DampenPower).unwrap();
+            state.power_extensions[power.ext_index.unwrap() as usize].private_fields.clone()
+        };
+        assert_eq!(private(&restored), private(&imported));
+        power::remove_by_id(&mut restored, &content, player, PowerId::DampenPower).unwrap();
+        assert_eq!(restored.card(card).unwrap().upgrade_level, orig);
+        key
+    };
+
+    let left = branch(&[a, b], 1, true);
+    let right = branch(&[b, a], 1, false);
+    let other_caster = branch(&[b], 1, true);
+    let other_level = branch(&[a, b], 2, true);
+    eprintln!("Dampen keys: same native state {left:?}/{right:?}, caster {other_caster:?}, level {other_level:?}");
+    assert_eq!(left, right, "the native caster set has no insertion order");
+    assert_ne!(left, other_caster);
+    assert_ne!(left, other_level);
+}
