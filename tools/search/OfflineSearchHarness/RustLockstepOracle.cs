@@ -253,6 +253,7 @@ internal sealed class RustLockstepOracle : IDisposable
         foreach (RustKernelCreatureDto creature in native.Creatures.Where(c => c.Monster is not null))
         {
             RustKernelCreatureDto? rustCreature = rust.Creatures.SingleOrDefault(c => c.CombatId == creature.CombatId);
+            Equal(label, $"{creature.CombatId} monster block", creature.Block, rustCreature?.Block);
             Equal(label, $"{creature.CombatId} monster RNG", creature.Monster!.Rng, rustCreature?.Monster?.Rng);
         }
         Equal(label, "damage deaths", DamageDeaths(native), DamageDeaths(rust));

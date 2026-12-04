@@ -1,0 +1,30 @@
+{
+  "Scenario": {
+    "Tag": "weak-fractional-block-with-thorns",
+    "FirstEnemyBlock": 10,
+    "Setup": {
+      "CharacterId": "IRONCLAD",
+      "EncounterId": "FUZZY_WURM_CRAWLER_WEAK",
+      "Seed": "559WEAKBLOCK",
+      "PlayerHp": 80,
+      "ClearStarterRelics": true,
+      "ClearStarterDeck": true,
+      "Cards": [{ "CardId": "STRIKE_IRONCLAD" }],
+      "InitialPowers": [
+        { "Amount": 1, "PowerId": "WEAK_POWER", "OnPlayer": true },
+        { "Amount": 1, "EnemyIndex": 0, "PowerId": "THORNS_POWER", "OnPlayer": false }
+      ]
+    }
+  },
+  "Steps": [
+    {
+      "StepIndex": 0,
+      "Turn": 1,
+      "Kind": "PlayCard",
+      "SlotOrHandIdx": 0,
+      "TargetEnemySlot": 0,
+      "EntityId": "STRIKE_IRONCLAD",
+      "Choices": []
+    }
+  ]
+}

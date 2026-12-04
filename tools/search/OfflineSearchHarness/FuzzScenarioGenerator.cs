@@ -22,6 +22,7 @@ internal sealed record FuzzScenarioSpec
     public required CombatSetupSpec Setup { get; init; }
     public ReplayOpeningPiles? OpeningPiles { get; init; }
     public int? FirstEnemyHp { get; init; }
+    public int FirstEnemyBlock { get; init; }
     public bool BattleAccounting { get; init; }
     public int? ExpectedPotionCostHp { get; init; }
 }

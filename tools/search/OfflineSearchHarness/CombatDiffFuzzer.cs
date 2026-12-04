@@ -632,6 +632,9 @@ internal static class CombatDiffFuzzer
                 enemy.SetCurrentHpInternal(enemyHp);
             }
 
+            if (spec.FirstEnemyBlock > 0)
+                combat.Enemies[0].GainBlockInternal(spec.FirstEnemyBlock);
+
             HotRootBundle bundle = HotRootBuilder.BuildFromLive(combat);
             CombatHotState hot = bundle.RootState;
             HotColdSidecar? hotCold = bundle.RootCold;
