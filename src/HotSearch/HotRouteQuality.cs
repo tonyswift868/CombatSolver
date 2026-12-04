@@ -974,6 +974,11 @@ internal static class HotRouteQuality
         };
     }
 
+    internal static int VictoryHpTieBreak(in HotRouteKey route, in HotSearchPolicy policy)
+        => policy.ReplacementHpCredit > 0
+            ? route.PlayerHp + policy.PostCombatRelicHeal.HealFor(route.PlayerHp, route.EndPlayerMaxHp)
+            : route.NetPersistentHpDeltaCenti;
+
     /// <summary>
     /// Compares two routes under the single unified lexicographic objective:
     /// <c>(Won, Survives, -DeathSaveCount, -TheftLoss, NetPersistentHpDelta - NetPotionOpportunityCost, HP tie-break, Growth, RawHpLost, Potions, Turn, EnemyHp, Score)</c>
@@ -1061,16 +1066,9 @@ internal static class HotRouteQuality
                     return cmp;
             }
 
-            if (a.Won && policy.ReplacementHpCredit > 0)
-            {
-                int aHp = a.PlayerHp + policy.PostCombatRelicHeal.HealFor(a.PlayerHp, a.EndPlayerMaxHp);
-                int bHp = b.PlayerHp + policy.PostCombatRelicHeal.HealFor(b.PlayerHp, b.EndPlayerMaxHp);
-                cmp = bHp.CompareTo(aHp);
-            }
-            else
-            {
-                cmp = b.NetPersistentHpDeltaCenti.CompareTo(a.NetPersistentHpDeltaCenti);
-            }
+            cmp = a.Won
+                ? VictoryHpTieBreak(in b, in policy).CompareTo(VictoryHpTieBreak(in a, in policy))
+                : b.NetPersistentHpDeltaCenti.CompareTo(a.NetPersistentHpDeltaCenti);
             if (cmp != 0)
                 return cmp;
         }

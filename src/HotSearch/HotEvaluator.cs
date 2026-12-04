@@ -180,9 +180,7 @@ internal readonly struct HotEvalFeatures
 /// <summary>
 /// Certified HP incumbent bound in exact centi-HP frozen at the start of each wave so DOP=1 and DOP=N
 /// make 100% deterministic identical pruning decisions.
-/// Preserves exact tie-break priority (<c>V = NetPersistentHpDeltaCenti - NetPotionCostCenti</c> first,
-/// then <c>NetPersistentHpDeltaCenti</c>, then <c>ProjectedBattleHpLost</c>, then <c>ProjectedBattlePotionCount</c>,
-/// then <c>EndTurn</c>) so Stage 2 potion winners and 0-potion branches are NEVER unsoundly pruned!
+/// Records the victory's V and the HP tie-break used for this root.
 /// </summary>
 internal readonly struct HotIncumbentBound
 {
@@ -191,7 +189,7 @@ internal readonly struct HotIncumbentBound
     public readonly int BestZeroPotionEndTurn;
     public readonly bool HasCertifiedOverallBound;
     public readonly long BestOverallValueCenti;
-    public readonly int BestOverallHpDeltaCenti;
+    public readonly int BestOverallHpTieBreak;
     public readonly int BestOverallEndTurn;
     public readonly int BestZeroPotionBattleHpLost;
     public readonly int BestOverallBattleHpLost;
@@ -203,7 +201,7 @@ internal readonly struct HotIncumbentBound
         int bestZeroPotionEndTurn,
         bool hasCertifiedOverallBound,
         long bestOverallValueCenti,
-        int bestOverallHpDeltaCenti,
+        int bestOverallHpTieBreak,
         int bestOverallEndTurn,
         int bestZeroPotionBattleHpLost = int.MaxValue,
         int bestOverallBattleHpLost = int.MaxValue,
@@ -214,7 +212,7 @@ internal readonly struct HotIncumbentBound
         BestZeroPotionEndTurn = bestZeroPotionEndTurn;
         HasCertifiedOverallBound = hasCertifiedOverallBound;
         BestOverallValueCenti = bestOverallValueCenti;
-        BestOverallHpDeltaCenti = bestOverallHpDeltaCenti;
+        BestOverallHpTieBreak = bestOverallHpTieBreak;
         BestOverallEndTurn = bestOverallEndTurn;
         BestZeroPotionBattleHpLost = bestZeroPotionBattleHpLost;
         BestOverallBattleHpLost = bestOverallBattleHpLost;
@@ -867,8 +865,7 @@ internal static class HotEvaluator
     /// <summary>
     /// Certified centi-HP incumbent bound check right after Stage 1 (before Stage 2 scoring).
     /// Sound only when <c>!policy.HasAnyHealOrUnknownGeneration</c> and no growth/forced/theft trade-offs override HP.
-    /// Respects exact tie-break order (<c>V</c> -> <c>NetPersistentHpDeltaCenti</c> -> <c>ProjectedBattleHpLost</c> -> <c>ProjectedBattlePotionCount</c> -> <c>Turn</c>)
-    /// so Stage 2 potion routes tying on <c>V</c> while winning on <c>NetPersistentHpDeltaCenti</c> or using fewer potions are NEVER pruned.
+    /// A branch at the V ceiling can still win on HP, damage, potion count or victory turn.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsPrunedByCertifiedIncumbent(
@@ -929,14 +926,21 @@ internal static class HotEvaluator
             if (upperBoundValueCenti < bound.BestOverallValueCenti)
                 return true;
 
-            // A forecast victory can improve the actual HP tie-break at the same economic value.
-            if (upperBoundValueCenti == bound.BestOverallValueCenti && policy.ReplacementHpCredit == 0)
+            if (upperBoundValueCenti == bound.BestOverallValueCenti)
             {
-                // Tie on V is broken by NetPersistentHpDeltaCenti DESC -> BattleHpLost ASC -> PotionCount ASC -> Turn ASC!
-                if (upperBoundHpDeltaCenti < bound.BestOverallHpDeltaCenti)
+                int upperHpTieBreak = upperBoundHpDeltaCenti;
+                if (policy.ReplacementHpCredit > 0)
+                {
+                    // An unfinished route can still reach the wounded-healing threshold.
+                    int healUpperBound = summary.IsVictory
+                        ? policy.PostCombatRelicHeal.HealFor(summary.PlayerHp, summary.PlayerMaxHp)
+                        : maxPostCombatHeal + policy.PostCombatRelicHeal.WoundedHeal;
+                    upperHpTieBreak = Math.Min(summary.PlayerMaxHp, summary.PlayerHp + healUpperBound);
+                }
+                if (upperHpTieBreak < bound.BestOverallHpTieBreak)
                     return true;
                 int projectedBattlePotions = policy.BattlePotionsUsedSoFar + explicitPotionCount;
-                if (upperBoundHpDeltaCenti == bound.BestOverallHpDeltaCenti
+                if (upperHpTieBreak == bound.BestOverallHpTieBreak
                     && !summary.IsVictory
                     && projectedBattleHpLost >= bound.BestOverallBattleHpLost
                     && (projectedBattleHpLost > bound.BestOverallBattleHpLost
