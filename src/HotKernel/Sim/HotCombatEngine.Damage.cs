@@ -401,6 +401,13 @@ internal static partial class HotCombatEngine
             ConsumeDamageBuffer(ref s, rules, 1, ostyBuffer);
         }
         target.CurrentHp = Math.Max(0, target.CurrentHp - original.Unblocked);
+        // Two previewed hits can together zero an enemy without either producing a death result.
+        if (targetSlot >= 3 && target.CurrentHp == 0 && !original.Killed
+            && s.Enemies[targetSlot - 3].DeathPhase == HotDeathPhase.None)
+        {
+            target.Flags &= ~HotCreatureFlags.Alive;
+            s.Enemies[targetSlot - 3].DeathPhase = HotDeathPhase.PermanentlyDead;
+        }
         ConsumeDamageBuffer(ref s, rules, targetSlot, targetBuffer);
         HotRelics.RecordEmotionChipDamageIfEligible(ref s, rules, targetSlot, original.FullyBlocked);
 
