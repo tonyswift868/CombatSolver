@@ -80,6 +80,7 @@ internal readonly struct HotSearchPolicy
     public readonly int AcceptableBattleHpLoss;
     public readonly int ReplacementHpCredit;
     public readonly int BaseReplacementCreditCenti;
+    public readonly int RootRewardMarginalHp;
     public readonly int MinimumRequiredPotionUses;
     public readonly int EarlyStopPotionUses;
     public readonly ushort ForcedPotionSlotMask;
@@ -95,7 +96,6 @@ internal readonly struct HotSearchPolicy
     public readonly byte PaidOptionalPotionCount;
     public readonly byte ZeroCostOptionalPotionCount;
     public readonly byte RootPotionSlotCount;
-    public readonly byte EmptyRootPotionSlots;
     public readonly int MinPaidOptionalRawHpCost;
     public readonly bool BeltFullAtRoot;
     public readonly int[] PotionCarryHp;
@@ -400,11 +400,12 @@ internal readonly struct HotSearchPolicy
             }
         }
 
-        EmptyRootPotionSlots = (byte)emptySlots;
         BeltFullAtRoot = slotCount > 0 && emptySlots == 0;
 
         ReplacementHpCredit = HotPotionPolicy.ReplacementCreditHp(root, slotCount, HasSozu, HasWhiteBeastStatue);
         BaseReplacementCreditCenti = ReplacementHpCredit * HotSearchConstants.HpFixedScale;
+        RootRewardMarginalHp = HotPotionPolicy.RewardMarginalHp(
+            in rootState, emptySlots, ReplacementHpCredit, PotionCarryHp, rootSlotStrategicCosts);
 
         ForcedPotionSlotMask = forcedMask;
         DisabledPotionSlotMask = disabledMask;
@@ -975,7 +976,7 @@ internal static class HotRouteQuality
 
     /// <summary>
     /// Compares two routes under the single unified lexicographic objective:
-    /// <c>(Won, Survives, -DeathSaveCount, -TheftLoss, NetPersistentHpDelta - NetPotionOpportunityCost, NetPersistentHpDelta, Growth, RawHpLost, Potions, Turn, EnemyHp, Score)</c>
+    /// <c>(Won, Survives, -DeathSaveCount, -TheftLoss, NetPersistentHpDelta - NetPotionOpportunityCost, HP tie-break, Growth, RawHpLost, Potions, Turn, EnemyHp, Score)</c>
     /// (with defeat-only routes ranked by optional paid potion cost/count ASC when <paramref name="includeOptionalPotionCost"/> is enabled, then <c>(EnemyHp ASC, RouteTurn DESC, Score DESC)</c>).
     /// Returns negative if <paramref name="a"/> is better than <paramref name="b"/>.
     /// </summary>
@@ -1060,8 +1061,16 @@ internal static class HotRouteQuality
                     return cmp;
             }
 
-            // Tie-break on exact NetPersistentHpDelta (higher ending HP wins when HpGain == PotionCost!)
-            cmp = b.NetPersistentHpDeltaCenti.CompareTo(a.NetPersistentHpDeltaCenti);
+            if (a.Won && policy.ReplacementHpCredit > 0)
+            {
+                int aHp = a.PlayerHp + policy.PostCombatRelicHeal.HealFor(a.PlayerHp, a.EndPlayerMaxHp);
+                int bHp = b.PlayerHp + policy.PostCombatRelicHeal.HealFor(b.PlayerHp, b.EndPlayerMaxHp);
+                cmp = bHp.CompareTo(aHp);
+            }
+            else
+            {
+                cmp = b.NetPersistentHpDeltaCenti.CompareTo(a.NetPersistentHpDeltaCenti);
+            }
             if (cmp != 0)
                 return cmp;
         }

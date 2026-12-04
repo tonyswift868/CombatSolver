@@ -4699,7 +4699,10 @@ fn record_victory_and_tighten_precomputed(
     );
 
     let v_centi = (net_hp_delta_centi as i64) - (net_potion_cost_centi as i64);
-    let key = (-v_centi, -net_hp_delta_centi, win_turn);
+    let hp_tiebreak = root_baseline.terminal_hp_tiebreak(
+        true, i32::from(fast_eval.player_hp), i32::from(fast_eval.player_max_hp), net_hp_delta_centi,
+    );
+    let key = (-v_centi, -hp_tiebreak, win_turn);
     *has_victory = true;
     if best_victory_key.is_none_or(|cur| key < cur) {
         *best_victory_key = Some(key);
@@ -5501,7 +5504,7 @@ fn run_beam_pass_with_resources_inner(
                     *hp_target_reached = true;
                 }
             }
-            if terminal_tracker.would_improve(&eval_cand, satisfies_hard) {
+            if terminal_tracker.would_improve(&eval_cand, satisfies_hard, root_baseline) {
                 let (choices_offset, choices_len) = arena.choices.extend_from_arena_slice(
                     staged_choices,
                     cand.choices_offset,
@@ -8407,8 +8410,14 @@ fn is_better_run_output_with_policy(
     if cand_v != cur_v {
         return cand_v > cur_v;
     }
-    if cand.net_persistent_hp_delta_centi != cur.net_persistent_hp_delta_centi {
-        return cand.net_persistent_hp_delta_centi > cur.net_persistent_hp_delta_centi;
+    let cand_hp = cand.root_baseline.terminal_hp_tiebreak(
+        cand.won, cand.player_hp, cand.end_player_max_hp, cand.net_persistent_hp_delta_centi,
+    );
+    let cur_hp = cur.root_baseline.terminal_hp_tiebreak(
+        cur.won, cur.player_hp, cur.end_player_max_hp, cur.net_persistent_hp_delta_centi,
+    );
+    if cand_hp != cur_hp {
+        return cand_hp > cur_hp;
     }
     if cand.strategy_goal_hp_credit != cur.strategy_goal_hp_credit {
         return cand.strategy_goal_hp_credit > cur.strategy_goal_hp_credit;

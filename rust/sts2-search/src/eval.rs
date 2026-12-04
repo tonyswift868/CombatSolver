@@ -1017,6 +1017,33 @@ fn potion_carry_credit_hp(state: &BattleState, mut mask: u16, initial_max_hp: i3
     credit
 }
 
+fn reward_marginal_hp(
+    state: &BattleState,
+    reward_hp: i32,
+    initial_max_hp: i32,
+    root_costs: &[i16; 16],
+) -> i32 {
+    if reward_hp == 0 || state.player.potion_slots.is_empty() {
+        return 0;
+    }
+
+    // At capacity the drop competes with the least valuable potion already carried.
+    let mut cheapest = reward_hp;
+    for (slot, potion) in state.player.potion_slots.iter().enumerate() {
+        let Some(id) = *potion else { return reward_hp };
+        let carry = if let Some(&cost) = root_costs.get(slot)
+            && cost >= 0
+            && (state.player.combat_generated_potion_mask & (1 << slot)) == 0
+        {
+            i32::from(cost)
+        } else {
+            PotionValuationRegistry::carry_hp(id, initial_max_hp)
+        };
+        cheapest = cheapest.min(carry);
+    }
+    reward_hp - cheapest
+}
+
 pub struct PotionUsePolicy;
 
 impl PotionUsePolicy {
@@ -1043,9 +1070,9 @@ impl PotionUsePolicy {
             root.initial_player_max_hp,
         );
         if state.won {
-            let has_empty = state.player.potion_slots.iter().any(Option::is_none);
-            carry + (i32::from(has_empty) - i32::from(root.empty_root_potion_slots > 0))
-                * root.potion_replacement_hp_credit
+            carry + reward_marginal_hp(
+                state, root.potion_replacement_hp_credit, root.initial_player_max_hp, &root.root_slot_costs,
+            ) - root.root_reward_marginal_hp
         } else {
             carry
         }
@@ -2015,6 +2042,7 @@ pub struct RootEvalBaseline {
     pub belt_full_at_root: bool,
     pub empty_root_potion_slots: u8,
     pub potion_replacement_hp_credit: i32,
+    pub(crate) root_reward_marginal_hp: i32,
     pub base_replacement_credit_centi: i32,
     pub max_terminal_potion_credit_hp: i32,
     pub root_slot_costs: [i16; 16],
@@ -2077,6 +2105,7 @@ impl Default for RootEvalBaseline {
             belt_full_at_root: false,
             empty_root_potion_slots: 0,
             potion_replacement_hp_credit: 0,
+            root_reward_marginal_hp: 0,
             base_replacement_credit_centi: 0,
             max_terminal_potion_credit_hp: 0,
             root_slot_costs: [-1; 16],
@@ -2258,6 +2287,16 @@ fn detect_any_heal_or_unknown_generation(
 }
 
 impl RootEvalBaseline {
+    pub(crate) fn terminal_hp_tiebreak(
+        &self, won: bool, player_hp: i32, max_hp: i32, net_persistent_hp_delta_centi: i32,
+    ) -> i32 {
+        if won && self.potion_replacement_hp_credit > 0 {
+            player_hp + self.post_combat_relic_heal.heal_for(player_hp, max_hp)
+        } else {
+            net_persistent_hp_delta_centi
+        }
+    }
+
     pub fn from_state(state: &BattleState, content: &dyn ContentDispatcher) -> Self {
         Self::from_state_with_policy(state, content, &crate::SearchPolicy::default())
     }
@@ -2513,6 +2552,9 @@ impl RootEvalBaseline {
             belt_full_at_root,
             empty_root_potion_slots,
             potion_replacement_hp_credit,
+            root_reward_marginal_hp: reward_marginal_hp(
+                state, potion_replacement_hp_credit, initial_player_max_hp, &root_slot_costs,
+            ),
             base_replacement_credit_centi,
             max_terminal_potion_credit_hp,
             root_slot_costs,
@@ -4546,6 +4588,7 @@ pub(crate) fn cmp_eval_cand(
     a: &EvaluatedCandidate,
     b: &EvaluatedCandidate,
     check_theft: bool,
+    root: &RootEvalBaseline,
 ) -> std::cmp::Ordering {
     let a_v = (a.net_persistent_hp_delta_centi as i64)
         - (a.net_potion_opportunity_cost_centi as i64);
@@ -4574,8 +4617,9 @@ pub(crate) fn cmp_eval_cand(
         })
         .then_with(|| b_v.cmp(&a_v))
         .then_with(|| {
-            b.net_persistent_hp_delta_centi
-                .cmp(&a.net_persistent_hp_delta_centi)
+            let b_hp = root.terminal_hp_tiebreak(b.quality.won, b.player_hp, b.end_player_max_hp, b.net_persistent_hp_delta_centi);
+            let a_hp = root.terminal_hp_tiebreak(a.quality.won, a.player_hp, a.end_player_max_hp, a.net_persistent_hp_delta_centi);
+            b_hp.cmp(&a_hp)
         })
         .then_with(|| b.quality.growth_hp_credit.cmp(&a.quality.growth_hp_credit))
         .then_with(|| {
@@ -4842,18 +4886,20 @@ impl FinalPlanTracker {
     }
 
     #[inline(always)]
-    pub(crate) fn would_improve(&self, cand: &EvaluatedCandidate, satisfies_hard: bool) -> bool {
+    pub(crate) fn would_improve(
+        &self, cand: &EvaluatedCandidate, satisfies_hard: bool, root: &RootEvalBaseline,
+    ) -> bool {
         if satisfies_hard {
             self.best_hard
                 .as_ref()
-                .is_none_or(|cur| cmp_eval_cand(cand, cur, self.check_theft).is_lt())
+                .is_none_or(|cur| cmp_eval_cand(cand, cur, self.check_theft, root).is_lt())
         } else {
             !self.require_hard
                 && self.best_hard.is_none()
                 && self
                     .best_any
                     .as_ref()
-                    .is_none_or(|cur| cmp_eval_cand(cand, cur, self.check_theft).is_lt())
+                    .is_none_or(|cur| cmp_eval_cand(cand, cur, self.check_theft, root).is_lt())
         }
     }
 
@@ -4895,7 +4941,7 @@ impl FinalPlanTracker {
             node.state_hash,
             root,
         );
-        if self.would_improve(&cand, satisfies_hard) {
+        if self.would_improve(&cand, satisfies_hard, root) {
             self.record(nid, cand, satisfies_hard);
         }
     }
@@ -4964,6 +5010,24 @@ pub fn select_final_plan(
 mod tests {
     use super::*;
     use crate::arena::SearchNode;
+
+    #[test]
+    fn forecast_victory_ties_use_actual_post_combat_hp() {
+        let mut root = RootEvalBaseline {
+            potion_replacement_hp_credit: 9,
+            post_combat_relic_heal: PostCombatRelicHealProfile {
+                unconditional_heal: 6,
+                wounded_heal: 12,
+                wounded_hp_percent: 50,
+            },
+            ..Default::default()
+        };
+        assert_eq!(root.terminal_hp_tiebreak(true, 40, 80, 2_500), 58);
+        assert_eq!(root.terminal_hp_tiebreak(true, 41, 80, 3_000), 47);
+        assert_eq!(root.terminal_hp_tiebreak(false, 40, 80, 2_500), 2_500);
+        root.potion_replacement_hp_credit = 0;
+        assert_eq!(root.terminal_hp_tiebreak(true, 40, 80, 2_500), 2_500);
+    }
 
     #[test]
     fn outcome_rank_orders_losses_death_saves_and_theft() {
@@ -5088,7 +5152,7 @@ mod tests {
                 n.state_hash,
                 &root,
             );
-            if tracker.would_improve(&cand, hard) {
+            if tracker.would_improve(&cand, hard, &root) {
                 let nid = arena_filtered.push_node(n);
                 tracker.record(nid, cand, hard);
                 filtered_ids.push(nid);

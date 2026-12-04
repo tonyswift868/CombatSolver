@@ -775,6 +775,7 @@ impl FrozenIncumbentBound {
                 return true;
             }
             if upper_bound_hp_delta_centi == self.best_zero_potion_hp_delta_centi
+                && root.potion_replacement_hp_credit == 0
                 && !won
                 && turn > self.best_zero_potion_end_turn
             {
@@ -791,7 +792,10 @@ impl FrozenIncumbentBound {
             if upper_bound_value_centi < self.best_overall_value_centi {
                 return true;
             }
-            if upper_bound_value_centi == self.best_overall_value_centi {
+            // A forecast victory can still improve actual HP at the same economic value.
+            if upper_bound_value_centi == self.best_overall_value_centi
+                && root.potion_replacement_hp_credit == 0
+            {
                 if upper_bound_hp_delta_centi < self.best_overall_hp_delta_centi {
                     return true;
                 }

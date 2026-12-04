@@ -910,6 +910,7 @@ internal static class HotEvaluator
             if (upperBoundHpDeltaCenti < bound.BestZeroPotionHpDeltaCenti)
                 return true;
             if (upperBoundHpDeltaCenti == bound.BestZeroPotionHpDeltaCenti
+                && policy.ReplacementHpCredit == 0
                 && !summary.IsVictory
                 && projectedBattleHpLost >= bound.BestZeroPotionBattleHpLost
                 && summary.Turn > bound.BestZeroPotionEndTurn)
@@ -928,7 +929,8 @@ internal static class HotEvaluator
             if (upperBoundValueCenti < bound.BestOverallValueCenti)
                 return true;
 
-            if (upperBoundValueCenti == bound.BestOverallValueCenti)
+            // A forecast victory can improve the actual HP tie-break at the same economic value.
+            if (upperBoundValueCenti == bound.BestOverallValueCenti && policy.ReplacementHpCredit == 0)
             {
                 // Tie on V is broken by NetPersistentHpDeltaCenti DESC -> BattleHpLost ASC -> PotionCount ASC -> Turn ASC!
                 if (upperBoundHpDeltaCenti < bound.BestOverallHpDeltaCenti)
