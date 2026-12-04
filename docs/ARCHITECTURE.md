@@ -53,7 +53,7 @@
 | `src/HotSearch/HotRolloutEvaluator.cs` / `HotEndTurnRiskEvaluator.cs` | 回合边界 Rollout 前瞻与结束回合即时风险评估 |
 | `src/HotSearch/HotPotionPolicy.cs` | 药水机会成本、血瓶 MaxHp 折算、省血阈值与掉药收益抵扣 |
 | `src/HotSearch/HotPlanMaterializer.cs` | 将最优动作轨迹（及 Rust 内核经回放验证的动作轨迹）物化为对外 `CombatPlan` 与 `SolverResult` |
-| `rust/` (`sts2-types`, `sts2-kernel`, `sts2-content`, `sts2-search`, `sts2-ffi`) | 独立原生 Rust 战斗内核与并行搜索库（编译为 `rust-kernel/`，经 C ABI v1 与主机通信） |
+| `rust/` (`sts2-types`, `sts2-kernel`, `sts2-content`, `sts2-search`, `sts2-ffi`) | 独立原生 Rust 战斗内核与并行搜索库（编译为 `rust-kernel/`，经 C ABI v2 与主机通信） |
 | `src/HotSearch/HotNodeArena.cs` / `HotTranspositionTable.cs` | 池化节点/状态仓库与开放定址转置表 |
 | `src/Search/` | 外层轻量 DTO 与策略合同：`CombatPlan`、`SearchPolicySnapshot`、`SolverSearchProfile`、`SearchDiagnosticsSink`、`SearchTransitionException`、`StateFingerprint`、`SolverWeights`、药水/成长/遗物/首领/失窃策略 |
 | `src/Prediction/` | 根捕获共享辅助：`CombatRulesSnapshot`、`IntentForecaster`、`RelicCounterCatalog`、`IncompatibleGameplayModException` |

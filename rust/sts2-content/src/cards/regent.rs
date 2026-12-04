@@ -428,14 +428,15 @@ fn sorted_draw_candidates(
 }
 
 fn select_from_hand(
-    state: &BattleState,
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
     candidates: &[CardHandle],
     min_count: usize,
     max_count: usize,
     source_id: &'static str,
     choice_queue: &mut SmallVec<[Vec<usize>; 2]>,
 ) -> Result<SelectResult, KernelError> {
-    if hooks::is_over_or_ending(state) || state.player_creature().is_none_or(|c| c.is_dead()) {
+    if hooks::is_over_or_ending_checked(state, content)? || state.player_creature().is_none_or(|c| c.is_dead()) {
         return Ok(SelectResult::Selected(SmallVec::new()));
     }
     card_select::select_cards(
@@ -452,14 +453,14 @@ fn select_from_hand(
 }
 
 fn select_from_pile(
-    state: &BattleState,
+    state: &mut BattleState,
     content: &dyn ContentDispatcher,
     pile: PileType,
     count: usize,
     source_id: &'static str,
     choice_queue: &mut SmallVec<[Vec<usize>; 2]>,
 ) -> Result<SelectResult, KernelError> {
-    if hooks::is_over_or_ending(state) || state.player_creature().is_none_or(|c| c.is_dead()) {
+    if hooks::is_ending_checked(state, content)? || state.player_creature().is_none_or(|c| c.is_dead()) {
         return Ok(SelectResult::Selected(SmallVec::new()));
     }
     let cands: SmallVec<[CardHandle; 16]> = match pile {
@@ -599,7 +600,7 @@ pub fn on_play(
                 .copied()
                 .filter(|&h| h != ctx.card)
                 .collect();
-            match select_from_hand(state, &cands, 1, 1, source_id, choice_queue)? {
+            match select_from_hand(state, content, &cands, 1, 1, source_id, choice_queue)? {
                 SelectResult::Selected(sel) => {
                     on_play_resume(content, state, ctx, &sel, 1)?;
                     Ok(CardPlayOutcome::default())
@@ -864,7 +865,7 @@ pub fn on_play(
                     cands.push(h);
                 }
             }
-            match select_from_hand(state, &cands, 1, 1, source_id, choice_queue)? {
+            match select_from_hand(state, content, &cands, 1, 1, source_id, choice_queue)? {
                 SelectResult::Selected(sel) => {
                     on_play_resume(content, state, ctx, &sel, 1)?;
                     Ok(CardPlayOutcome::default())
@@ -997,7 +998,7 @@ pub fn on_play(
         CardId::Glimmer => {
             let _ = card_pile::draw(state, content, if upg { 4 } else { 3 }, false)?;
             let cands: SmallVec<[CardHandle; 16]> = state.player.hand.iter().copied().collect();
-            match select_from_hand(state, &cands, 1, 1, source_id, choice_queue)? {
+            match select_from_hand(state, content, &cands, 1, 1, source_id, choice_queue)? {
                 SelectResult::Selected(sel) => {
                     on_play_resume(content, state, ctx, &sel, 1)?;
                     Ok(CardPlayOutcome::default())
@@ -1098,7 +1099,7 @@ pub fn on_play(
                 .copied()
                 .filter(|&h| state.card(h).is_some_and(|c| is_visually_colorless(c.id)))
                 .collect();
-            match select_from_hand(state, &cands, 1, 1, source_id, choice_queue)? {
+            match select_from_hand(state, content, &cands, 1, 1, source_id, choice_queue)? {
                 SelectResult::Selected(sel) => {
                     on_play_resume(content, state, ctx, &sel, 1)?;
                     Ok(CardPlayOutcome::default())
@@ -1328,7 +1329,7 @@ pub fn on_play(
                 .execute(state, content)?;
             let _ = card_pile::draw(state, content, if upg { 2 } else { 1 }, false)?;
             let cands: SmallVec<[CardHandle; 16]> = state.player.hand.iter().copied().collect();
-            match select_from_hand(state, &cands, 1, 1, source_id, choice_queue)? {
+            match select_from_hand(state, content, &cands, 1, 1, source_id, choice_queue)? {
                 SelectResult::Selected(sel) => {
                     on_play_resume(content, state, ctx, &sel, 1)?;
                     Ok(CardPlayOutcome::default())
@@ -1646,7 +1647,7 @@ pub fn on_play_resume(
         CardId::DecisionsDecisions => {
             if let Some(&sel) = selected.first() {
                 for _ in 0..3 {
-                    if hooks::is_over_or_ending(state)
+                    if hooks::is_over_or_ending_checked(state, content)?
                         || state.player_creature().is_none_or(|c| c.is_dead())
                     {
                         continue;

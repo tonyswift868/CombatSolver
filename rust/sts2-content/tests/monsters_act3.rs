@@ -2,17 +2,20 @@ use smallvec::SmallVec;
 use std::borrow::Cow;
 use std::sync::Arc;
 use sts2_content::Sts2Content;
-use sts2_kernel::commands::{creature, damage, power};
+use sts2_kernel::commands::{card_pile, creature, damage, power};
 use sts2_kernel::{
     BattleState, CardHandle, CardInst, CardTempFlags, CombatEngine, ContentDispatcher,
     CreatureHandle, CreatureInst, FieldValue, MonsterInst, PlayerCounters, PlayerInst, RelicInst,
     RootStaticContext, SemanticHistory, StepOutcome,
 };
 use sts2_types::{
-    CardId, CardKeywords, CharacterId, CombatSide, Dec, GameMode, HookMask, HookSlot, MonsterId,
+    CardId, CardKeywords, CardPilePosition, CharacterId, CombatSide, Dec, GameMode, HookMask, HookSlot, MonsterId,
     PileType, PlayerRngSet, PlayerTurnPhase, PowerId, RelicId, Rng, RoomType, RunRngSet,
     ValueProp,
 };
+
+#[path = "support/wahki_veto.rs"]
+mod wahki_veto;
 
 const ALL_42_ACT3_SHARED: [MonsterId; 42] = [
     MonsterId::Aeonglass,
@@ -95,7 +98,6 @@ fn build_battle(
             floor_added_to_deck: sts2_kernel::OptI16::some(1),
             deck_card_handle: sts2_kernel::OptCardHandle::some(h),
             clone_of_handle: sts2_kernel::OptCardHandle::NONE,
-            temp_star_cost_override_this_turn: sts2_kernel::OptI16::NONE,
             temp_cost_override_this_turn: sts2_kernel::OptI16::NONE,
             temp_cost_override_this_turn_or_until_played: sts2_kernel::OptI16::NONE,
             temp_cost_override_this_combat: sts2_kernel::OptI16::NONE,
@@ -505,6 +507,39 @@ fn queen_and_torch_head_amalgam_lifecycle_and_dread() {
             .as_slice(),
         &[(Dec::from_i32(31), 1)]
     );
+}
+
+#[test]
+fn dagger_throw_requests_discard_when_test_subject_waits_to_revive() {
+    let content = Sts2Content;
+    let (mut state, enemies) = build_battle(
+        &[(MonsterId::TestSubject, Some("slot_0"))],
+        0,
+        GameMode::Standard,
+        &[],
+        &["slot_0"],
+    );
+    let target = enemies[0];
+    CombatEngine::start_combat(&mut state, &content).unwrap();
+    let dagger = card_pile::add_generated_card_to_combat(
+        &mut state, &content, CardId::DaggerThrow, PileType::Hand, CardPilePosition::Bottom, 0, None,
+    ).unwrap();
+    let discard = state.player.hand[0];
+    for hp in [100, 1] {
+        let mut state = state.clone();
+        state.creature_mut(target).unwrap().current_hp = hp;
+        let result = CombatEngine::play_card(
+            &mut state, &content, dagger, Some(target), &mut SmallVec::new(),
+        ).unwrap();
+        assert_eq!(state.creature(target).unwrap().current_hp, (hp - 9).max(0));
+        let StepOutcome::NeedsChoice(choice) = result else {
+            panic!("Dagger Throw must ask for a discard at starting enemy HP {hp}, got {result:?}");
+        };
+        assert_eq!((choice.min_count, choice.max_count), (1, 1));
+        let index = choice.candidates.iter().position(|card| *card == discard).unwrap();
+        CombatEngine::resume_choice(&mut state, &content, &[index]).unwrap();
+        assert!(state.player.discard.contains(&discard));
+    }
 }
 
 #[test]

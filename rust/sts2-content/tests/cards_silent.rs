@@ -31,7 +31,6 @@ fn make_card_inst(content: &dyn ContentDispatcher, handle: CardHandle, id: CardI
         floor_added_to_deck: sts2_kernel::OptI16::some(1),
         deck_card_handle: sts2_kernel::OptCardHandle::some(handle),
         clone_of_handle: sts2_kernel::OptCardHandle::NONE,
-        temp_star_cost_override_this_turn: sts2_kernel::OptI16::NONE,
         temp_cost_override_this_turn: sts2_kernel::OptI16::NONE,
         temp_cost_override_this_turn_or_until_played: sts2_kernel::OptI16::NONE,
         temp_cost_override_this_combat: sts2_kernel::OptI16::NONE,
@@ -646,6 +645,9 @@ fn echoing_slash_the_hunt_bullet_time_expose_burst_memento_precise_cut_finisher_
         sts2_kernel::ordering::resolve_energy_cost(&mut bts, &Sts2Content, bth[1]).unwrap(),
         0
     );
+    let skewer = bts.card(bth[2]).unwrap();
+    assert!(skewer.temp_cost_override_this_turn_or_until_played.is_none());
+    assert!(bts.card_ext(skewer.ext_index).is_none_or(|ext| ext.temporary_star_costs.is_empty()));
     assert_eq!(power_amt(&bts, bts.player.creature_handle, PowerId::NoDrawPower), 1);
 
     // Expose removes block + Artifact, applies Vulnerable

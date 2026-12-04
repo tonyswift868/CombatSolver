@@ -638,14 +638,8 @@ fn set_to_free_this_turn(state: &mut BattleState, handle: CardHandle) {
             state.cards[idx].ext_index = Some(ext_idx);
         }
     }
-    if !meta
-        .flags
-        .contains(sts2_types::CardStaticFlags::IS_X_STAR_COST)
-    {
-        if let Some(c) = state.card_mut(handle) {
-            c.temp_star_cost_override_this_turn = sts2_kernel::OptI16::some(0);
-            state.mark_eot_card_cleanup_dirty();
-        }
+    if let Some(ext) = state.card_ext_mut(handle) {
+        ext.temporary_star_costs.push(sts2_kernel::TemporaryStarCost::FREE_THIS_TURN);
     }
     state.mark_eot_card_cleanup_dirty();
 }
@@ -1006,7 +1000,7 @@ pub(crate) fn dispatch_hook_at(
         RelicId::NinjaScroll => {
             if slot == HookSlot::BeforeHandDraw && state.player.turn_number <= 1 {
                 for _ in 0..3 {
-                    if hooks::is_over_or_ending(state) {
+                    if hooks::is_over_or_ending_checked(state, content)? {
                         break;
                     }
                     let _ = card_pile::add_generated_card_to_combat(
@@ -2290,7 +2284,7 @@ pub(crate) fn dispatch_hook_at(
             if slot == HookSlot::AfterSideTurnStart {
                 if let HookArgs::SideTurn { participants, .. } = args {
                     if participants.contains(&pc) && state.player.turn_number == 1 {
-                        orb::add_slots(state, 3);
+                        orb::add_slots(state, content, 3)?;
                     }
                 }
             }

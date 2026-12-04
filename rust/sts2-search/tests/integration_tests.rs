@@ -61,7 +61,6 @@ fn build_combat(
             floor_added_to_deck: sts2_kernel::OptI16::some(1),
             deck_card_handle: sts2_kernel::OptCardHandle::some(h),
             clone_of_handle: sts2_kernel::OptCardHandle::NONE,
-            temp_star_cost_override_this_turn: sts2_kernel::OptI16::NONE,
             temp_cost_override_this_turn: sts2_kernel::OptI16::NONE,
             temp_cost_override_this_turn_or_until_played: sts2_kernel::OptI16::NONE,
             temp_cost_override_this_combat: sts2_kernel::OptI16::NONE,
@@ -1809,6 +1808,10 @@ fn pack_unpack_roundtrip_preserves_compact_cards_and_counters() {
 
     // Populate card extensions, upgrades, overrides, affliction, flags, and transform on cards.
     root.card_extensions.push(CardExtension {
+        temporary_star_costs: vec![sts2_kernel::TemporaryStarCost {
+            cost: 1,
+            ..sts2_kernel::TemporaryStarCost::FREE_THIS_TURN
+        }],
         local_energy_modifiers: vec![LocalEnergyModifier {
             kind: LocalEnergyModifierKind::AddThisTurn,
             amount: -1,
@@ -1828,7 +1831,6 @@ fn pack_unpack_roundtrip_preserves_compact_cards_and_counters() {
         c0.captured_energy_x_value = 2;
         c0.base_replay_count = 1;
         c0.floor_added_to_deck = sts2_kernel::OptI16::some(4);
-        c0.temp_star_cost_override_this_turn = sts2_kernel::OptI16::some(1);
         c0.temp_cost_override_this_turn = sts2_kernel::OptI16::some(0);
         c0.temp_cost_override_this_turn_or_until_played = sts2_kernel::OptI16::some(2);
         c0.temp_cost_override_this_combat = sts2_kernel::OptI16::some(1);
@@ -1852,6 +1854,7 @@ fn pack_unpack_roundtrip_preserves_compact_cards_and_counters() {
     let mut restored = empty_scratch_state(root.static_ctx.clone());
     // Seed an existing card_extension entry to verify in-place reuse does not leak stale fields.
     restored.card_extensions.push(CardExtension {
+        temporary_star_costs: vec![sts2_kernel::TemporaryStarCost::FREE_THIS_COMBAT],
         local_energy_modifiers: vec![LocalEnergyModifier {
             kind: LocalEnergyModifierKind::FreeThisCombat,
             amount: 0,
@@ -2732,6 +2735,7 @@ fn eval_features_sandpit_wuppy_sovereign_blade_and_fool() {
     let mut pf = sts2_kernel::state::FieldMap::default();
     pf.insert("SovereignBlade._damage", FieldValue::Int(25));
     s_blade.card_extensions.push(CardExtension {
+        temporary_star_costs: Vec::new(),
         local_energy_modifiers: Vec::new(),
         enchantment: None,
         private_fields: pf,
@@ -2748,7 +2752,6 @@ fn eval_features_sandpit_wuppy_sovereign_blade_and_fool() {
         floor_added_to_deck: sts2_kernel::OptI16::some(1),
         deck_card_handle: sts2_kernel::OptCardHandle::NONE,
         clone_of_handle: sts2_kernel::OptCardHandle::NONE,
-        temp_star_cost_override_this_turn: sts2_kernel::OptI16::NONE,
         temp_cost_override_this_turn: sts2_kernel::OptI16::NONE,
         temp_cost_override_this_turn_or_until_played: sts2_kernel::OptI16::NONE,
         temp_cost_override_this_combat: sts2_kernel::OptI16::NONE,

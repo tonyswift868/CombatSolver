@@ -1075,9 +1075,6 @@ bitflags! {
         const EXHAUST_ON_NEXT_PLAY   = 1 << 0;
         const IS_DUPE                = 1 << 1;
         const COSTS_X_ENERGY         = 1 << 2;
-        const TEMPORARY_FREE_TURN    = 1 << 3;
-        const TEMPORARY_FREE_PLAY    = 1 << 4;
-        const TEMPORARY_FREE_COMBAT  = 1 << 5;
         const TEMPORARY_RETAIN_TURN  = 1 << 6;
         const TEMPORARY_SLY_TURN     = 1 << 7;
         const POTION_OFFER           = 1 << 8;
@@ -1086,14 +1083,43 @@ bitflags! {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemporaryStarCost {
+    pub cost: i32,
+    pub clears_when_turn_ends: bool,
+    pub clears_when_card_is_played: bool,
+}
+
+impl TemporaryStarCost {
+    pub const FREE_THIS_TURN: Self = Self {
+        cost: 0,
+        clears_when_turn_ends: true,
+        clears_when_card_is_played: true,
+    };
+    pub const FREE_THIS_COMBAT: Self = Self {
+        cost: 0,
+        clears_when_turn_ends: false,
+        clears_when_card_is_played: false,
+    };
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct CardExtension {
     pub local_energy_modifiers: Vec<LocalEnergyModifier>,
+    pub temporary_star_costs: Vec<TemporaryStarCost>,
     pub enchantment: Option<EnchantmentInst>,
     pub private_fields: FieldMap,
 }
 
 impl CardExtension {
+    pub fn is_empty(&self) -> bool {
+        self.local_energy_modifiers.is_empty()
+            && self.temporary_star_costs.is_empty()
+            && self.enchantment.is_none()
+            && self.private_fields.is_empty()
+    }
+
     /// Pushes a local energy modifier, coalescing consecutive non-reduce-only additive deltas of the same kind.
     #[inline]
     pub fn push_local_energy_modifier(&mut self, modifier: LocalEnergyModifier) {
@@ -1147,7 +1173,6 @@ pub struct CardInst {
     pub temp_flags: CardTempFlags,
     pub captured_energy_x_value: i16,
     pub base_replay_count: i16,
-    pub temp_star_cost_override_this_turn: OptI16,
     pub temp_cost_override_this_turn: OptI16,
     pub temp_cost_override_this_turn_or_until_played: OptI16,
     pub temp_cost_override_this_combat: OptI16,
@@ -1162,13 +1187,21 @@ const _: () = {
     assert!(std::mem::offset_of!(CardInst, temp_flags) == 48);
     assert!(std::mem::offset_of!(CardInst, captured_energy_x_value) == 50);
     assert!(std::mem::offset_of!(CardInst, base_replay_count) == 52);
-    assert!(std::mem::offset_of!(CardInst, temp_star_cost_override_this_turn) == 54);
-    assert!(std::mem::offset_of!(CardInst, temp_cost_override_this_turn) == 56);
-    assert!(std::mem::offset_of!(CardInst, temp_cost_override_this_turn_or_until_played) == 58);
-    assert!(std::mem::offset_of!(CardInst, temp_cost_override_this_combat) == 60);
+    assert!(std::mem::offset_of!(CardInst, temp_cost_override_this_turn) == 54);
+    assert!(std::mem::offset_of!(CardInst, temp_cost_override_this_turn_or_until_played) == 56);
+    assert!(std::mem::offset_of!(CardInst, temp_cost_override_this_combat) == 58);
 };
 
 impl CardInst {
+    #[inline]
+    pub fn show_off_deck_version(&self) -> Option<CardHandle> {
+        if self.id == CardId::ShowOff {
+            self.deck_card_handle.get()
+        } else {
+            None
+        }
+    }
+
     #[inline(always)]
     pub const fn clean_rare_bits(&self) -> u16 {
         self.keywords_added_from_outside.bits()
@@ -1176,7 +1209,6 @@ impl CardInst {
             | self.temp_flags.bits()
             | (self.captured_energy_x_value as u16)
             | (self.base_replay_count as u16)
-            | self.temp_star_cost_override_this_turn.raw()
             | self.temp_cost_override_this_turn.raw()
             | self.temp_cost_override_this_turn_or_until_played.raw()
             | self.temp_cost_override_this_combat.raw()
@@ -1184,12 +1216,12 @@ impl CardInst {
 
     #[inline(always)]
     pub fn is_rare_clean(&self) -> bool {
-        // SAFETY: Offsets 44..60 cover two unaligned 8-byte spans inside the 64-byte `#[repr(C)] CardInst`.
+        // SAFETY: Bytes 44 through 59 are initialized cost and flag fields inside the 64-byte `#[repr(C)] CardInst`.
         let clean = unsafe {
             let p = (self as *const Self).cast::<u8>();
             let w0 = std::ptr::read_unaligned(p.add(44).cast::<u64>());
             let w1 = std::ptr::read_unaligned(p.add(52).cast::<u64>());
-            (w0 | w1 | (self.temp_cost_override_this_combat.raw() as u64)) == 0
+            (w0 | w1) == 0
         };
         #[cfg(debug_assertions)]
         debug_assert_eq!(clean, self.clean_rare_bits() == 0);
@@ -1216,6 +1248,8 @@ pub const ROOT_CARD_FAST_HASH_SLOW: u64 = 1u64 << 14;
 #[inline(always)]
 pub fn compute_card_fast_hash_word(card: &CardInst) -> u64 {
     if card.ext_index.is_none()
+        && card.show_off_deck_version().is_none()
+        && card.canonical_base_energy_cost == card.base_energy_cost
         && card.affliction.is_none()
         && card.transform_into_after_play.is_none()
         && card.is_rare_clean()
@@ -1265,6 +1299,14 @@ pub struct PlayerCounters {
     pub death_save_use_count: i32,
     #[serde(default)]
     pub death_save_hp_restored: i32,
+    #[serde(default)]
+    pub death_save_relic_hp_restored: i32,
+    #[serde(default)]
+    pub death_save_potion_hp_restored: i32,
+    #[serde(default)]
+    pub show_off_rewards: i32,
+    #[serde(default)]
+    pub show_off_growth_events: i32,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2766,8 +2808,7 @@ impl RootStaticContext {
                 return;
             }
         }
-        let cleanup_flags = CardTempFlags::TEMPORARY_FREE_TURN
-            | CardTempFlags::TEMPORARY_RETAIN_TURN
+        let cleanup_flags = CardTempFlags::TEMPORARY_RETAIN_TURN
             | CardTempFlags::TEMPORARY_SLY_TURN
             | CardTempFlags::EXHAUST_ON_NEXT_PLAY;
         let mut eot_mask = [0u64; 8];
@@ -2775,7 +2816,6 @@ impl RootStaticContext {
             let is_eot_clean = !c.temp_flags.intersects(cleanup_flags)
                 && c.temp_cost_override_this_turn.is_none()
                 && c.temp_cost_override_this_turn_or_until_played.is_none()
-                && c.temp_star_cost_override_this_turn.is_none()
                 && c.ext_index.is_none();
             if is_eot_clean {
                 eot_mask[i >> 6] |= 1u64 << (i & 63);
@@ -3542,14 +3582,12 @@ impl BattleState {
 
     #[inline]
     pub fn card_has_eot_cleanup_state(card: &CardInst, exts: &[CardExtension]) -> bool {
-        const CLEANUP_FLAGS: CardTempFlags = CardTempFlags::TEMPORARY_FREE_TURN
-            .union(CardTempFlags::TEMPORARY_RETAIN_TURN)
+        const CLEANUP_FLAGS: CardTempFlags = CardTempFlags::TEMPORARY_RETAIN_TURN
             .union(CardTempFlags::TEMPORARY_SLY_TURN)
             .union(CardTempFlags::EXHAUST_ON_NEXT_PLAY);
         if card.temp_flags.intersects(CLEANUP_FLAGS)
             || card.temp_cost_override_this_turn.is_some()
             || card.temp_cost_override_this_turn_or_until_played.is_some()
-            || card.temp_star_cost_override_this_turn.is_some()
         {
             return true;
         }
@@ -3559,6 +3597,7 @@ impl BattleState {
                     .local_energy_modifiers
                     .iter()
                     .any(|m| m.kind.clears_at_end_of_turn())
+                    || ext.temporary_star_costs.iter().any(|m| m.clears_when_turn_ends)
                 {
                     return true;
                 }

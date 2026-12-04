@@ -65,29 +65,26 @@ pub fn resolve_energy_cost(
 }
 
 #[inline]
-pub fn resolve_local_star_cost_card(card: &CardInst, canonical_star_cost: i32) -> i32 {
-    let local = if let Some(override_turn) = card.temp_star_cost_override_this_turn.get() {
-        override_turn
-    } else if card.temp_flags.intersects(
-        crate::state::CardTempFlags::TEMPORARY_FREE_TURN
-            | crate::state::CardTempFlags::TEMPORARY_FREE_PLAY
-            | crate::state::CardTempFlags::TEMPORARY_FREE_COMBAT,
-    ) {
-        0
-    } else {
+pub fn resolve_local_star_cost_card(
+    state: &BattleState,
+    card: &CardInst,
+    canonical_star_cost: i32,
+) -> i32 {
+    let Some(layer) = state.card_ext(card.ext_index).and_then(|ext| ext.temporary_star_costs.last())
+    else {
         return canonical_star_cost;
     };
-    if local == 0 && canonical_star_cost < 0 {
+    if layer.cost == 0 && canonical_star_cost < 0 {
         canonical_star_cost
     } else {
-        local
+        layer.cost
     }
 }
 
 #[inline]
 pub fn resolve_local_star_cost(state: &BattleState, card_handle: CardHandle, canonical_star_cost: i32) -> i32 {
     let card = state.card(card_handle).expect("card handle exists");
-    resolve_local_star_cost_card(card, canonical_star_cost)
+    resolve_local_star_cost_card(state, card, canonical_star_cost)
 }
 
 pub fn resolve_star_cost(
@@ -105,7 +102,7 @@ pub fn resolve_star_cost(
     {
         return Ok(state.player.stars);
     }
-    let local_cost = resolve_local_star_cost_card(card, meta.canonical_star_cost);
+    let local_cost = resolve_local_star_cost_card(state, card, meta.canonical_star_cost);
     let (modified, was_modified) =
         hooks::modify_star_cost_in_combat(state, content, card_handle, Dec::from_i32(local_cost))?;
     if was_modified {

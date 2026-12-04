@@ -29,5 +29,5 @@ pub use state::{
     EotCleanupDirtyFlag, FieldMap, FieldValue, GrowthCounters, GrowthSource, InlineI32Vec4,
     InlineOptI32Vec4, LocalEnergyModifier, MonsterInst, OptCardHandle, OptI16, OrbInst,
     PlayerCounters, PlayerInst, PowerExtension, PowerInst, RelicDirtyMask, RelicInst,
-    RootStaticContext, SemanticHistory, SYM_FALLBACK_ID,
+    RootStaticContext, SemanticHistory, TemporaryStarCost, SYM_FALLBACK_ID,
 };

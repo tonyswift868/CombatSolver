@@ -8,10 +8,11 @@ use sts2_types::{AfflictionId, CardId, CardKeywords, CardPilePosition, PileType,
 
 pub fn afflict(
     state: &mut BattleState,
+    content: &dyn ContentDispatcher,
     card: CardHandle,
     affliction_id: AfflictionId,
     amount: i32,
-) -> bool {
+) -> Result<bool, KernelError> {
     let Some((pile, is_same)) = state.card(card).map(|c| {
         (
             c.pile,
@@ -20,10 +21,12 @@ pub fn afflict(
                 .is_some_and(|a| a.id == affliction_id),
         )
     }) else {
-        return false;
+        return Ok(false);
     };
-    if !matches!(pile, PileType::None | PileType::Deck) && hooks::is_over_or_ending(state) {
-        return false;
+    if !matches!(pile, PileType::None | PileType::Deck)
+        && hooks::is_over_or_ending_checked(state, content)?
+    {
+        return Ok(false);
     }
     if let Some(c) = state.card_mut(card) {
         if is_same {
@@ -48,7 +51,7 @@ pub fn afflict(
     if affliction_id == AfflictionId::Bound && state.is_live_combat() {
         state.record_actor_event("BoundAfflicted");
     }
-    true
+    Ok(true)
 }
 
 pub fn clear_affliction(state: &mut BattleState, card: CardHandle) {

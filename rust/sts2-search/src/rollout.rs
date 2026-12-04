@@ -2002,10 +2002,8 @@ fn try_extract_fast_playable_hand_card(
         let canonical_s = prof.canonical_star_cost as i32;
         let local_s = if is_x_s {
             player_stars
-        } else if card.temp_star_cost_override_this_turn.is_none() && card.temp_flags.is_empty() {
-            canonical_s
         } else {
-            resolve_local_star_cost_card(card, canonical_s)
+            resolve_local_star_cost_card(state, card, canonical_s)
         };
         if player_stars < local_s {
             return None;
@@ -2335,12 +2333,8 @@ fn collect_rollout_playable_cards(
                 let canonical_s = prof.canonical_star_cost as i32;
                 let local_s = if is_x_s {
                     state.player.stars
-                } else if card.temp_star_cost_override_this_turn.is_none()
-                    && card.temp_flags.is_empty()
-                {
-                    canonical_s
                 } else {
-                    resolve_local_star_cost_card(card, canonical_s)
+                    resolve_local_star_cost_card(state, card, canonical_s)
                 };
                 let exhausts = kw_base.contains(CardKeywords::EXHAUST)
                     || card

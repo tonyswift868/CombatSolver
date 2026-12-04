@@ -3775,16 +3775,8 @@ pub(crate) fn evaluate_full_details_cached(
                     };
                     let star_cost = if meta.flags.contains(CardStaticFlags::IS_X_STAR_COST) {
                         state.player.stars.max(0)
-                    } else if card.temp_star_cost_override_this_turn.is_none()
-                        && card.temp_flags.is_empty()
-                    {
-                        meta.canonical_star_cost.max(0)
                     } else {
-                        sts2_kernel::ordering::resolve_local_star_cost_card(
-                            card,
-                            meta.canonical_star_cost,
-                        )
-                        .max(0)
+                        sts2_kernel::ordering::resolve_local_star_cost_card(state, card, meta.canonical_star_cost).max(0)
                     };
                     if cost <= state.player.energy && star_cost <= state.player.stars {
                         playable_card_count += 1;

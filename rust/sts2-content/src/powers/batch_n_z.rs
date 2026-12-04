@@ -1564,6 +1564,7 @@ fn clone_detached_card_for_nightmare(state: &mut BattleState, source: CardHandle
         ext.strip_non_cloned_private_fields();
         ext.local_energy_modifiers
             .retain(|m| !m.kind.clears_at_end_of_turn());
+        ext.temporary_star_costs.retain(|m| !m.clears_when_turn_ends);
         let idx = state.card_extensions.len() as u32;
         state.card_extensions.push(ext);
         Some(idx)
@@ -1572,8 +1573,7 @@ fn clone_detached_card_for_nightmare(state: &mut BattleState, source: CardHandle
     };
     let mut temp_flags = src.temp_flags;
     temp_flags.remove(
-        CardTempFlags::TEMPORARY_FREE_TURN
-            | CardTempFlags::TEMPORARY_RETAIN_TURN
+        CardTempFlags::TEMPORARY_RETAIN_TURN
             | CardTempFlags::TEMPORARY_SLY_TURN
             | CardTempFlags::EXHAUST_ON_NEXT_PLAY,
     );
@@ -1582,7 +1582,6 @@ fn clone_detached_card_for_nightmare(state: &mut BattleState, source: CardHandle
         clone_of_handle: sts2_kernel::OptCardHandle::some(source),
         temp_cost_override_this_turn: sts2_kernel::OptI16::NONE,
         temp_cost_override_this_turn_or_until_played: sts2_kernel::OptI16::NONE,
-        temp_star_cost_override_this_turn: sts2_kernel::OptI16::NONE,
         temp_flags,
         affliction: None,
         ext_index,
@@ -1943,7 +1942,7 @@ pub fn on_after_applied(
         PowerId::RingingPower => {
             for card in all_combat_card_handles(state) {
                 if state.card(card).is_some_and(|c| c.affliction.is_none()) {
-                    let _ = card_cmd::afflict(state, card, AfflictionId::Ringing, 1);
+                    card_cmd::afflict(state, content, card, AfflictionId::Ringing, 1)?;
                 }
             }
         }
@@ -1963,7 +1962,7 @@ pub fn on_after_applied(
                 if card_type_of(state, card) == Some(CardType::Attack)
                     && state.card(card).is_some_and(|c| c.affliction.is_none())
                 {
-                    let _ = card_cmd::afflict(state, card, AfflictionId::Entangled, 1);
+                    card_cmd::afflict(state, content, card, AfflictionId::Entangled, 1)?;
                 }
             }
         }
@@ -2710,6 +2709,7 @@ pub fn resolve_tools_of_the_trade_after_turn_start(
     let count = power_amount.max(0) as usize;
     match card_select::from_hand_for_discard(
         state,
+        content,
         count,
         "POWER.TOOLS_OF_THE_TRADE_POWER",
         choice_queue,
@@ -3442,7 +3442,7 @@ pub fn dispatch_hook(
                     if card_type_of(state, *card) == Some(CardType::Skill)
                         && state.card(*card).is_some_and(|c| c.affliction.is_none())
                     {
-                        let _ = card_cmd::afflict(state, *card, AfflictionId::Tainted, p.amount);
+                        card_cmd::afflict(state, content, *card, AfflictionId::Tainted, p.amount)?;
                     }
                 }
                 Ok(HookResult::default())
@@ -3475,7 +3475,7 @@ pub fn dispatch_hook(
                     if card_type_of(state, card) == Some(CardType::Skill)
                         && state.card(card).is_some_and(|c| c.affliction.is_none())
                     {
-                        let _ = card_cmd::afflict(state, card, AfflictionId::Tainted, p.amount);
+                        card_cmd::afflict(state, content, card, AfflictionId::Tainted, p.amount)?;
                     }
                 }
                 Ok(HookResult::default())
@@ -5239,7 +5239,7 @@ fn dispatch_hook_cold(
                     if creature == state.player.creature_handle
                         && state.card(*card).is_some_and(|c| c.affliction.is_none())
                     {
-                        let _ = card_cmd::afflict(state, *card, AfflictionId::Ringing, 1);
+                        card_cmd::afflict(state, content, *card, AfflictionId::Ringing, 1)?;
                     }
                 }
                 Ok(HookResult::default())
@@ -5461,6 +5461,7 @@ fn dispatch_hook_cold(
                         if let Some(card) =
                             get_card_handle_field(state, &p, "ShowOffPower._showOffInstance")
                         {
+                            let deck_version = state.card(card).and_then(|c| c.deck_card_handle.get());
                             let mut cur = card;
                             loop {
                                 let next_deck = if let Some(ext) = state.card_ext_mut(cur) {
@@ -5484,6 +5485,10 @@ fn dispatch_hook_cold(
                                     Some(dh) if dh != cur => cur = dh,
                                     _ => break,
                                 }
+                            }
+                            if p.amount > 0 && deck_version.is_some() {
+                                state.player.counters.show_off_rewards += p.amount;
+                                state.player.counters.show_off_growth_events += 1;
                             }
                         }
                         let _ = power::remove_by_handle(state, content, creature, p.handle)?;
@@ -5747,7 +5752,7 @@ fn dispatch_hook_cold(
                         )
                         && state.card(*card).is_some_and(|c| c.affliction.is_none())
                     {
-                        let _ = card_cmd::afflict(state, *card, AfflictionId::Smog, 1);
+                        card_cmd::afflict(state, content, *card, AfflictionId::Smog, 1)?;
                     }
                 }
                 Ok(HookResult::default())
@@ -5761,7 +5766,7 @@ fn dispatch_hook_cold(
                             if card_type_of(state, card) == Some(CardType::Skill)
                                 && state.card(card).is_some_and(|c| c.affliction.is_none())
                             {
-                                let _ = card_cmd::afflict(state, card, AfflictionId::Smog, 1);
+                                card_cmd::afflict(state, content, card, AfflictionId::Smog, 1)?;
                             }
                         }
                     }
@@ -6579,7 +6584,7 @@ fn dispatch_hook_cold(
                         && state.card(*card).is_some_and(|c| c.affliction.is_none())
                         && card_type_of(state, *card) == Some(CardType::Attack)
                     {
-                        let _ = card_cmd::afflict(state, *card, AfflictionId::Entangled, 1);
+                        card_cmd::afflict(state, content, *card, AfflictionId::Entangled, 1)?;
                     }
                 }
                 Ok(HookResult::default())

@@ -487,7 +487,6 @@ fn make_test_battle(dominion: Option<DominionId>, deck_count: usize) -> (BattleS
             floor_added_to_deck: sts2_kernel::OptI16::some(1),
             deck_card_handle: sts2_kernel::OptCardHandle::some(h),
             clone_of_handle: sts2_kernel::OptCardHandle::NONE,
-            temp_star_cost_override_this_turn: sts2_kernel::OptI16::NONE,
             temp_cost_override_this_turn: sts2_kernel::OptI16::NONE,
             temp_cost_override_this_turn_or_until_played: sts2_kernel::OptI16::NONE,
             temp_cost_override_this_combat: sts2_kernel::OptI16::NONE,
@@ -1637,7 +1636,7 @@ fn creature_card_factory_autoplay_and_hook_args_payloads_work() {
 
     // Afflict, downgrade, transform, transform_to_random
     let card0 = state.player.hand[0];
-    assert!(card::afflict(&mut state, card0, AfflictionId::Bound, 1));
+    assert!(card::afflict(&mut state, &content, card0, AfflictionId::Bound, 1).unwrap());
     assert_eq!(state.player.hand.len(), 5);
     card::upgrade(&mut state, &content, card0).unwrap();
     assert_eq!(state.card(card0).unwrap().upgrade_level, 1);
@@ -2290,7 +2289,7 @@ fn part_a_kernel_additions_verify() {
         status: sts2_types::EnchantmentStatus::Normal,
         private_fields: Default::default(),
     });
-    card::afflict(&mut state, ench_card, sts2_types::AfflictionId::Bound, 1);
+    card::afflict(&mut state, &content, ench_card, sts2_types::AfflictionId::Bound, 1).unwrap();
     assert!(sts2_kernel::hooks::is_eligible_hook_listener(
         &state,
         HookListener::Card(ench_card)
@@ -2439,6 +2438,7 @@ fn stable_shuffle_matches_insertion_compare_cards_order() {
         let ext_index = ench.map(|eid| {
             let idx = state.card_extensions.len() as u32;
             state.card_extensions.push(CardExtension {
+                temporary_star_costs: Vec::new(),
                 local_energy_modifiers: Vec::new(),
                 enchantment: Some(EnchantmentInst {
                     id: eid,
@@ -2461,7 +2461,6 @@ fn stable_shuffle_matches_insertion_compare_cards_order() {
             floor_added_to_deck: sts2_kernel::OptI16::NONE,
             deck_card_handle: sts2_kernel::OptCardHandle::some(h),
             clone_of_handle: sts2_kernel::OptCardHandle::NONE,
-            temp_star_cost_override_this_turn: sts2_kernel::OptI16::NONE,
             temp_cost_override_this_turn: sts2_kernel::OptI16::NONE,
             temp_cost_override_this_turn_or_until_played: sts2_kernel::OptI16::NONE,
             temp_cost_override_this_combat: sts2_kernel::OptI16::NONE,
@@ -2628,7 +2627,6 @@ fn stable_shuffle_over_16_cards_matches_dotnet_introsort_fast_and_generic() {
             floor_added_to_deck: sts2_kernel::OptI16::NONE,
             deck_card_handle: sts2_kernel::OptCardHandle::some(h),
             clone_of_handle: sts2_kernel::OptCardHandle::NONE,
-            temp_star_cost_override_this_turn: sts2_kernel::OptI16::NONE,
             temp_cost_override_this_turn: sts2_kernel::OptI16::NONE,
             temp_cost_override_this_turn_or_until_played: sts2_kernel::OptI16::NONE,
             temp_cost_override_this_combat: sts2_kernel::OptI16::NONE,

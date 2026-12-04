@@ -5,7 +5,7 @@ namespace CombatSolver;
 
 internal static class RustKernelAbi
 {
-    public const int Version = 1;
+    public const int Version = 2;
     public const string SupportedGameVersion = "v0.114.0";
     public const int MaxSoftTimeBudgetMilliseconds = 600_000;
 
@@ -82,6 +82,11 @@ internal sealed record RustKernelAfflictionDto(
     string AfflictionId,
     int Amount);
 
+internal sealed record RustKernelTemporaryStarCostDto(
+    int Cost,
+    bool ClearsWhenTurnEnds,
+    bool ClearsWhenCardIsPlayed);
+
 internal sealed record RustKernelCardDto(
     int Handle,
     string CardId,
@@ -97,10 +102,7 @@ internal sealed record RustKernelCardDto(
     int BaseEnergyCost,
     bool CostsXEnergy,
     IReadOnlyList<RustKernelLocalEnergyModifierDto> LocalEnergyModifiers,
-    int? TemporaryStarCostOverrideThisTurn,
-    bool TemporaryFreeThisTurn,
-    bool TemporaryFreeUntilPlayed,
-    bool TemporaryFreeThisCombat,
+    IReadOnlyList<RustKernelTemporaryStarCostDto> TemporaryStarCosts,
     int? TemporaryCostOverrideThisTurn,
     int? TemporaryCostOverrideThisTurnOrUntilPlayed,
     int? TemporaryCostOverrideThisCombat,
@@ -155,7 +157,20 @@ internal sealed record RustKernelPlayerCountersDto(
     int WahFinishedThisTurn,
     int ChoFinishedThisTurn,
     int KiFinishedThisTurn,
-    int MelodyCardsFinishedThisTurn);
+    int MelodyCardsFinishedThisTurn)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? DeathSaveRelicHpRestored { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? DeathSavePotionHpRestored { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? ShowOffRewards { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? ShowOffGrowthEvents { get; init; }
+}
 
 internal sealed record RustKernelPlayerDto(
     int CurrentHp,

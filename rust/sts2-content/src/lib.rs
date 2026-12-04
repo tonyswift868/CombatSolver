@@ -1348,7 +1348,7 @@ impl Sts2Content {
                         amt,
                         drawn,
                     ) {
-                        let _ = card::afflict(state, drawn, AfflictionId::Bound, amt);
+                        card::afflict(state, self, drawn, AfflictionId::Bound, amt)?;
                     }
                     return Ok(());
                 }
