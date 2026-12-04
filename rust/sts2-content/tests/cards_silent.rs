@@ -753,3 +753,45 @@ fn echoing_slash_the_hunt_bullet_time_expose_burst_memento_precise_cut_finisher_
     play(&mut ms, mh[6], Some(men[0]), &[]);
     assert_eq!(ms.creature(men[0]).unwrap().current_hp, 80 - 6 - 10 - 7 - 24);
 }
+
+#[test]
+fn review587_nested_sly_choice_finishes_before_outer_shiv_upgrade() {
+    let (mut state, hand, enemies) = build_combat(
+        &[CardId::HiddenDaggers, CardId::HiddenDaggers, CardId::DefendSilent,
+          CardId::FlickFlack, CardId::FlickFlack, CardId::DefendSilent],
+        &[], &[12, 100], 3,
+    );
+    let player = state.player.creature_handle;
+    let outer = hand[0];
+    let inner = hand[1];
+    upgrade_card(&mut state, outer);
+    let dampen = power::apply(&mut state, &Sts2Content, PowerId::DampenPower,
+        player, Dec::ONE, Some(enemies[0]), None).unwrap().unwrap();
+    let dampen = state.creature(player).unwrap().powers[dampen].handle;
+    sts2_content::powers::batch_a_m::dampen_add_caster(&mut state, player, dampen, enemies[0]);
+    assert_eq!(state.card(outer).unwrap().upgrade_level, 0);
+    // Hand Trick can put this same single-turn Sly on the second Hidden Daggers.
+    card_cmd::apply_single_turn_sly(&mut state, inner);
+    assert!(matches!(play(&mut state, outer, None, &[]), StepOutcome::NeedsChoice(_)));
+    let outer_choice = CombatEngine::resume_choice(&mut state, &Sts2Content, &[0, 1]).unwrap();
+    let early_shivs = state.cards.iter().filter(|card| card.id == CardId::Shiv).count();
+    let inner_pending = state.pending.is_some();
+    println!("outer discard: {outer_choice:?}; pending={inner_pending}; shivs={early_shivs}");
+    let after = if inner_pending {
+        Some(CombatEngine::resume_choice(&mut state, &Sts2Content, &[0, 1]))
+    } else {
+        None
+    };
+    let levels: Vec<_> = state.player.hand.iter().filter_map(|&handle| {
+        let card = state.card(handle).unwrap();
+        (card.id == CardId::Shiv).then_some(card.upgrade_level)
+    }).collect();
+    let outer_level = state.card(outer).unwrap().upgrade_level;
+    let inner_level = state.card(inner).unwrap().upgrade_level;
+    println!("inner discard: {after:?}; source levels outer={outer_level}, inner={inner_level}; SHIV levels {levels:?}");
+    assert!(matches!(outer_choice, StepOutcome::NeedsChoice(_)));
+    assert_eq!(early_shivs, 0);
+    assert!(matches!(after, Some(Ok(StepOutcome::Completed))));
+    assert_eq!((outer_level, inner_level), (1, 0));
+    assert_eq!(levels, [0, 0, 1, 1]);
+}
