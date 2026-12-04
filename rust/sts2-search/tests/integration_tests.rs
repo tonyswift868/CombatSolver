@@ -3670,3 +3670,48 @@ fn removed_history_course_source_can_resume_from_a_live_snapshot() {
         assert_eq!(lost, 34);
     }
 }
+
+#[test]
+fn consumed_nightmare_template_keeps_lineage_without_a_live_cost_record() {
+    use sts2_content::powers::batch_n_z::nightmare_set_selected_card;
+    use sts2_kernel::{LocalEnergyModifier, commands::power, hooks, snapshot::import_live_state};
+    use sts2_types::{Dec, LocalEnergyModifierKind, PowerId};
+
+    let content = Sts2Content;
+    let mut state = build_combat(
+        CharacterId::Silent, &[], &[], &[],
+        &[(MonsterId::Nibbit, 80)], RoomType::Monster, "CONSUMED-NIGHTMARE",
+    );
+    let original = review_559d_make_card(&mut state, CardId::DefendSilent, PileType::Hand);
+    for _ in 0..5 {
+        state.edit_card_costs(original, |ext| ext.push_local_energy_modifier(LocalEnergyModifier {
+            kind: LocalEnergyModifierKind::SetThisCombat,
+            amount: 0,
+            is_reduce_only: false,
+        }));
+    }
+    let player = state.player.creature_handle;
+    let index = power::apply(
+        &mut state, &content, PowerId::NightmarePower, player, Dec::TWO, Some(player), None,
+    ).unwrap().unwrap();
+    let handle = state.creature(player).unwrap().powers[index].handle;
+    let template = nightmare_set_selected_card(&mut state, player, handle, original).unwrap();
+    assert!(state.semantic_history.cost_overflow_order.contains(&template));
+
+    hooks::before_hand_draw(&mut state, &content).unwrap();
+    let packed = review_559d_pack_restore(&state);
+    let dto = export_live_state(&packed).unwrap();
+    let imported = import_live_state(&dto, &content).unwrap();
+    for resumed in [&packed, &imported] {
+        let copies: Vec<_> = resumed.player.hand.iter().copied().filter(|&h| h != original).collect();
+        let live_cost = resumed.semantic_history.cost_overflow_order.contains(&template);
+        let retired = resumed.card(template).is_some_and(|c| c.removed_from_state);
+        eprintln!("Nightmare copies={}, retired source={retired}, source still in cost order={live_cost}", copies.len());
+        assert!(!live_cost && retired);
+        assert_eq!(copies.len(), 2);
+        for card in copies {
+            assert_eq!(resumed.card(card).unwrap().clone_of_handle.get(), Some(template));
+            assert!(resumed.semantic_history.cost_overflow_order.contains(&card));
+        }
+    }
+}
