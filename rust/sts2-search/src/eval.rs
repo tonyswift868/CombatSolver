@@ -15,9 +15,9 @@ use sts2_kernel::{CombatEngine, ContentDispatcher, CreatureHandle};
 #[cfg(debug_assertions)]
 use sts2_types::Dec;
 use sts2_types::{
-    CardId, CardKeywords, CardStaticFlags, CardType, GameMode, MonsterId, OrbId, PileType,
-    PlayerRngType, PotionId, PowerId, PowerStackType, PowerStaticFlags, PowerType, RelicId,
-    RelicStaticFlags, RoomType,
+    CardId, CardKeywords, CardStaticFlags, CardType, CombatSide, GameMode, MonsterId, OrbId,
+    PileType, PlayerRngType, PotionId, PowerId, PowerStackType, PowerStaticFlags, PowerType,
+    RelicId, RelicStaticFlags, RoomType,
 };
 
 pub mod weights {
@@ -1539,14 +1539,29 @@ impl RouteQualityPolicy {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RareNodeEval {
+    pub potion_inventory_credit_hp: i32,
+    pub growth_hp_credit: i32,
+    pub growth_reward_count: i32,
     pub growth_rewards: GrowthCounters,
     pub relic_eval: RelicCounterEvaluation,
+}
+
+impl From<&FastEvalSummary> for RareNodeEval {
+    fn from(f: &FastEvalSummary) -> Self {
+        Self {
+            growth_rewards: f.growth_rewards,
+            relic_eval: f.relic_eval,
+            potion_inventory_credit_hp: f.potion_inventory_credit_hp,
+            growth_hp_credit: f.growth_hp_credit,
+            growth_reward_count: f.growth_reward_count,
+        }
+    }
 }
 
 impl RareNodeEval {
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.growth_rewards.is_zero() && self.relic_eval.target_mask == 0
+        self.growth_rewards.is_zero() && self.relic_eval.target_mask == 0 && self.potion_inventory_credit_hp == 0
     }
 }
 
@@ -1833,6 +1848,7 @@ pub struct FastEvalSummary {
     pub relic_eval: RelicCounterEvaluation,
     pub strategy_goal_hp_credit: i32,
     pub strategic_hp_credit: i32,
+    pub potion_inventory_credit_hp: i32,
     pub forced_potion_shadow_cost_centi: i32,
     pub strategy_goal_count: i32,
     pub brightest_flame_max_hp_spent: i32,
@@ -2911,11 +2927,12 @@ pub fn evaluate_fast(
             root.boss_hp_relief,
         )
     };
+    let potion_inventory_credit_hp = PotionUsePolicy::inventory_credit_hp(state, root);
     let strategy_goal_hp_credit = growth_hp_credit.saturating_add(relic_eval.hp_credit);
     let strategic_hp_credit = strategy_goal_hp_credit
         .saturating_sub(growth_rewards.alchemize.saturating_mul(root.effective_growth_budgets.alchemize))
         .saturating_add(relic_eval.healing_hp_credit)
-        .saturating_add(PotionUsePolicy::inventory_credit_hp(state, root));
+        .saturating_add(potion_inventory_credit_hp);
     let strategy_goal_count = growth_reward_count.saturating_add(relic_eval.satisfied_priority);
     let brightest_flame_max_hp_spent = root.brightest_flame_spent(state);
     let feed_count = state
@@ -2991,6 +3008,7 @@ pub fn evaluate_fast(
         death_save_use_count: state.player.counters.death_save_use_count,
         death_save_hp_restored: state.player.counters.death_save_hp_restored,
         growth_hp_credit,
+        potion_inventory_credit_hp,
         growth_reward_count,
         raw_growth_reward_count,
         growth_rewards,
@@ -3070,6 +3088,7 @@ pub struct FullEvalDetails {
     pub next_turn_block: i32,
     pub next_turn_energy: i32,
     pub next_turn_draw: i32,
+    pub pocketwatch_draw: i32,
     pub playable_card_count: i32,
     pub zero_cost_playable_count: i32,
     pub hand_clutter: i32,
@@ -3092,6 +3111,7 @@ pub struct StoredNodeEval {
     pub board_investment: i32,
     pub setup_score: i32,
     pub optionality_cards: i32,
+    pub playable_hand_count: u8,
     pub persistent_buff_value: i32,
     pub reachable_hand_value: i32,
     pub max_dark_evoke: i32,
@@ -3120,7 +3140,8 @@ impl FullEvalDetails {
             effective_defense: self.effective_defense,
             board_investment: self.board_investment,
             setup_score: self.setup_score,
-            optionality_cards: self.playable_card_count + self.next_turn_draw,
+            optionality_cards: self.playable_card_count + self.next_turn_draw + self.pocketwatch_draw,
+            playable_hand_count: self.playable_card_count.clamp(0, 255) as u8,
             persistent_buff_value: self.persistent_buff_value,
             reachable_hand_value: self.reachable_hand_value,
             max_dark_evoke: self.max_dark_evoke,
@@ -4064,6 +4085,28 @@ pub(crate) fn evaluate_full_details_cached(
         + thin_deck_delta
         + melody_cards_finished;
 
+    // HotEvaluator counts the active Pocketwatch in Optionality using both card counters.
+    let pocketwatch_draw = if state.current_side == CombatSide::Player
+        && state.player.counters.cards_played_this_turn <= 3
+        && state.player.relics.iter().any(|relic| {
+            relic.id == RelicId::Pocketwatch
+                && !relic.is_melted
+                && match relic
+                    .private_fields
+                    .get(hot_keys::POCKETWATCH_CARDS_PLAYED_THIS_TURN)
+                {
+                    Some(FieldValue::Int(count) | FieldValue::NullableInt(Some(count))) => {
+                        *count <= 3
+                    }
+                    _ => true,
+                }
+        })
+    {
+        3
+    } else {
+        0
+    };
+
     FullEvalDetails {
         persistent_buff_value,
         setup_score,
@@ -4113,6 +4156,7 @@ pub(crate) fn evaluate_full_details_cached(
         next_turn_block,
         next_turn_energy,
         next_turn_draw,
+        pocketwatch_draw,
         playable_card_count,
         zero_cost_playable_count,
         hand_clutter,

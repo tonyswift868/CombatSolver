@@ -475,17 +475,18 @@ pub struct SearchNode {
     pub parent_raw: u32,
     pub choices_offset: u32,
     pub rare_eval_idx: u32,
+    pub playable_hand_count: u8,
     pub effective_defense: i16,
-    pub board_investment: i16,
+    pub board_investment: i32,
     pub persistent_buff_value: i16,
-    pub max_dark_evoke: i16,
-    pub total_poison_and_doom: i16,
+    pub max_dark_evoke: i32,
+    pub total_poison_and_doom: i32,
     pub turn: i16,
     pub action_count: u16,
     pub used_potion_slot_mask: u16,
     pub potion_strategic_cost: i16,
     pub optional_paid_potion_cost: i16,
-    pub setup_score: i16,
+    pub setup_score: i32,
     pub reachable_hand_value: i16,
     pub optionality_cards: i16,
     pub choices_len: u8,
@@ -501,7 +502,7 @@ pub struct SearchNode {
     pub node_flags: u8,
 }
 
-const _: () = assert!(std::mem::size_of::<SearchNode>() <= 176);
+const _: () = assert!(std::mem::size_of::<SearchNode>() <= 192);
 
 impl Default for SearchNode {
     #[inline]
@@ -518,6 +519,7 @@ impl Default for SearchNode {
             parent_raw: u32::MAX,
             choices_offset: 0,
             rare_eval_idx: u32::MAX,
+            playable_hand_count: 0,
             effective_defense: 0,
             board_investment: 0,
             persistent_buff_value: 0,
@@ -633,10 +635,9 @@ impl SearchNode {
         self.effective_defense = eval
             .effective_defense
             .clamp(i16::MIN as i32, i16::MAX as i32) as i16;
-        self.board_investment = eval
-            .board_investment
-            .clamp(i16::MIN as i32, i16::MAX as i32) as i16;
-        self.setup_score = eval.setup_score.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        self.board_investment = eval.board_investment;
+        self.setup_score = eval.setup_score;
+        self.playable_hand_count = eval.playable_hand_count;
         self.optionality_cards =
             eval.optionality_cards.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
         self.persistent_buff_value = eval
@@ -644,12 +645,8 @@ impl SearchNode {
             .clamp(i16::MIN as i32, i16::MAX as i32) as i16;
         self.reachable_hand_value =
             eval.reachable_hand_value.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
-        self.max_dark_evoke = eval
-            .max_dark_evoke
-            .clamp(i16::MIN as i32, i16::MAX as i32) as i16;
-        self.total_poison_and_doom = eval
-            .total_poison_and_doom
-            .clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        self.max_dark_evoke = eval.max_dark_evoke;
+        self.total_poison_and_doom = eval.total_poison_and_doom;
         self.best_power_priority = eval.best_power_priority;
         self.node_flags |= NODE_FLAG_HAS_FULL_EVAL;
         self.node_flags &= !NODE_FLAG_HAS_ROLLOUT_RANK;

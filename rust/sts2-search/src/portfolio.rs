@@ -30,7 +30,6 @@ pub struct SolverSearchProfile {
     pub soft_time_budget_ms: u64,
     pub second_rank_band: bool,
     pub base_score_only: bool,
-    pub aggressive_power_commitment: bool,
     pub boss_tempo_hp_pricing: bool,
     pub continuous_threat_ranking: bool,
     pub reallocated_refinement_portfolio: bool,
@@ -51,7 +50,6 @@ impl Default for SolverSearchProfile {
             soft_time_budget_ms: 120_000,
             second_rank_band: false,
             base_score_only: false,
-            aggressive_power_commitment: false,
             boss_tempo_hp_pricing: false,
             continuous_threat_ranking: false,
             reallocated_refinement_portfolio: true,
@@ -370,7 +368,6 @@ impl BeamWidthPortfolio {
             member_profile.beam_width = spec.beam_width;
             member_profile.second_rank_band = spec.second_rank_band;
             member_profile.base_score_only = spec.base_score_only;
-            member_profile.aggressive_power_commitment = spec.aggressive_power_commitment;
             member_profile.beam_weight_perturbation = if spec.offensive_refinement {
                 Some(BeamWeightPerturbation {
                     term: BeamWeightTerm::EnemyHp,
@@ -531,7 +528,6 @@ impl BeamWidthPortfolio {
         first_profile.beam_width = base_spec.beam_width;
         first_profile.second_rank_band = base_spec.second_rank_band;
         first_profile.base_score_only = base_spec.base_score_only;
-        first_profile.aggressive_power_commitment = base_spec.aggressive_power_commitment;
         first_profile.beam_weight_perturbation = if base_spec.offensive_refinement {
             Some(BeamWeightPerturbation {
                 term: BeamWeightTerm::EnemyHp,
@@ -678,7 +674,6 @@ impl BeamWidthPortfolio {
                             mp.beam_width = spec.beam_width;
                             mp.second_rank_band = spec.second_rank_band;
                             mp.base_score_only = spec.base_score_only;
-                            mp.aggressive_power_commitment = spec.aggressive_power_commitment;
                             mp.beam_weight_perturbation = if spec.offensive_refinement {
                                 Some(BeamWeightPerturbation {
                                     term: BeamWeightTerm::EnemyHp,
