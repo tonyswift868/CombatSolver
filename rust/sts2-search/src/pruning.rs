@@ -6,338 +6,319 @@ use crate::portfolio::BeamWidthPortfolio;
 use hashbrown::HashMap;
 use parking_lot::RwLock;
 use smallvec::SmallVec;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use sts2_kernel::state::BattleState;
+use std::sync::atomic::{AtomicI32, Ordering};
 use sts2_kernel::ContentDispatcher;
+use sts2_kernel::state::BattleState;
 use sts2_types::{
     CardId, CardStaticFlags, PileType, PotionId, PowerStaticFlags, RelicId, RelicStaticFlags,
 };
 
+use crate::eval::{
+    RareNodeEval, RelicCounterEvaluation, SolverPotionPolicy, SolverTheftPolicy, StoredFastEval,
+    weights,
+};
+use crate::hash::StateHash;
+use std::cmp::Ordering as RankOrder;
+
 const PER_NICHE_PARETO_TOP_K: usize = 32;
-const NICHE_SLOT_COUNT: usize = 6; // 0=Primary, 1=Survival, 2=Tempo, 3=BoardInvestment, 4=Optionality, 5=PureRollout
+const NICHE_SLOT_COUNT: usize = 7;
 
 #[derive(Clone, Copy, Debug, Default)]
-struct ParetoRow {
-    loss: i32,
-    enemy_hp: i32,
-    rem: i32,
-    board: i32,
-    opt: i32,
-    potion_cost: i32,
-    primary: f64,
-    outcome_rank: u16,
+pub(crate) struct PruneEvaluation {
+    pub effective_defense: i16,
+    pub board_investment: i32,
+    pub setup_score: i32,
+    pub optionality_cards: i16,
+    pub playable_hand_count: u8,
+    pub max_dark_evoke: i32,
+    pub total_poison_and_doom: i32,
 }
-
-#[inline(always)]
-fn pareto_row_dominates(other: &ParetoRow, cand: &ParetoRow) -> bool {
-    let worse = u8::from(other.outcome_rank < cand.outcome_rank)
-        | u8::from(other.loss > cand.loss)
-        | u8::from(other.enemy_hp > cand.enemy_hp)
-        | u8::from(other.rem > cand.rem)
-        | u8::from(other.board < cand.board)
-        | u8::from(other.opt < cand.opt)
-        | u8::from(other.potion_cost > cand.potion_cost)
-        | u8::from(other.primary < cand.primary);
-    if worse != 0 {
-        return false;
-    }
-    (u8::from(other.loss < cand.loss)
-        | u8::from(other.enemy_hp < cand.enemy_hp)
-        | u8::from(other.rem < cand.rem)
-        | u8::from(other.board > cand.board)
-        | u8::from(other.opt > cand.opt)
-        | u8::from(other.potion_cost < cand.potion_cost)
-        | u8::from(other.primary > cand.primary))
-        != 0
-}
-
-const PRUNE_FLAG_HAS_ROLLOUT: u8 = 1 << 0;
-const PRUNE_FLAG_HAS_CHOICE_LA: u8 = 1 << 1;
-const PRUNE_FLAG_FAST_EXACT: u8 = 1 << 2;
 
 #[derive(Clone, Copy, Debug)]
-#[repr(C)]
 pub(crate) struct PruneKey {
-    pub primary: f64,
-    pub aux_score: f64,
-    pub forced_used_mask: u64,
-    pub node_id: NodeId,
-    pub enemy_hp: i32,
-    pub effective_hp_loss: i32,
-    pub total_defense_hp: i32,
-    pub optionality_score: i32,
-    pub used_potion_slot_mask: u16,
-    pub strategic_hp_credit: i16,
-    pub potion_cost: i16,
-    pub cumulative_hp_lost: i16,
-    pub best_hp: i16,
-    pub board_investment: i16,
-    pub setup_score: i16,
-    pub rem_enemies: u8,
-    pub explicit_potion_count: u8,
-    pub forced_match_count: u8,
-    pub death_save_use_count: u8,
-    pub strategy_goal_count: u8,
-    pub flags: u8,
-    outcome_rank: u16,
+    node_id: NodeId,
+    hash: StateHash,
+    signature: u64,
+    primary: f64,
+    aux: f64,
+    has_rollout: bool,
+    has_choice: bool,
+    rank: u16,
+    hp_lost: i16,
+    loss_centi: i32,
+    player_hp: i16,
+    defense: i16,
+    enemy_hp: i32,
+    enemies: u16,
+    death_saves: u8,
+    board: i32,
+    setup: i32,
+    dark: i32,
+    poison_doom: i32,
+    optionality: i16,
+    playable: u8,
+    energy: u8,
+    potion_mask: u16,
+    potion_cost: i16,
+    forced_match_mask: u64,
+    optional_paid: u8,
+    explicit_potions: u8,
+    theft_lost: bool,
+    forfeits_gold: bool,
+    outstanding_stolen: i16,
+    growth_credit: i32,
+    growth_count: i32,
+    relic: RelicCounterEvaluation,
 }
 
-const _: () = {
-    assert!(std::mem::size_of::<PruneKey>() == 72);
-};
-
 impl PruneKey {
-    #[inline(always)]
-    const fn has_rollout_score(&self) -> bool {
-        (self.flags & PRUNE_FLAG_HAS_ROLLOUT) != 0
-    }
-
-    #[inline(always)]
-    const fn has_choice_lookahead(&self) -> bool {
-        (self.flags & PRUNE_FLAG_HAS_CHOICE_LA) != 0
-    }
-
-    #[inline(always)]
-    const fn fast_keys_exact(&self) -> bool {
-        (self.flags & PRUNE_FLAG_FAST_EXACT) != 0
-    }
-
-    #[inline(always)]
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn from_raw_fields(
-        nid: NodeId,
+    pub(crate) fn new(
+        node_id: NodeId,
+        hash: StateHash,
         root: &RootEvalBaseline,
-        use_rollout_scores: bool,
-        outcome_rank: u16,
-        enemy_hp: i32,
-        player_hp: i16,
-        player_max_hp: i16,
-        player_block: i16,
-        projected_player_hp: i16,
-        cumulative_hp_lost: i16,
-        recovered_hp: i16,
-        strategic_hp_credit: i16,
-        alive_enemy_count: u8,
-        reviving_enemy_count: u8,
-        death_save_use_count: u8,
-        strategy_goal_count: u8,
-        feed_count: u8,
-        energy: i16,
-        stars: i16,
-        forced_used_mask: u64,
-        used_potion_slot_mask: u16,
+        f: &StoredFastEval,
+        rare: RareNodeEval,
+        features: PruneEvaluation,
+        turn: u8,
+        primary: f64,
+        rank: u16,
+        aux: f64,
+        has_rollout: bool,
+        has_choice: bool,
+        potion_count: u8,
+        explicit_potions: u8,
+        optional_paid: u8,
+        potion_mask: u16,
         potion_cost: i16,
-        explicit_potion_count: u8,
-        has_full_eval: bool,
-        beam_rank_score: f64,
-        has_rollout_score: bool,
-        has_choice_lookahead: bool,
-        stored_aux_score: f64,
-        effective_defense: i16,
-        board_investment_raw: i16,
-        setup_score_raw: i16,
-        optionality_cards: i16,
-    ) -> (Self, i64, i64, i64, i64, f64) {
-        let max_hp_delta = root.initial_player_max_hp - (player_max_hp as i32);
-        let effective_hp_loss = (cumulative_hp_lost as i32)
-            - (recovered_hp as i32)
-            + if max_hp_delta < 0 {
-                let non_feed = ((-max_hp_delta) - i32::from(feed_count) * root.feed_max_hp_per_kill).max(0);
-                -(non_feed * 2)
-            } else {
-                max_hp_delta
-            };
-        let best_hp = player_hp.max(projected_player_hp);
-        let best_hp_i32 = best_hp as i32;
-        let (
-            primary,
-            aux_score,
-            total_defense_hp,
-            board_investment,
-            setup_score,
-            optionality_score,
-        ) = if has_full_eval {
-            let primary = if use_rollout_scores && has_rollout_score {
-                0.35 * beam_rank_score + 0.65 * stored_aux_score
-            } else {
-                beam_rank_score
-            };
-            let aux = if has_rollout_score || has_choice_lookahead {
-                stored_aux_score
-            } else {
-                f64::NEG_INFINITY
-            };
-            (
-                primary,
-                aux,
-                best_hp_i32 + (effective_defense as i32),
-                board_investment_raw,
-                setup_score_raw,
-                (energy as i32).max(0) + (stars as i32).max(0) + (optionality_cards as i32),
-            )
-        } else {
-            (
-                beam_rank_score,
-                f64::NEG_INFINITY,
-                best_hp_i32 + (player_block as i32),
-                0,
-                0,
-                (energy as i32).max(0) + (stars as i32).max(0),
-            )
-        };
-        let death_save_use_count_i32 = death_save_use_count as i32;
-        let rem_enemies_i32 = (alive_enemy_count as i32) + (reviving_enemy_count as i32);
-        let board_i32 = board_investment as i32;
-        let setup_i32 = setup_score as i32;
-        let fast_keys_exact = (0..=63).contains(&death_save_use_count_i32)
-            && (-4096..=12287).contains(&effective_hp_loss)
-            && (-2048..=14335).contains(&total_defense_hp)
-            && (-2048..=14335).contains(&best_hp_i32)
-            && (0..=16383).contains(&enemy_hp)
-            && (0..=63).contains(&rem_enemies_i32)
-            && (-524_288..=524_287).contains(&board_i32)
-            && (-524_288..=524_287).contains(&setup_i32)
-            && (-524_288..=524_287).contains(&optionality_score);
-        let (survival_fast, tempo_fast, setup_fast, optionality_fast) = if fast_keys_exact {
-            let ds_bits = ((63 - death_save_use_count_i32) as i64) << 56;
-            let ehl_surv = ((12287 - effective_hp_loss) as i64) << 42;
-            let tdh_bits = ((total_defense_hp + 2048) as i64) << 28;
-            let bhp_bits = ((best_hp_i32 + 2048) as i64) << 14;
-            let ehp_surv = (16383 - enemy_hp) as i64;
-            let s = ds_bits | ehl_surv | tdh_bits | bhp_bits | ehp_surv;
-
-            let rem_bits = ((63 - rem_enemies_i32) as i64) << 42;
-            let ehp_tempo = ((1_048_575 - enemy_hp) as i64) << 22;
-            let ehl_20 = (524_287 - effective_hp_loss) as i64;
-            let t = rem_bits | ehp_tempo | ehl_20;
-
-            let bi_bits = ((board_i32 + 524_288) as i64) << 40;
-            let ehl_mid = ehl_20 << 20;
-            let ss_bits = (setup_i32 + 524_288) as i64;
-            let su = bi_bits | ehl_mid | ss_bits;
-
-            let os_bits = ((optionality_score + 524_288) as i64) << 40;
-            let bi_mid = ((board_i32 + 524_288) as i64) << 20;
-            let o = os_bits | bi_mid | ehl_20;
-            (s, t, su, o)
-        } else {
-            (0, 0, 0, 0)
-        };
-        let mut flags = 0u8;
-        if has_full_eval && has_rollout_score {
-            flags |= PRUNE_FLAG_HAS_ROLLOUT;
-        }
-        if has_full_eval && has_choice_lookahead {
-            flags |= PRUNE_FLAG_HAS_CHOICE_LA;
-        }
-        if fast_keys_exact {
-            flags |= PRUNE_FLAG_FAST_EXACT;
-        }
-        let aux_f64 = if use_rollout_scores {
-            if (flags & PRUNE_FLAG_HAS_ROLLOUT) != 0 {
-                aux_score
-            } else {
-                f64::NEG_INFINITY
-            }
-        } else if (flags & PRUNE_FLAG_HAS_CHOICE_LA) != 0 {
-            aux_score
-        } else {
-            f64::NEG_INFINITY
-        };
-        let key = Self {
-            primary,
-            aux_score,
-            forced_used_mask,
-            node_id: nid,
-            enemy_hp,
-            effective_hp_loss,
-            total_defense_hp,
-            optionality_score,
-            used_potion_slot_mask,
-            strategic_hp_credit,
-            potion_cost,
-            cumulative_hp_lost,
-            best_hp,
-            board_investment,
-            setup_score,
-            rem_enemies: rem_enemies_i32.clamp(0, u8::MAX as i32) as u8,
-            explicit_potion_count,
-            forced_match_count: (forced_used_mask & root.all_forced_potion_mask).count_ones()
-                as u8,
-            death_save_use_count,
-            strategy_goal_count,
-            flags,
-            outcome_rank,
-        };
-        (
-            key,
-            survival_fast,
-            tempo_fast,
-            setup_fast,
-            optionality_fast,
-            aux_f64,
-        )
-    }
-
-    #[inline]
-    fn from_node(
-        arena: &NodeArena,
-        nid: NodeId,
-        root: &RootEvalBaseline,
-        use_rollout_scores: bool,
-    ) -> (Self, i64, i64, i64, i64, f64, crate::hash::StateHash) {
-        let n = arena.get(nid);
-        let f = &n.fast_eval;
-        let (k, s, t, su, o, a) = Self::from_raw_fields(
-            nid,
+        forced_used_mask: u64,
+    ) -> Self {
+        let energy = f.energy.clamp(0, i16::from(u8::MAX)) as u8;
+        let optionality =
+            (i32::from(energy) + i32::from(f.stars.max(0)) + i32::from(features.optionality_cards))
+                .clamp(0, i32::from(i16::MAX)) as i16;
+        let max_hp_delta = root.initial_player_max_hp - i32::from(f.player_max_hp);
+        let forfeits_gold = f.forfeits_gold();
+        let theft_lost = forfeits_gold || (f.won() && f.outstanding_stolen > 0);
+        let signature = tactical_signature(
             root,
-            use_rollout_scores,
-            n.outcome_rank(use_rollout_scores, root.theft_policy),
-            f.enemy_hp,
-            f.player_hp,
-            f.player_max_hp,
-            f.player_block,
-            f.projected_player_hp,
-            f.cumulative_hp_lost,
-            f.recovered_hp,
-            f.strategic_hp_credit,
-            f.alive_enemy_count,
-            f.reviving_enemy_count,
-            f.death_save_use_count,
-            f.strategy_goal_count,
-            f.feed_count,
-            f.energy,
-            f.stars,
-            n.forced_used_mask,
-            n.used_potion_slot_mask,
-            n.potion_strategic_cost,
-            n.explicit_potion_count,
-            n.has_full_eval(),
-            n.beam_rank_score,
-            n.has_rollout_score(),
-            n.has_choice_lookahead(),
-            n.rollout_score,
-            n.effective_defense,
-            n.board_investment,
-            n.setup_score,
-            n.optionality_cards,
+            f,
+            rare,
+            features,
+            turn,
+            energy,
+            optionality,
+            potion_count,
+            potion_mask,
+            max_hp_delta,
+            theft_lost,
         );
-        (k, s, t, su, o, a, n.state_hash)
-    }
-
-    #[inline]
-    fn pareto_row(&self) -> ParetoRow {
-        ParetoRow {
-            loss: self.effective_hp_loss,
-            enemy_hp: self.enemy_hp,
-            rem: self.rem_enemies as i32,
-            board: self.board_investment as i32,
-            opt: self.optionality_score,
-            potion_cost: self.potion_cost as i32,
-            primary: self.primary,
-            outcome_rank: self.outcome_rank,
+        Self {
+            node_id,
+            hash,
+            signature,
+            primary,
+            aux,
+            has_rollout,
+            has_choice,
+            rank,
+            hp_lost: f.cumulative_hp_lost,
+            loss_centi: effective_loss_centi(
+                root,
+                f,
+                max_hp_delta,
+                rare.potion_inventory_credit_hp,
+            ),
+            player_hp: f.player_hp,
+            defense: features.effective_defense,
+            enemy_hp: f.enemy_hp,
+            enemies: u16::from(f.alive_enemy_count) + u16::from(f.reviving_enemy_count),
+            death_saves: f.death_save_use_count,
+            board: features.board_investment,
+            setup: features.setup_score,
+            dark: features.max_dark_evoke,
+            poison_doom: features.total_poison_and_doom,
+            optionality,
+            playable: features.playable_hand_count,
+            energy,
+            potion_mask,
+            potion_cost,
+            forced_match_mask: forced_used_mask & root.all_forced_potion_mask,
+            optional_paid,
+            explicit_potions,
+            theft_lost,
+            forfeits_gold,
+            outstanding_stolen: f.outstanding_stolen,
+            growth_credit: rare.growth_hp_credit,
+            growth_count: rare.growth_reward_count,
+            relic: rare.relic_eval,
         }
     }
+
+    fn tie_cmp(&self, b: &Self) -> RankOrder {
+        cmp_ties(
+            (
+                self.hp_lost,
+                self.enemy_hp,
+                self.has_choice,
+                self.aux,
+                self.hash,
+            ),
+            (b.hp_lost, b.enemy_hp, b.has_choice, b.aux, b.hash),
+        )
+        .then_with(|| self.node_id.cmp(&b.node_id))
+    }
+
+    fn primary_cmp(&self, b: &Self) -> RankOrder {
+        b.rank
+            .cmp(&self.rank)
+            .then_with(|| b.primary.total_cmp(&self.primary))
+            .then_with(|| self.tie_cmp(b))
+    }
+
+    fn investment(&self) -> i64 {
+        i64::from(self.board) * 16_000 + i64::from(self.setup) * 18_000
+    }
+
+    fn combo(&self) -> i32 {
+        i32::from(self.optionality) + i32::from(self.playable) + i32::from(self.energy.min(6))
+    }
+
+    fn theft_cmp(&self, b: &Self) -> RankOrder {
+        let permanent = |k: &Self| {
+            if k.theft_lost {
+                k.outstanding_stolen
+            } else {
+                0
+            }
+        };
+        (self.theft_lost, self.forfeits_gold, permanent(self)).cmp(&(
+            b.theft_lost,
+            b.forfeits_gold,
+            permanent(b),
+        ))
+    }
+}
+
+fn compare_sidecar(a_has: bool, b_has: bool, a: f64, b: f64) -> RankOrder {
+    b_has.cmp(&a_has).then_with(|| {
+        if a_has && b_has {
+            b.total_cmp(&a)
+        } else {
+            RankOrder::Equal
+        }
+    })
+}
+
+fn effective_loss_centi(
+    root: &RootEvalBaseline,
+    f: &StoredFastEval,
+    max_hp_delta: i32,
+    inventory_credit: i32,
+) -> i32 {
+    let hp = i32::from(f.player_hp);
+    let max_hp = i32::from(f.player_max_hp).max(1);
+    let raw_loss = if root.initial_player_max_hp > 0 {
+        let heal = root.post_combat_relic_heal;
+        let projected = if hp <= 0 {
+            0
+        } else if f.won() {
+            heal.monotone_heal_for(hp, max_hp)
+        } else if heal.wounded_heal > 0
+            && f.death_save_use_count == 0
+            && hp >= (max_hp / 4).clamp(4, 12)
+            && root
+                .active_relic_targets
+                .iter()
+                .any(|t| t.id == RelicCounterId::MeatOnTheBone)
+        {
+            (heal.heal_for(hp, max_hp) - heal.monotone_heal_for(hp, max_hp)).max(0)
+        } else {
+            0
+        };
+        root.initial_player_hp - hp - projected.min((max_hp - hp).max(0))
+    } else {
+        i32::from(f.cumulative_hp_lost) - i32::from(f.recovered_hp)
+    };
+    let max_hp_value = if root.boss_hp_relief == BossHpRelief::RunEnding {
+        0
+    } else if max_hp_delta >= 0 {
+        max_hp_delta * weights::MAX_HP_LOSS_WEIGHT_CENTI
+    } else if root.ignore_long_term_rewards {
+        0
+    } else {
+        -(-max_hp_delta - i32::from(f.feed_count) * root.feed_max_hp_per_kill).max(0)
+            * weights::MAX_HP_GAIN_WEIGHT_CENTI
+    };
+    (raw_loss + i32::from(f.death_save_hp_restored.max(0)))
+        * ActEndingBossPolicy::persistent_hp_scale(root.boss_hp_relief)
+        + max_hp_value
+        - inventory_credit * weights::HP_FIXED_SCALE
+}
+
+// HotBeamRetention.ComputeTacticalSignature. Only retention features define equivalence.
+#[allow(clippy::too_many_arguments)]
+fn tactical_signature(
+    root: &RootEvalBaseline,
+    f: &StoredFastEval,
+    rare: RareNodeEval,
+    v: PruneEvaluation,
+    turn: u8,
+    energy: u8,
+    optionality: i16,
+    potion_count: u8,
+    potion_mask: u16,
+    max_hp_delta: i32,
+    theft_lost: bool,
+) -> u64 {
+    fn mix(mut bits: u64) -> u64 {
+        bits = bits.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        bits = (bits ^ (bits >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        bits = (bits ^ (bits >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        bits ^ (bits >> 31)
+    }
+    let word32 = |a: i32, b: i32| u64::from(a as u32) | (u64::from(b as u32) << 32);
+    let w0 = u64::from(turn)
+        | (u64::from(potion_mask) << 8)
+        | (u64::from(potion_count) << 24)
+        | (u64::from(f.death_save_use_count) << 32)
+        | (u64::from(f.alive_enemy_count) << 40)
+        | (u64::from(f.reviving_enemy_count) << 48)
+        | (u64::from(energy) << 56);
+    let w1 = word32(i32::from(f.cumulative_hp_lost), i32::from(f.recovered_hp));
+    let w2 = word32(i32::from(f.player_hp), f.enemy_hp);
+    let w3 = u64::from(max_hp_delta as u16)
+        | (u64::from(v.effective_defense as u16) << 16)
+        | (u64::from(optionality as u16) << 32)
+        | (u64::from(v.playable_hand_count) << 48);
+    let w4 = word32(v.setup_score, v.board_investment)
+        ^ u64::from(rare.potion_inventory_credit_hp as u32).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let w5 = word32(v.max_dark_evoke, v.total_poison_and_doom);
+    let mut hash = [w0, w1, w2, w3, w4, w5]
+        .into_iter()
+        .fold(0xd1b5_4a32_d192_ed03, |hash, word| mix(hash ^ word));
+    if root.theft_policy == SolverTheftPolicy::PreserveResources {
+        let theft = u64::from(f.outstanding_stolen as u16)
+            | (u64::from(f.forfeits_gold()) << 16)
+            | (u64::from(theft_lost) << 17);
+        hash = mix(hash ^ theft);
+    }
+    if !root.ignore_long_term_rewards && root.effective_has_growth_targets {
+        let growth = u64::from(rare.growth_hp_credit as u16)
+            | (u64::from(rare.growth_reward_count as u16) << 16)
+            | (u64::from(f.alchemize_count) << 32)
+            | (u64::from(f.feed_count) << 40);
+        hash = mix(hash ^ growth);
+    }
+    if !root.active_relic_targets.is_empty() {
+        let relic = rare.relic_eval;
+        let word = u64::from(relic.satisfied_mask as u16)
+            | (u64::from(relic.distance as u16) << 16)
+            | (u64::from(relic.satisfied_priority as u16) << 32)
+            | (u64::from(relic.hp_credit as u16) << 48);
+        hash = mix(hash ^ word);
+    }
+    if hash == 0 { 1 } else { hash }
 }
 
 pub(crate) trait PruneSource: Sync {
@@ -346,41 +327,95 @@ pub(crate) trait PruneSource: Sync {
         id: NodeId,
         root: &RootEvalBaseline,
         use_rollout_scores: bool,
-    ) -> (PruneKey, i64, i64, i64, i64, f64, crate::hash::StateHash);
-    fn potion_count(&self, id: NodeId) -> u8;
+    ) -> PruneKey;
+    fn potion_count(&self, id: NodeId, root: &RootEvalBaseline) -> u8;
     fn outcome_rank(&self, id: NodeId, root: &RootEvalBaseline, use_rollout: bool) -> u16;
     fn explicit_potion_count(&self, id: NodeId) -> u8;
     fn beam_score(&self, id: NodeId, use_rollout_scores: bool) -> f64;
-    fn tie_break_fields(&self, id: NodeId) -> (i16, i32, bool, f64, crate::hash::StateHash);
+    fn tie_break_fields(&self, id: NodeId) -> TieBreakFields;
+}
+
+// HotBeamRetention.ComputePotionBucketIndex uses optional paid and forced potions.
+pub(crate) fn potion_bucket_count(
+    root: &RootEvalBaseline,
+    total: u8,
+    paid: u8,
+    explicit: u8,
+    forced_used_mask: u64,
+) -> u8 {
+    if root.initial_player_max_hp <= 0 {
+        return if paid > 0 { paid } else { total };
+    }
+    let count =
+        paid.saturating_add((forced_used_mask & root.all_forced_potion_mask).count_ones() as u8);
+    if count == 0
+        && explicit > 0
+        && root.effective_potion_policy == SolverPotionPolicy::RequireAtLeastOne
+    {
+        1
+    } else {
+        count
+    }
 }
 
 impl PruneSource for NodeArena {
-    #[inline(always)]
     fn build_prune_entry(
         &self,
         id: NodeId,
         root: &RootEvalBaseline,
         use_rollout_scores: bool,
-    ) -> (PruneKey, i64, i64, i64, i64, f64, crate::hash::StateHash) {
-        PruneKey::from_node(self, id, root, use_rollout_scores)
+    ) -> PruneKey {
+        let n = self.get(id);
+        let features = PruneEvaluation {
+            effective_defense: n.effective_defense,
+            board_investment: n.board_investment,
+            setup_score: n.setup_score,
+            optionality_cards: n.optionality_cards,
+            playable_hand_count: n.playable_hand_count,
+            max_dark_evoke: n.max_dark_evoke,
+            total_poison_and_doom: n.total_poison_and_doom,
+        };
+        PruneKey::new(
+            id,
+            n.state_hash,
+            root,
+            &n.fast_eval,
+            self.rare_eval(id),
+            features,
+            n.turn.clamp(0, i16::from(u8::MAX)) as u8,
+            self.beam_score(id, use_rollout_scores),
+            n.outcome_rank(use_rollout_scores, root.theft_policy),
+            n.rollout_score,
+            n.has_rollout_score(),
+            n.has_choice_lookahead(),
+            n.potion_count,
+            n.explicit_potion_count,
+            n.optional_paid_potion_count,
+            n.used_potion_slot_mask,
+            n.potion_strategic_cost,
+            n.forced_used_mask,
+        )
     }
 
-    #[inline(always)]
-    fn potion_count(&self, id: NodeId) -> u8 {
-        self.get(id).potion_count
+    fn potion_count(&self, id: NodeId, root: &RootEvalBaseline) -> u8 {
+        let n = self.get(id);
+        potion_bucket_count(
+            root,
+            n.potion_count,
+            n.optional_paid_potion_count,
+            n.explicit_potion_count,
+            n.forced_used_mask,
+        )
     }
 
-    #[inline(always)]
     fn outcome_rank(&self, id: NodeId, root: &RootEvalBaseline, use_rollout: bool) -> u16 {
         self.get(id).outcome_rank(use_rollout, root.theft_policy)
     }
 
-    #[inline(always)]
     fn explicit_potion_count(&self, id: NodeId) -> u8 {
         self.get(id).explicit_potion_count
     }
 
-    #[inline(always)]
     fn beam_score(&self, id: NodeId, use_rollout_scores: bool) -> f64 {
         let n = self.get(id);
         if use_rollout_scores {
@@ -390,8 +425,7 @@ impl PruneSource for NodeArena {
         }
     }
 
-    #[inline(always)]
-    fn tie_break_fields(&self, id: NodeId) -> (i16, i32, bool, f64, crate::hash::StateHash) {
+    fn tie_break_fields(&self, id: NodeId) -> TieBreakFields {
         let n = self.get(id);
         (
             n.fast_eval.cumulative_hp_lost,
@@ -403,24 +437,25 @@ impl PruneSource for NodeArena {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct SignatureGroup {
+    selected: u8,
+    lane_len: u8,
+    lane_best: [usize; 3],
+}
+
 #[derive(Clone, Debug, Default)]
 struct BucketPruneScratch {
     nodes: Vec<NodeId>,
     out: Vec<(f64, NodeId)>,
-    marks: Vec<u8>,
-    unmarked: Vec<usize>,
-    heap: Vec<usize>,
-    heap_fast: Vec<(i64, f64, u32)>,
-    heap_f64: Vec<(f64, u32)>,
-    selected_rows: Vec<ParetoRow>,
     keys: Vec<PruneKey>,
-    state_hashes: Vec<crate::hash::StateHash>,
-    survival_keys: Vec<i64>,
-    tempo_keys: Vec<i64>,
-    setup_keys: Vec<i64>,
-    optionality_keys: Vec<i64>,
-    aux_scores: Vec<f64>,
-    order: Vec<(f64, u32)>,
+    order: Vec<usize>,
+    marks: Vec<u8>,
+    signature_groups: HashMap<u64, usize>,
+    group_for: Vec<usize>,
+    groups: Vec<SignatureGroup>,
+    selected: Vec<usize>,
+    lane_order: Vec<usize>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -572,8 +607,8 @@ impl ClosureCertificate {
             return i32::MAX;
         }
         let headroom = (player_max_hp - player_hp).max(0);
-        let post_heal =
-            self.post_combat_relic_heal.unconditional_heal.max(0) + self.post_combat_relic_heal.wounded_heal.max(0);
+        let post_heal = self.post_combat_relic_heal.unconditional_heal.max(0)
+            + self.post_combat_relic_heal.wounded_heal.max(0);
         (self.max_in_combat_heal.saturating_add(post_heal)).min(headroom + post_heal)
     }
 }
@@ -621,7 +656,11 @@ impl PrimaryIncumbentTable {
         self.fast_zero_potion_deficit.load(Ordering::Relaxed)
     }
 
-    pub fn tighten(&self, bucket: PrimaryIncumbentBucket, candidate: PrimarySearchIncumbent) -> bool {
+    pub fn tighten(
+        &self,
+        bucket: PrimaryIncumbentBucket,
+        candidate: PrimarySearchIncumbent,
+    ) -> bool {
         let mut w = self.bounds.write();
         if let Some(cur) = w.get(&bucket) {
             if candidate.strategic_hp_deficit > cur.strategic_hp_deficit
@@ -1135,7 +1174,9 @@ impl BeamRetentionPolicy {
         let has_explicit_split = potion_free_beam_width.is_some() || potion_beam_width.is_some();
         if candidates.len() <= beam_width && !has_explicit_split {
             selected.extend_from_slice(candidates);
-            selected.sort_unstable_by(|&a, &b| cmp_primary_desc(source, a, b, root, use_rollout_scores));
+            selected.sort_unstable_by(|&a, &b| {
+                cmp_primary_desc(source, a, b, root, use_rollout_scores)
+            });
             return;
         }
 
@@ -1148,7 +1189,9 @@ impl BeamRetentionPolicy {
         if has_explicit_split {
             ranked.clear();
             ranked.extend_from_slice(candidates);
-            ranked.sort_unstable_by(|&a, &b| cmp_primary_desc(source, a, b, root, use_rollout_scores));
+            ranked.sort_unstable_by(|&a, &b| {
+                cmp_primary_desc(source, a, b, root, use_rollout_scores)
+            });
             let free_quota = potion_free_beam_width.unwrap_or(beam_width).min(beam_width);
             let used_quota = potion_beam_width.unwrap_or(beam_width).min(beam_width);
             selected.reserve(beam_width);
@@ -1178,7 +1221,7 @@ impl BeamRetentionPolicy {
             buckets[b].out.clear();
         }
         for &nid in candidates {
-            let b = (source.potion_count(nid) as usize).min(3);
+            let b = (source.potion_count(nid, root) as usize).min(3);
             counts[b] += 1;
             buckets[b].nodes.push(nid);
         }
@@ -1266,7 +1309,8 @@ impl BeamRetentionPolicy {
         }
         // Deterministic canonical order across buckets so subsequent waves are DOP-invariant.
         merged.sort_unstable_by(|&(sa, a), &(sb, b)| {
-            source.outcome_rank(b, root, use_rollout_scores)
+            source
+                .outcome_rank(b, root, use_rollout_scores)
                 .cmp(&source.outcome_rank(a, root, use_rollout_scores))
                 .then_with(|| sb.total_cmp(&sa))
                 .then_with(|| tie_break_deterministic(source, a, b))
@@ -1288,85 +1332,35 @@ fn node_beam_score<S: PruneSource>(source: &S, id: NodeId, use_rollout_scores: b
     source.beam_score(id, use_rollout_scores)
 }
 
+// HotBeamRetention.TieBreakDeterministic compares the low word first.
 #[inline]
-fn tie_break_deterministic<S: PruneSource>(source: &S, a: NodeId, b: NodeId) -> std::cmp::Ordering {
-    let (a_chl, a_ehp, a_hcla, a_cla, a_hash) = source.tie_break_fields(a);
-    let (b_chl, b_ehp, b_hcla, b_cla, b_hash) = source.tie_break_fields(b);
-    a_chl
-        .cmp(&b_chl)
-        .then_with(|| a_ehp.cmp(&b_ehp))
-        .then_with(|| {
-            b_hcla.cmp(&a_hcla).then_with(|| {
-                if a_hcla && b_hcla {
-                    b_cla.total_cmp(&a_cla)
-                } else {
-                    std::cmp::Ordering::Equal
-                }
-            })
-        })
-        .then_with(|| a_hash.cmp(&b_hash))
-        .then_with(|| a.0.cmp(&b.0))
+fn cmp_retention_hash(a: crate::hash::StateHash, b: crate::hash::StateHash) -> std::cmp::Ordering {
+    let (a_hi, a_lo) = a.parts();
+    let (b_hi, b_lo) = b.parts();
+    (a_lo, a_hi).cmp(&(b_lo, b_hi))
 }
 
-#[inline(always)]
-fn cmp_key_tie_break(
-    keys: &[PruneKey],
-    state_hashes: &[crate::hash::StateHash],
-    ia: usize,
-    ib: usize,
-) -> std::cmp::Ordering {
-    let a = &keys[ia];
-    let b = &keys[ib];
-    a.cumulative_hp_lost
-        .cmp(&b.cumulative_hp_lost)
-        .then_with(|| a.enemy_hp.cmp(&b.enemy_hp))
-        .then_with(|| {
-            let ha = a.has_choice_lookahead();
-            let hb = b.has_choice_lookahead();
-            hb.cmp(&ha).then_with(|| {
-                if ha && hb {
-                    b.aux_score.total_cmp(&a.aux_score)
-                } else {
-                    std::cmp::Ordering::Equal
-                }
-            })
-        })
-        .then_with(|| state_hashes[ia].cmp(&state_hashes[ib]))
-        .then_with(|| a.node_id.0.cmp(&b.node_id.0))
-}
+type TieBreakFields = (i16, i32, bool, f64, StateHash);
 
-#[inline(always)]
-fn cmp_key_rank_desc(keys: &[PruneKey], ia: usize, ib: usize) -> std::cmp::Ordering {
-    keys[ib].outcome_rank.cmp(&keys[ia].outcome_rank)
-}
-
-#[inline(always)]
-fn cmp_key_primary_desc(
-    keys: &[PruneKey],
-    state_hashes: &[crate::hash::StateHash],
-    ia: usize,
-    ib: usize,
-) -> std::cmp::Ordering {
-    cmp_key_rank_desc(keys, ia, ib)
-        .then_with(|| keys[ib].primary.total_cmp(&keys[ia].primary))
-        .then_with(|| cmp_key_tie_break(keys, state_hashes, ia, ib))
-}
-
-#[inline(always)]
-fn cmp_key_primary_max(
-    keys: &[PruneKey],
-    state_hashes: &[crate::hash::StateHash],
-    ia: usize,
-    ib: usize,
-) -> std::cmp::Ordering {
-    cmp_key_primary_desc(keys, state_hashes, ib, ia)
+fn cmp_ties(a: TieBreakFields, b: TieBreakFields) -> RankOrder {
+    let (a_loss, a_enemy, a_has, a_choice, a_hash) = a;
+    let (b_loss, b_enemy, b_has, b_choice, b_hash) = b;
+    a_loss
+        .cmp(&b_loss)
+        .then_with(|| a_enemy.cmp(&b_enemy))
+        .then_with(|| compare_sidecar(a_has, b_has, a_choice, b_choice))
+        .then_with(|| cmp_retention_hash(a_hash, b_hash))
 }
 
 #[inline]
+fn tie_break_deterministic<S: PruneSource>(source: &S, a: NodeId, b: NodeId) -> RankOrder {
+    cmp_ties(source.tie_break_fields(a), source.tie_break_fields(b)).then_with(|| a.cmp(&b))
+}
+
+// HotBeamRetention.ComputeNicheQuotas.
 fn compute_niche_quotas(
     rem: usize,
     is_turn_boundary: bool,
-    aggressive_power_commitment: bool,
 ) -> (usize, usize, usize, usize, usize, usize) {
     match rem {
         0 => (0, 0, 0, 0, 0, 0),
@@ -1375,42 +1369,34 @@ fn compute_niche_quotas(
         3 => (1, 1, 0, 1, 0, 0),
         4 => (1, 1, 1, 1, 0, 0),
         5 => (1, 1, 1, 1, 0, 1),
-        _ => {
-            let survival = ((rem * 18 + 50) / 100).max(1);
-            let tempo = ((rem * 15 + 50) / 100).max(1);
-            let setup_pct = if aggressive_power_commitment { 24 } else { 18 };
-            let setup =
-                ((rem * setup_pct + 50) / 100).max(if aggressive_power_commitment { 2 } else { 1 });
-            let niche5_total = ((rem * 14 + 50) / 100).max(1);
-            let optionality = if niche5_total >= 2 {
-                if is_turn_boundary {
-                    ((niche5_total * 35 + 50) / 100).max(1)
-                } else {
-                    (niche5_total / 2).max(1)
-                }
-            } else if is_turn_boundary {
+        _ if is_turn_boundary => {
+            let survival = (rem * 16 / 100).max(1);
+            let tempo = (rem * 13 / 100).max(1);
+            let setup = (rem * 16 / 100).max(1);
+            let niche5 = (rem * 12 / 100).max(1);
+            let optionality = if niche5 >= 2 {
+                ((niche5 * 35 + 50) / 100).max(1)
+            } else {
                 0
-            } else {
-                1
             };
-            let pareto = niche5_total.saturating_sub(optionality);
-            let non_primary = survival + tempo + setup + niche5_total;
-            if non_primary < rem {
-                (rem - non_primary, survival, tempo, setup, optionality, pareto)
-            } else {
-                let p = 1;
-                let mut rest = rem - 1;
-                let s = rest.min(survival).max(usize::from(rest > 0));
-                rest -= s;
-                let su = rest.min(setup);
-                rest -= su;
-                let t = rest.min(tempo);
-                rest -= t;
-                let o = rest.min(optionality);
-                rest -= o;
-                let pa = rest.min(pareto);
-                (p, s, t, su, o, pa)
-            }
+            let primary = (rem - survival - tempo - setup - niche5).max(1);
+            (
+                primary,
+                survival,
+                tempo,
+                setup,
+                optionality,
+                niche5 - optionality,
+            )
+        }
+        _ => {
+            let survival = (rem * 14 / 100).max(1);
+            let tempo = (rem * 11 / 100).max(1);
+            let setup = (rem * 14 / 100).max(1);
+            let optionality = (rem * 10).div_ceil(100).max(rem * 12 / 100);
+            let pareto = if rem >= 10 { (rem * 7 / 100).max(1) } else { 0 };
+            let primary = (rem - survival - tempo - setup - optionality - pareto).max(1);
+            (primary, survival, tempo, setup, optionality, pareto)
         }
     }
 }
@@ -1423,7 +1409,8 @@ fn cmp_primary_desc<S: PruneSource>(
     root: &RootEvalBaseline,
     use_rollout_scores: bool,
 ) -> std::cmp::Ordering {
-    source.outcome_rank(b, root, use_rollout_scores)
+    source
+        .outcome_rank(b, root, use_rollout_scores)
         .cmp(&source.outcome_rank(a, root, use_rollout_scores))
         .then_with(|| {
             let sa = node_beam_score(source, a, use_rollout_scores);
@@ -1504,6 +1491,271 @@ fn allocate_potion_bucket_quotas(
     quotas
 }
 
+#[derive(Clone, Copy)]
+enum RetentionLane {
+    Rollout,
+    Choice,
+    Strategy,
+    Survival,
+    Tempo,
+    Investment,
+    Optionality,
+}
+
+#[derive(Clone, Copy)]
+struct RetentionPolicy {
+    turn_boundary: bool,
+    preserve_theft: bool,
+    growth: bool,
+    relic: bool,
+    forced: bool,
+    require_explicit: bool,
+}
+
+impl RetentionPolicy {
+    fn compare(self, lane: RetentionLane, a: &PruneKey, b: &PruneKey) -> RankOrder {
+        let theft = || {
+            if self.preserve_theft {
+                a.theft_cmp(b)
+            } else {
+                RankOrder::Equal
+            }
+        };
+        let primary = || b.primary.total_cmp(&a.primary).then_with(|| a.tie_cmp(b));
+        match lane {
+            RetentionLane::Rollout => b
+                .rank
+                .cmp(&a.rank)
+                .then_with(|| compare_sidecar(a.has_rollout, b.has_rollout, a.aux, b.aux))
+                .then_with(theft)
+                .then_with(primary),
+            RetentionLane::Choice => compare_sidecar(a.has_choice, b.has_choice, a.aux, b.aux)
+                .then_with(theft)
+                .then_with(primary),
+            _ => a
+                .death_saves
+                .cmp(&b.death_saves)
+                .then_with(|| b.rank.cmp(&a.rank))
+                .then_with(theft)
+                .then_with(|| match lane {
+                    RetentionLane::Strategy => {
+                        let credit = |k: &PruneKey| k.growth_credit + k.relic.hp_credit;
+                        let count = |k: &PruneKey| k.growth_count + k.relic.satisfied_priority;
+                        credit(b)
+                            .cmp(&credit(a))
+                            .then_with(|| count(b).cmp(&count(a)))
+                            .then_with(|| a.relic.distance.cmp(&b.relic.distance))
+                            .then_with(|| a.loss_centi.cmp(&b.loss_centi))
+                    }
+                    RetentionLane::Survival => {
+                        let loss = |k: &PruneKey| {
+                            let credit = if self.growth || self.relic {
+                                k.growth_credit + k.relic.total_hp_credit()
+                            } else {
+                                0
+                            };
+                            k.loss_centi - credit * weights::HP_FIXED_SCALE
+                        };
+                        let defense = |k: &PruneKey| i32::from(k.player_hp) + i32::from(k.defense);
+                        loss(a)
+                            .cmp(&loss(b))
+                            .then_with(|| defense(b).cmp(&defense(a)))
+                            .then_with(|| b.player_hp.cmp(&a.player_hp))
+                            .then_with(|| a.enemy_hp.cmp(&b.enemy_hp))
+                    }
+                    RetentionLane::Tempo => a
+                        .enemies
+                        .cmp(&b.enemies)
+                        .then_with(|| a.enemy_hp.cmp(&b.enemy_hp))
+                        .then_with(|| a.loss_centi.cmp(&b.loss_centi)),
+                    RetentionLane::Investment => b
+                        .investment()
+                        .cmp(&a.investment())
+                        .then_with(|| a.loss_centi.cmp(&b.loss_centi))
+                        .then_with(|| b.setup.cmp(&a.setup)),
+                    RetentionLane::Optionality => {
+                        let combo = || {
+                            if self.turn_boundary {
+                                RankOrder::Equal
+                            } else {
+                                b.combo().cmp(&a.combo())
+                            }
+                        };
+                        combo()
+                            .then_with(|| b.optionality.cmp(&a.optionality))
+                            .then_with(|| b.investment().cmp(&a.investment()))
+                            .then_with(|| a.loss_centi.cmp(&b.loss_centi))
+                    }
+                    _ => unreachable!(),
+                })
+                .then_with(primary),
+        }
+    }
+
+    fn dominates(self, a: &PruneKey, b: &PruneKey) -> bool {
+        if a.rank < b.rank
+            || a.death_saves > b.death_saves
+            || a.loss_centi > b.loss_centi
+            || a.player_hp < b.player_hp
+            || a.defense < b.defense
+            || a.enemy_hp > b.enemy_hp
+            || a.enemies > b.enemies
+            || a.setup < b.setup
+            || a.board < b.board
+            || a.dark < b.dark
+            || a.poison_doom < b.poison_doom
+            || a.optionality < b.optionality
+            || a.playable < b.playable
+            || a.optional_paid > b.optional_paid
+            || a.potion_cost > b.potion_cost
+            || a.primary < b.primary
+        {
+            return false;
+        }
+        let mut strictly_better = false;
+        if self.preserve_theft {
+            let a_stolen = if a.theft_lost {
+                a.outstanding_stolen
+            } else {
+                0
+            };
+            let b_stolen = if b.theft_lost {
+                b.outstanding_stolen
+            } else {
+                0
+            };
+            if a.theft_lost > b.theft_lost
+                || a.forfeits_gold > b.forfeits_gold
+                || a_stolen > b_stolen
+                || a.outstanding_stolen > b.outstanding_stolen
+            {
+                return false;
+            }
+            strictly_better |= a.theft_lost < b.theft_lost
+                || a.forfeits_gold < b.forfeits_gold
+                || a_stolen < b_stolen;
+        }
+        if self.forced {
+            if (a.forced_match_mask & b.forced_match_mask) != b.forced_match_mask {
+                return false;
+            }
+            strictly_better |= a.forced_match_mask != b.forced_match_mask;
+        }
+        if self.require_explicit {
+            if b.explicit_potions > 0 && a.explicit_potions == 0 {
+                return false;
+            }
+            strictly_better |= a.explicit_potions > 0 && b.explicit_potions == 0;
+        }
+        if self.growth {
+            if a.growth_credit < b.growth_credit || a.growth_count < b.growth_count {
+                return false;
+            }
+            strictly_better |= a.growth_credit > b.growth_credit || a.growth_count > b.growth_count;
+        }
+        if self.relic {
+            if (a.relic.satisfied_mask & b.relic.satisfied_mask) != b.relic.satisfied_mask
+                || a.relic.total_hp_credit() < b.relic.total_hp_credit()
+                || a.relic.satisfied_priority < b.relic.satisfied_priority
+                || a.relic.distance > b.relic.distance
+            {
+                return false;
+            }
+            strictly_better |= a.relic.satisfied_mask != b.relic.satisfied_mask
+                || a.relic.total_hp_credit() > b.relic.total_hp_credit()
+                || a.relic.satisfied_priority > b.relic.satisfied_priority
+                || a.relic.distance < b.relic.distance;
+        }
+        strictly_better
+            || a.death_saves < b.death_saves
+            || a.loss_centi < b.loss_centi
+            || a.player_hp > b.player_hp
+            || a.defense > b.defense
+            || a.enemy_hp < b.enemy_hp
+            || a.enemies < b.enemies
+            || a.setup > b.setup
+            || a.board > b.board
+            || a.dark > b.dark
+            || a.poison_doom > b.poison_doom
+            || a.optionality > b.optionality
+            || a.playable > b.playable
+            || a.optional_paid < b.optional_paid
+            || a.potion_cost < b.potion_cost
+            || a.primary > b.primary
+    }
+}
+
+impl BucketPruneScratch {
+    fn select(&mut self, i: usize) {
+        self.marks[i] = 1;
+        self.selected.push(i);
+        self.groups[self.group_for[i]].selected += 1;
+    }
+
+    fn available(&self, i: usize, cap: u8) -> bool {
+        self.groups[self.group_for[i]].selected < cap
+    }
+
+    // HotBeamRetention.SelectTopKUnmarked. A niche and its Pareto runners-up share
+    // the remaining seats for each signature. A partial sort is enough after filtering.
+    fn select_lane(
+        &mut self,
+        seats: usize,
+        extras: usize,
+        cap: u8,
+        cmp: impl Fn(&PruneKey, &PruneKey) -> RankOrder,
+    ) -> SmallVec<[usize; PER_NICHE_PARETO_TOP_K]> {
+        let limit = seats + extras;
+        if limit == 0 {
+            return SmallVec::new();
+        }
+        for group in &mut self.groups {
+            group.lane_len = 0;
+        }
+        for (i, &mark) in self.marks.iter().enumerate() {
+            if mark != 0 {
+                continue;
+            }
+            let group = &mut self.groups[self.group_for[i]];
+            let room = cap - group.selected;
+            if room == 0 {
+                continue;
+            }
+            let len = usize::from(group.lane_len);
+            if group.lane_len < room {
+                group.lane_best[len] = i;
+                group.lane_len += 1;
+            } else {
+                let group_best = &mut group.lane_best[..len];
+                let worst = group_best
+                    .iter_mut()
+                    .max_by(|a, b| cmp(&self.keys[**a], &self.keys[**b]))
+                    .unwrap();
+                if cmp(&self.keys[i], &self.keys[*worst]).is_lt() {
+                    *worst = i;
+                }
+            }
+        }
+        self.lane_order.clear();
+        self.lane_order.extend(
+            self.groups
+                .iter()
+                .flat_map(|g| g.lane_best[..usize::from(g.lane_len)].iter().copied()),
+        );
+        let compare = |&a: &usize, &b: &usize| cmp(&self.keys[a], &self.keys[b]);
+        if self.lane_order.len() > limit {
+            self.lane_order.select_nth_unstable_by(limit, compare);
+            self.lane_order.truncate(limit);
+        }
+        self.lane_order.sort_unstable_by(compare);
+        let picked = seats.min(self.lane_order.len());
+        for pos in 0..picked {
+            self.select(self.lane_order[pos]);
+        }
+        self.lane_order[picked..].iter().copied().collect()
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn select_from_potion_bucket_scratch<S: PruneSource>(
     source: &S,
@@ -1512,1346 +1764,299 @@ fn select_from_potion_bucket_scratch<S: PruneSource>(
     bucket_index: usize,
     root: &RootEvalBaseline,
     second_rank_band: bool,
-    aggressive_power_commitment: bool,
+    _aggressive_power_commitment: bool,
     prefer_potion_buckets: bool,
     is_turn_boundary: bool,
     use_rollout_scores: bool,
     pool: Option<&rayon::ThreadPool>,
 ) {
-    let BucketPruneScratch {
-        nodes: bucket_nodes,
-        out,
-        marks,
-        unmarked,
-        heap,
-        heap_fast,
-        heap_f64,
-        selected_rows,
-        keys,
-        state_hashes,
-        survival_keys,
-        tempo_keys,
-        setup_keys,
-        optionality_keys,
-        aux_scores,
-        order,
-    } = bucket;
-    out.clear();
-    let count = bucket_nodes.len();
+    use rayon::prelude::*;
+    bucket.out.clear();
+    let count = bucket.nodes.len();
     if count <= quota {
-        out.reserve(count);
-        for &nid in bucket_nodes.iter() {
-            out.push((source.beam_score(nid, use_rollout_scores), nid));
-        }
+        bucket.out.extend(
+            bucket
+                .nodes
+                .iter()
+                .map(|&id| (source.beam_score(id, use_rollout_scores), id)),
+        );
         return;
     }
 
-    keys.clear();
-    state_hashes.clear();
-    survival_keys.clear();
-    tempo_keys.clear();
-    setup_keys.clear();
-    optionality_keys.clear();
-    aux_scores.clear();
-    order.clear();
-    keys.reserve(count);
-    state_hashes.reserve(count);
-    survival_keys.reserve(count);
-    tempo_keys.reserve(count);
-    setup_keys.reserve(count);
-    optionality_keys.reserve(count);
-    aux_scores.reserve(count);
-    order.reserve(count);
-
-    let check_sig = bucket_index >= 1 && quota >= 6;
-    let sig0 = if check_sig {
-        let (k0, ..) = source.build_prune_entry(bucket_nodes[0], root, use_rollout_scores);
-        (
-            k0.used_potion_slot_mask,
-            k0.potion_cost,
-            k0.explicit_potion_count,
-            k0.forced_used_mask,
-        )
+    bucket.keys.clear();
+    let key_for = |&id: &NodeId| source.build_prune_entry(id, root, use_rollout_scores);
+    if let Some(pool) = pool.filter(|_| count >= 1024) {
+        pool.install(|| {
+            bucket
+                .nodes
+                .par_iter()
+                .map(key_for)
+                .collect_into_vec(&mut bucket.keys)
+        });
     } else {
-        (0, 0, 0, 0)
+        bucket.keys.extend(bucket.nodes.iter().map(key_for));
+    }
+    bucket.order.clear();
+    bucket.order.extend(0..count);
+    bucket
+        .order
+        .sort_unstable_by(|&a, &b| bucket.keys[a].primary_cmp(&bucket.keys[b]));
+    bucket.marks.clear();
+    bucket.marks.resize(count, 0);
+    bucket.selected.clear();
+    bucket.signature_groups.clear();
+    bucket.group_for.clear();
+    bucket.groups.clear();
+    for key in &bucket.keys {
+        let group = *bucket
+            .signature_groups
+            .entry(key.signature)
+            .or_insert_with(|| {
+                bucket.groups.push(SignatureGroup::default());
+                bucket.groups.len() - 1
+            });
+        bucket.group_for.push(group);
+    }
+
+    let cap = if is_turn_boundary { 2 } else { 3 };
+    let policy = RetentionPolicy {
+        turn_boundary: is_turn_boundary,
+        preserve_theft: root.theft_policy == SolverTheftPolicy::PreserveResources,
+        growth: !root.ignore_long_term_rewards && root.effective_has_growth_targets,
+        relic: !root.active_relic_targets.is_empty(),
+        forced: root.all_forced_potion_mask != 0,
+        require_explicit: root.initial_player_max_hp > 0
+            && root.effective_potion_policy == SolverPotionPolicy::RequireAtLeastOne,
     };
 
-    let (all_fast_exact, all_same_sig) = if let Some(pool) = pool.filter(|_| count >= 1024) {
-        let k_uninit = &mut keys.spare_capacity_mut()[..count];
-        let sh_uninit = &mut state_hashes.spare_capacity_mut()[..count];
-        let s_uninit = &mut survival_keys.spare_capacity_mut()[..count];
-        let t_uninit = &mut tempo_keys.spare_capacity_mut()[..count];
-        let su_uninit = &mut setup_keys.spare_capacity_mut()[..count];
-        let o_uninit = &mut optionality_keys.spare_capacity_mut()[..count];
-        let a_uninit = &mut aux_scores.spare_capacity_mut()[..count];
-        let ord_uninit = &mut order.spare_capacity_mut()[..count];
-        let fast_exact_flag = AtomicBool::new(true);
-        let fast_exact_ref = &fast_exact_flag;
-        let same_sig_flag = AtomicBool::new(true);
-        let same_sig_ref = &same_sig_flag;
-        let chunk_len = ((count + 15) / 16).max(64);
-        let mut chunk_iter = k_uninit
-            .chunks_mut(chunk_len)
-            .zip(sh_uninit.chunks_mut(chunk_len))
-            .zip(
-                s_uninit
-                    .chunks_mut(chunk_len)
-                    .zip(t_uninit.chunks_mut(chunk_len)),
-            )
-            .zip(
-                su_uninit
-                    .chunks_mut(chunk_len)
-                    .zip(o_uninit.chunks_mut(chunk_len)),
-            )
-            .zip(
-                a_uninit
-                    .chunks_mut(chunk_len)
-                    .zip(ord_uninit.chunks_mut(chunk_len)),
-            )
-            .zip(bucket_nodes.chunks(chunk_len));
-        let chunk0 = chunk_iter.next();
-        pool.scope(|scope| {
-            let mut offset = chunk0.as_ref().map_or(0, |(_, n)| n.len());
-            for (
-                ((((k_chunk, sh_chunk), (s_chunk, t_chunk)), (su_chunk, o_chunk)), (a_chunk, ord_chunk)),
-                n_chunk,
-            ) in chunk_iter
-            {
-                let start = offset;
-                offset += k_chunk.len();
-                scope.spawn(move |_| {
-                    let mut local_fast = true;
-                    let mut local_same_sig = true;
-                    for j in 0..k_chunk.len() {
-                        let (k, s, t, su, o, a, sh) =
-                            source.build_prune_entry(n_chunk[j], root, use_rollout_scores);
-                        local_fast &= (k.flags & PRUNE_FLAG_FAST_EXACT) != 0;
-                        if check_sig {
-                            let sig = (
-                                k.used_potion_slot_mask,
-                                k.potion_cost,
-                                k.explicit_potion_count,
-                                k.forced_used_mask,
-                            );
-                            local_same_sig &= sig == sig0;
-                        }
-                        let ord_val = (k.primary, (start + j) as u32);
-                        k_chunk[j].write(k);
-                        sh_chunk[j].write(sh);
-                        s_chunk[j].write(s);
-                        t_chunk[j].write(t);
-                        su_chunk[j].write(su);
-                        o_chunk[j].write(o);
-                        a_chunk[j].write(a);
-                        ord_chunk[j].write(ord_val);
-                    }
-                    if !local_fast {
-                        fast_exact_ref.store(false, Ordering::Relaxed);
-                    }
-                    if check_sig && !local_same_sig {
-                        same_sig_ref.store(false, Ordering::Relaxed);
-                    }
-                });
-            }
-            if let Some((
-                ((((k_chunk, sh_chunk), (s_chunk, t_chunk)), (su_chunk, o_chunk)), (a_chunk, ord_chunk)),
-                n_chunk,
-            )) = chunk0
-            {
-                let mut local_fast = true;
-                let mut local_same_sig = true;
-                for j in 0..k_chunk.len() {
-                    let (k, s, t, su, o, a, sh) =
-                        source.build_prune_entry(n_chunk[j], root, use_rollout_scores);
-                    local_fast &= (k.flags & PRUNE_FLAG_FAST_EXACT) != 0;
-                    if check_sig {
-                        let sig = (
-                            k.used_potion_slot_mask,
-                            k.potion_cost,
-                            k.explicit_potion_count,
-                            k.forced_used_mask,
-                        );
-                        local_same_sig &= sig == sig0;
-                    }
-                    let ord_val = (k.primary, j as u32);
-                    k_chunk[j].write(k);
-                    sh_chunk[j].write(sh);
-                    s_chunk[j].write(s);
-                    t_chunk[j].write(t);
-                    su_chunk[j].write(su);
-                    o_chunk[j].write(o);
-                    a_chunk[j].write(a);
-                    ord_chunk[j].write(ord_val);
-                }
-                if !local_fast {
-                    fast_exact_ref.store(false, Ordering::Relaxed);
-                }
-                if check_sig && !local_same_sig {
-                    same_sig_ref.store(false, Ordering::Relaxed);
-                }
-            }
-        });
-        // SAFETY: Disjoint chunks initialized all `0..count` elements inside `pool.scope`.
-        unsafe {
-            keys.set_len(count);
-            state_hashes.set_len(count);
-            survival_keys.set_len(count);
-            tempo_keys.set_len(count);
-            setup_keys.set_len(count);
-            optionality_keys.set_len(count);
-            aux_scores.set_len(count);
-            order.set_len(count);
-        }
-        (
-            fast_exact_flag.load(Ordering::Relaxed),
-            check_sig && same_sig_flag.load(Ordering::Relaxed),
-        )
-    } else {
-        let mut all_fast = true;
-        let mut same_sig = check_sig;
-        for (i, &nid) in bucket_nodes.iter().enumerate() {
-            let (k, s, t, su, o, a, sh) = source.build_prune_entry(nid, root, use_rollout_scores);
-            all_fast &= k.fast_keys_exact();
-            if same_sig {
-                let sig = (
-                    k.used_potion_slot_mask,
-                    k.potion_cost,
-                    k.explicit_potion_count,
-                    k.forced_used_mask,
-                );
-                same_sig &= sig == sig0;
-            }
-            order.push((k.primary, i as u32));
-            keys.push(k);
-            state_hashes.push(sh);
-            survival_keys.push(s);
-            tempo_keys.push(t);
-            setup_keys.push(su);
-            optionality_keys.push(o);
-            aux_scores.push(a);
-        }
-        (all_fast, same_sig)
-    };
-    #[inline(always)]
-    fn cmp_order_entry(
-        (_, ia): (f64, u32),
-        (_, ib): (f64, u32),
-        keys: &[PruneKey],
-        state_hashes: &[crate::hash::StateHash],
-    ) -> std::cmp::Ordering {
-        cmp_key_primary_desc(keys, state_hashes, ia as usize, ib as usize)
-    }
-    let fast_partial = (bucket_index == 0 || quota < 6 || all_same_sig)
-        && root.all_forced_potion_mask == 0
-        && (root.ignore_long_term_rewards
-            || (root.effective_growth_budgets.is_zero() && root.active_relic_targets.is_empty()))
-        && !second_rank_band;
-    let prefix_len =
-        (quota + PER_NICHE_PARETO_TOP_K + (quota / 8) + usize::from(check_sig)).min(count);
-    if fast_partial && count > prefix_len * 2 {
-        order.select_nth_unstable_by(prefix_len - 1, |&a, &b| {
-            cmp_order_entry(a, b, keys, state_hashes)
-        });
-        order[..prefix_len].sort_unstable_by(|&a, &b| cmp_order_entry(a, b, keys, state_hashes));
-    } else {
-        order.sort_unstable_by(|&a, &b| cmp_order_entry(a, b, keys, state_hashes));
-    }
-
-    // 0 = unselected, 1 = selected into `out`, 2 = queued in full-pool Pareto candidate set
-    marks.clear();
-    marks.resize(count, 0);
-    let mut selected_in_bucket = 0usize;
-
-    // 0a. Forced potion leader
-    if root.all_forced_potion_mask != 0 && selected_in_bucket < quota {
-        if let Some((_, &(_, idx_u32))) = order.iter().enumerate().max_by(|&(ra, &(_, ia_u32)), &(rb, &(_, ib_u32))| {
-            let ia = ia_u32 as usize;
-            let ib = ib_u32 as usize;
-            keys[ia]
-                .forced_match_count
-                .cmp(&keys[ib].forced_match_count)
-                .then_with(|| cmp_key_primary_max(keys, state_hashes, ia, ib))
-                .then_with(|| rb.cmp(&ra))
-        }) {
-            let idx = idx_u32 as usize;
-            marks[idx] = 1;
-            out.push((keys[idx].primary, keys[idx].node_id));
-            selected_in_bucket += 1;
-        }
-    }
-
-    // 0b. Long-term growth / relic strategy leader
-    if !root.ignore_long_term_rewards
-        && (!root.effective_growth_budgets.is_zero() || !root.active_relic_targets.is_empty())
-        && selected_in_bucket < quota
-    {
-        if let Some((_, &(_, idx_u32))) = order
-            .iter()
-            .enumerate()
-            .filter(|&(_, &(_, i_u32))| marks[i_u32 as usize] == 0)
-            .max_by(|&(ra, &(_, ia_u32)), &(rb, &(_, ib_u32))| {
-                let ia = ia_u32 as usize;
-                let ib = ib_u32 as usize;
-                keys[ia]
-                    .strategic_hp_credit
-                    .cmp(&keys[ib].strategic_hp_credit)
-                    .then_with(|| {
-                        keys[ia]
-                            .strategy_goal_count
-                            .cmp(&keys[ib].strategy_goal_count)
-                    })
-                    .then_with(|| cmp_key_primary_max(keys, state_hashes, ia, ib))
-                    .then_with(|| rb.cmp(&ra))
-            })
-        {
-            let idx = idx_u32 as usize;
-            marks[idx] = 1;
-            out.push((keys[idx].primary, keys[idx].node_id));
-            selected_in_bucket += 1;
-        }
-    }
-
-    // 0c. Non-starving potion-signature diversity inside potion buckets (b >= 1)
-    if check_sig && selected_in_bucket < quota {
-        if all_same_sig {
-            for &(_, i_u32) in order.iter() {
-                let i = i_u32 as usize;
-                if marks[i] == 0 {
-                    let k = &keys[i];
-                    marks[i] = 1;
-                    out.push((k.primary, k.node_id));
-                    selected_in_bucket += 1;
-                    break;
-                }
-            }
-        } else {
-            let pct_cap = if prefer_potion_buckets {
-                (quota * 25) / 100
-            } else {
-                (quota * 15) / 100
-            };
-            let diversity_cap = 16usize
-                .min(pct_cap.min(quota.saturating_sub(5)).max(1))
-                .min(quota - selected_in_bucket);
-
-            let mut seen_sigs: SmallVec<[(u16, i16, u8, u64); 16]> = SmallVec::new();
-            let mut div_added = 0usize;
-            for &(_, i_u32) in order.iter() {
-                let i = i_u32 as usize;
-                if div_added >= diversity_cap || seen_sigs.len() >= 16 {
-                    break;
-                }
-                if marks[i] != 0 {
-                    continue;
-                }
-                let k = &keys[i];
-                let sig = (
-                    k.used_potion_slot_mask,
-                    k.potion_cost,
-                    k.explicit_potion_count,
-                    k.forced_used_mask,
-                );
-                if !seen_sigs.contains(&sig) {
-                    seen_sigs.push(sig);
-                    marks[i] = 1;
-                    out.push((k.primary, k.node_id));
-                    selected_in_bucket += 1;
-                    div_added += 1;
-                }
-            }
-            if quota >= 16 && seen_sigs.len() > 1 && div_added < diversity_cap {
-                for target_sig in seen_sigs {
-                    if div_added >= diversity_cap || selected_in_bucket >= quota {
-                        break;
-                    }
-                    for &(_, i_u32) in order.iter() {
-                        let i = i_u32 as usize;
-                        if marks[i] != 0 {
-                            continue;
-                        }
-                        let k = &keys[i];
-                        let sig = (
-                            k.used_potion_slot_mask,
-                            k.potion_cost,
-                            k.explicit_potion_count,
-                            k.forced_used_mask,
-                        );
-                        if sig == target_sig {
-                            marks[i] = 1;
-                            out.push((k.primary, k.node_id));
-                            selected_in_bucket += 1;
-                            div_added += 1;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let rem = quota.saturating_sub(selected_in_bucket);
-    if rem == 0 {
-        return;
-    }
-
-    // 1. 5 MAP-Elites niche quotas + Niche 5b true full-pool Pareto
-    let (primary_q, survival_q, tempo_q, setup_q, optionality_q, pareto_q) =
-        compute_niche_quotas(rem, is_turn_boundary, aggressive_power_commitment);
-
-    let mut niche_pareto = [[0usize; PER_NICHE_PARETO_TOP_K]; NICHE_SLOT_COUNT];
-    let mut niche_pareto_counts = [0usize; NICHE_SLOT_COUNT];
-
-    #[inline(always)]
-    fn cmp_pure_rollout(
-        keys: &[PruneKey],
-        state_hashes: &[crate::hash::StateHash],
-        ia: usize,
-        ib: usize,
-    ) -> std::cmp::Ordering {
-        let a = &keys[ia];
-        let b = &keys[ib];
-        let ha = a.has_rollout_score();
-        let hb = b.has_rollout_score();
-        cmp_key_rank_desc(keys, ia, ib)
-            .then_with(|| hb.cmp(&ha))
-            .then_with(|| {
-                if ha && hb {
-                    b.aux_score.total_cmp(&a.aux_score)
-                } else {
-                    std::cmp::Ordering::Equal
-                }
-            })
-            .then_with(|| cmp_key_primary_desc(keys, state_hashes, ia, ib))
-    }
-
-    #[inline(always)]
-    fn cmp_choice_lookahead(
-        keys: &[PruneKey],
-        state_hashes: &[crate::hash::StateHash],
-        ia: usize,
-        ib: usize,
-    ) -> std::cmp::Ordering {
-        let a = &keys[ia];
-        let b = &keys[ib];
-        let ha = a.has_choice_lookahead();
-        let hb = b.has_choice_lookahead();
-        cmp_key_rank_desc(keys, ia, ib)
-            .then_with(|| hb.cmp(&ha))
-            .then_with(|| {
-                if ha && hb {
-                    b.aux_score.total_cmp(&a.aux_score)
-                } else {
-                    std::cmp::Ordering::Equal
-                }
-            })
-            .then_with(|| cmp_key_primary_desc(keys, state_hashes, ia, ib))
-    }
-
-    #[inline(always)]
-    fn cmp_survival(
-        keys: &[PruneKey],
-        state_hashes: &[crate::hash::StateHash],
-        ia: usize,
-        ib: usize,
-    ) -> std::cmp::Ordering {
-        let a = &keys[ia];
-        let b = &keys[ib];
-        a.death_save_use_count
-            .cmp(&b.death_save_use_count)
-            .then_with(|| cmp_key_rank_desc(keys, ia, ib))
-            .then_with(|| a.effective_hp_loss.cmp(&b.effective_hp_loss))
-            .then_with(|| b.total_defense_hp.cmp(&a.total_defense_hp))
-            .then_with(|| b.best_hp.cmp(&a.best_hp))
-            .then_with(|| a.enemy_hp.cmp(&b.enemy_hp))
-            .then_with(|| cmp_key_primary_desc(keys, state_hashes, ia, ib))
-    }
-
-    #[inline(always)]
-    fn cmp_tempo(
-        keys: &[PruneKey],
-        state_hashes: &[crate::hash::StateHash],
-        ia: usize,
-        ib: usize,
-    ) -> std::cmp::Ordering {
-        let a = &keys[ia];
-        let b = &keys[ib];
-        cmp_key_rank_desc(keys, ia, ib)
-            .then_with(|| a.rem_enemies.cmp(&b.rem_enemies))
-            .then_with(|| a.enemy_hp.cmp(&b.enemy_hp))
-            .then_with(|| a.effective_hp_loss.cmp(&b.effective_hp_loss))
-            .then_with(|| cmp_key_primary_desc(keys, state_hashes, ia, ib))
-    }
-
-    #[inline(always)]
-    fn cmp_setup(
-        keys: &[PruneKey],
-        state_hashes: &[crate::hash::StateHash],
-        ia: usize,
-        ib: usize,
-    ) -> std::cmp::Ordering {
-        let a = &keys[ia];
-        let b = &keys[ib];
-        cmp_key_rank_desc(keys, ia, ib)
-            .then_with(|| b.board_investment.cmp(&a.board_investment))
-            .then_with(|| a.effective_hp_loss.cmp(&b.effective_hp_loss))
-            .then_with(|| b.setup_score.cmp(&a.setup_score))
-            .then_with(|| cmp_key_primary_desc(keys, state_hashes, ia, ib))
-    }
-
-    #[inline(always)]
-    fn cmp_optionality(
-        keys: &[PruneKey],
-        state_hashes: &[crate::hash::StateHash],
-        ia: usize,
-        ib: usize,
-    ) -> std::cmp::Ordering {
-        let a = &keys[ia];
-        let b = &keys[ib];
-        cmp_key_rank_desc(keys, ia, ib)
-            .then_with(|| b.optionality_score.cmp(&a.optionality_score))
-            .then_with(|| b.board_investment.cmp(&a.board_investment))
-            .then_with(|| a.effective_hp_loss.cmp(&b.effective_hp_loss))
-            .then_with(|| cmp_key_primary_desc(keys, state_hashes, ia, ib))
-    }
-
-    #[inline(always)]
-    #[allow(clippy::too_many_arguments)]
-    fn record_niche_selected<I>(
-        ordered_indices: I,
-        total_len: usize,
-        keys: &[PruneKey],
-        marks: &mut [u8],
-        take: usize,
-        pareto_extra: usize,
-        out: &mut Vec<(f64, NodeId)>,
-        pareto_out: &mut [usize; PER_NICHE_PARETO_TOP_K],
-        pareto_count_out: &mut usize,
-    ) -> usize
-    where
-        I: Iterator<Item = usize>,
-    {
-        let added = take.min(total_len);
-        let extra = pareto_extra.min(total_len.saturating_sub(added));
-        let mut iter = ordered_indices;
-        for idx in iter.by_ref().take(added) {
-            if marks[idx] == 0 {
-                marks[idx] = 1;
-                out.push((keys[idx].primary, keys[idx].node_id));
-            }
-        }
-        let mut p_cnt = 0usize;
-        for idx in iter.take(extra) {
-            pareto_out[p_cnt] = idx;
-            p_cnt += 1;
-        }
-        *pareto_count_out = p_cnt;
-        added
-    }
-
-    // O(N log K) bounded heap top-K selection over contiguous `PruneKey`s (fallback when !all_fast_exact)
-    #[inline]
-    #[allow(clippy::too_many_arguments)]
-    fn pick_top_k_niche<F>(
-        keys: &[PruneKey],
-        state_hashes: &[crate::hash::StateHash],
-        marks: &mut [u8],
-        heap: &mut Vec<usize>,
-        take: usize,
-        pareto_extra: usize,
-        out: &mut Vec<(f64, NodeId)>,
-        pareto_out: &mut [usize; PER_NICHE_PARETO_TOP_K],
-        pareto_count_out: &mut usize,
-        cmp_better: F,
-    ) -> usize
-    where
-        F: Fn(&[PruneKey], &[crate::hash::StateHash], usize, usize) -> std::cmp::Ordering,
-    {
-        *pareto_count_out = 0;
-        let total_k = take + pareto_extra;
-        if total_k == 0 {
-            return 0;
-        }
-        heap.clear();
-        for i in 0..keys.len() {
-            if marks[i] != 0 {
-                continue;
-            }
-            if heap.len() < total_k {
-                let mut pos = heap.len();
-                heap.push(i);
-                while pos > 0 {
-                    let parent = (pos - 1) >> 1;
-                    let p_idx = heap[parent];
-                    if cmp_better(keys, state_hashes, p_idx, i).is_lt() {
-                        heap[pos] = p_idx;
-                        pos = parent;
-                    } else {
-                        break;
-                    }
-                }
-                heap[pos] = i;
-            } else {
-                let w_idx = heap[0];
-                if cmp_better(keys, state_hashes, i, w_idx).is_lt() {
-                    let mut pos = 0;
-                    let len = heap.len();
-                    loop {
-                        let left = (pos << 1) + 1;
-                        if left >= len {
-                            break;
-                        }
-                        let right = left + 1;
-                        let worst_child = if right < len
-                            && cmp_better(keys, state_hashes, heap[left], heap[right]).is_lt()
-                        {
-                            right
-                        } else {
-                            left
-                        };
-                        let wc_idx = heap[worst_child];
-                        if cmp_better(keys, state_hashes, i, wc_idx).is_lt() {
-                            heap[pos] = wc_idx;
-                            pos = worst_child;
-                        } else {
-                            break;
-                        }
-                    }
-                    heap[pos] = i;
-                }
-            }
-        }
-        if heap.is_empty() {
-            return 0;
-        }
-        heap.sort_unstable_by(|&a, &b| cmp_better(keys, state_hashes, a, b));
-        record_niche_selected(
-            heap.iter().copied(),
-            heap.len(),
-            keys,
-            marks,
-            take,
-            pareto_extra,
-            out,
-            pareto_out,
-            pareto_count_out,
-        )
-    }
-
-    // Fast O(N) SoA 2-phase bounded heap top-K selection when `all_fast_exact` holds.
-    #[inline]
-    #[allow(clippy::too_many_arguments)]
-    fn pick_top_k_niche_fast<const SURVIVAL: bool>(
-        keys: &[PruneKey],
-        state_hashes: &[crate::hash::StateHash],
-        fast_keys: &[i64],
-        marks: &mut [u8],
-        heap_fast: &mut Vec<(i64, f64, u32)>,
-        take: usize,
-        pareto_extra: usize,
-        out: &mut Vec<(f64, NodeId)>,
-        pareto_out: &mut [usize; PER_NICHE_PARETO_TOP_K],
-        pareto_count_out: &mut usize,
-    ) -> usize {
-        *pareto_count_out = 0;
-        let total_k = take + pareto_extra;
-        if total_k == 0 {
-            return 0;
-        }
-        #[inline(always)]
-        fn cmp_fast_entry<const SURVIVAL: bool>(
-            fa: i64,
-            pa: f64,
-            ia: u32,
-            fb: i64,
-            pb: f64,
-            ib: u32,
-            keys: &[PruneKey],
-            state_hashes: &[crate::hash::StateHash],
-        ) -> std::cmp::Ordering {
-            let ia = ia as usize;
-            let ib = ib as usize;
-            let actual_death_saves = if SURVIVAL {
-                keys[ia].death_save_use_count.cmp(&keys[ib].death_save_use_count)
-            } else {
-                std::cmp::Ordering::Equal
-            };
-            actual_death_saves
-                .then_with(|| cmp_key_rank_desc(keys, ia, ib))
-                .then_with(|| fb.cmp(&fa))
-                .then_with(|| {
-                    if pa > pb {
-                        std::cmp::Ordering::Less
-                    } else if pa < pb {
-                        std::cmp::Ordering::Greater
-                    } else {
-                        cmp_key_primary_desc(keys, state_hashes, ia, ib)
-                    }
-                })
-        }
-        heap_fast.clear();
-        let n = keys.len().min(fast_keys.len());
-        let mut w_fast = 0i64;
-        let mut w_primary = 0.0f64;
-        let mut w_idx = 0u32;
-        let mut i = 0usize;
-        while i < n && heap_fast.len() < total_k {
-            if marks[i] == 0 {
-                let k_fast = fast_keys[i];
-                let k_primary = keys[i].primary;
-                let i_u32 = i as u32;
-                let mut pos = heap_fast.len();
-                heap_fast.push((k_fast, k_primary, i_u32));
-                while pos > 0 {
-                    let parent = (pos - 1) >> 1;
-                    let (p_fast, p_primary, p_idx) = heap_fast[parent];
-                    if cmp_fast_entry::<SURVIVAL>(
-                        p_fast,
-                        p_primary,
-                        p_idx,
-                        k_fast,
-                        k_primary,
-                        i_u32,
-                        keys,
-                        state_hashes,
-                    )
-                    .is_lt()
-                    {
-                        heap_fast[pos] = (p_fast, p_primary, p_idx);
-                        pos = parent;
-                    } else {
-                        break;
-                    }
-                }
-                heap_fast[pos] = (k_fast, k_primary, i_u32);
-                if heap_fast.len() == total_k {
-                    (w_fast, w_primary, w_idx) = heap_fast[0];
-                }
-            }
-            i += 1;
-        }
-        while i < n {
-            let k_fast = fast_keys[i];
-            if marks[i] == 0 {
-                let k_primary = keys[i].primary;
-                if cmp_fast_entry::<SURVIVAL>(
-                    k_fast, k_primary, i as u32, w_fast, w_primary, w_idx, keys, state_hashes,
-                ).is_lt() {
-                    let i_u32 = i as u32;
-                    let mut pos = 0;
-                    let len = heap_fast.len();
-                    loop {
-                        let left = (pos << 1) + 1;
-                        if left >= len {
-                            break;
-                        }
-                        let right = left + 1;
-                        let (l_fast, l_primary, l_idx) = heap_fast[left];
-                        let (worst_child, c_fast, c_primary, c_idx) = if right < len {
-                            let (r_fast, r_primary, r_idx) = heap_fast[right];
-                            if cmp_fast_entry::<SURVIVAL>(
-                                l_fast,
-                                l_primary,
-                                l_idx,
-                                r_fast,
-                                r_primary,
-                                r_idx,
-                                keys,
-                                state_hashes,
-                            )
-                            .is_lt()
-                            {
-                                (right, r_fast, r_primary, r_idx)
-                            } else {
-                                (left, l_fast, l_primary, l_idx)
-                            }
-                        } else {
-                            (left, l_fast, l_primary, l_idx)
-                        };
-                        if cmp_fast_entry::<SURVIVAL>(
-                            k_fast,
-                            k_primary,
-                            i_u32,
-                            c_fast,
-                            c_primary,
-                            c_idx,
-                            keys,
-                            state_hashes,
-                        )
-                        .is_lt()
-                        {
-                            heap_fast[pos] = (c_fast, c_primary, c_idx);
-                            pos = worst_child;
-                        } else {
-                            break;
-                        }
-                    }
-                    heap_fast[pos] = (k_fast, k_primary, i_u32);
-                    (w_fast, w_primary, w_idx) = heap_fast[0];
-                }
-            }
-            i += 1;
-        }
-        if heap_fast.is_empty() {
-            return 0;
-        }
-        heap_fast.sort_unstable_by(|&(fa, pa, ia), &(fb, pb, ib)| {
-            cmp_fast_entry::<SURVIVAL>(fa, pa, ia, fb, pb, ib, keys, state_hashes)
-        });
-        record_niche_selected(
-            heap_fast.iter().map(|&(_, _, idx)| idx as usize),
-            heap_fast.len(),
-            keys,
-            marks,
-            take,
-            pareto_extra,
-            out,
-            pareto_out,
-            pareto_count_out,
-        )
-    }
-
-    // Fast 2-phase f64-keyed bounded heap top-K selection for Pure Rollout & Choice Lookahead niches.
-    #[inline]
-    #[allow(clippy::too_many_arguments)]
-    fn pick_top_k_niche_f64<F>(
-        keys: &[PruneKey],
-        state_hashes: &[crate::hash::StateHash],
-        aux_scores: &[f64],
-        marks: &mut [u8],
-        heap_f64: &mut Vec<(f64, u32)>,
-        take: usize,
-        pareto_extra: usize,
-        out: &mut Vec<(f64, NodeId)>,
-        pareto_out: &mut [usize; PER_NICHE_PARETO_TOP_K],
-        pareto_count_out: &mut usize,
-        cmp_better: F,
-    ) -> usize
-    where
-        F: Fn(&[PruneKey], &[crate::hash::StateHash], usize, usize) -> std::cmp::Ordering,
-    {
-        *pareto_count_out = 0;
-        let total_k = take + pareto_extra;
-        if total_k == 0 {
-            return 0;
-        }
-        #[inline(always)]
-        fn cmp_f64_entry<
-            F: Fn(&[PruneKey], &[crate::hash::StateHash], usize, usize) -> std::cmp::Ordering,
-        >(
-            fa: f64,
-            ia: u32,
-            fb: f64,
-            ib: u32,
-            keys: &[PruneKey],
-            state_hashes: &[crate::hash::StateHash],
-            cmp_better: &F,
-        ) -> std::cmp::Ordering {
-            cmp_key_rank_desc(keys, ia as usize, ib as usize).then_with(|| {
-                if fa > fb {
-                    std::cmp::Ordering::Less
-                } else if fa < fb {
-                    std::cmp::Ordering::Greater
-                } else {
-                    cmp_better(keys, state_hashes, ia as usize, ib as usize)
-                }
-            })
-        }
-        heap_f64.clear();
-        let n = keys.len().min(aux_scores.len());
-        let mut w_score = 0.0f64;
-        let mut w_idx = 0u32;
-        let mut i = 0usize;
-        while i < n && heap_f64.len() < total_k {
-            if marks[i] == 0 {
-                let k_score = aux_scores[i];
-                let i_u32 = i as u32;
-                let mut pos = heap_f64.len();
-                heap_f64.push((k_score, i_u32));
-                while pos > 0 {
-                    let parent = (pos - 1) >> 1;
-                    let (p_score, p_idx) = heap_f64[parent];
-                    if cmp_f64_entry(
-                        p_score,
-                        p_idx,
-                        k_score,
-                        i_u32,
-                        keys,
-                        state_hashes,
-                        &cmp_better,
-                    )
-                    .is_lt()
-                    {
-                        heap_f64[pos] = (p_score, p_idx);
-                        pos = parent;
-                    } else {
-                        break;
-                    }
-                }
-                heap_f64[pos] = (k_score, i_u32);
-                if heap_f64.len() == total_k {
-                    (w_score, w_idx) = heap_f64[0];
-                }
-            }
-            i += 1;
-        }
-        while i < n {
-            let k_score = aux_scores[i];
-            if marks[i] == 0 {
-                if cmp_f64_entry(
-                    k_score, i as u32, w_score, w_idx, keys, state_hashes, &cmp_better,
-                ).is_lt() {
-                    let i_u32 = i as u32;
-                    let mut pos = 0;
-                    let len = heap_f64.len();
-                    loop {
-                        let left = (pos << 1) + 1;
-                        if left >= len {
-                            break;
-                        }
-                        let right = left + 1;
-                        let (l_score, l_idx) = heap_f64[left];
-                        let (worst_child, c_score, c_idx) = if right < len {
-                            let (r_score, r_idx) = heap_f64[right];
-                            if cmp_f64_entry(
-                                l_score,
-                                l_idx,
-                                r_score,
-                                r_idx,
-                                keys,
-                                state_hashes,
-                                &cmp_better,
-                            )
-                            .is_lt()
-                            {
-                                (right, r_score, r_idx)
-                            } else {
-                                (left, l_score, l_idx)
-                            }
-                        } else {
-                            (left, l_score, l_idx)
-                        };
-                        if cmp_f64_entry(
-                            k_score,
-                            i_u32,
-                            c_score,
-                            c_idx,
-                            keys,
-                            state_hashes,
-                            &cmp_better,
-                        )
-                        .is_lt()
-                        {
-                            heap_f64[pos] = (c_score, c_idx);
-                            pos = worst_child;
-                        } else {
-                            break;
-                        }
-                    }
-                    heap_f64[pos] = (k_score, i_u32);
-                    (w_score, w_idx) = heap_f64[0];
-                }
-            }
-            i += 1;
-        }
-        if heap_f64.is_empty() {
-            return 0;
-        }
-        heap_f64.sort_unstable_by(|&(fa, ia), &(fb, ib)| {
-            cmp_f64_entry(fa, ia, fb, ib, keys, state_hashes, &cmp_better)
-        });
-        record_niche_selected(
-            heap_f64.iter().map(|&(_, idx)| idx as usize),
-            heap_f64.len(),
-            keys,
-            marks,
-            take,
-            pareto_extra,
-            out,
-            pareto_out,
-            pareto_count_out,
-        )
-    }
-
-    // Primary niche (reserve ~30% pure rollout slice on turn boundaries or ~20% choice-lookahead mid-turn)
-    if primary_q > 0 || pareto_q > 0 {
-        let has_rollout = use_rollout_scores
-            && keys
-                .iter()
-                .enumerate()
-                .any(|(i, k)| marks[i] == 0 && k.has_rollout_score());
-        let has_choice_lookahead = !is_turn_boundary
-            && !has_rollout
-            && keys
-                .iter()
-                .enumerate()
-                .any(|(i, k)| marks[i] == 0 && k.has_choice_lookahead());
-        let rollout_pure_q = if has_rollout && primary_q >= 3 {
-            (primary_q * 30 / 100).max(1)
-        } else {
-            0
-        };
-        let choice_lookahead_q = if has_choice_lookahead && primary_q >= 3 {
-            (primary_q * 20 / 100).max(1)
-        } else {
-            0
-        };
-        let blended_q = primary_q.saturating_sub(rollout_pure_q + choice_lookahead_q);
-        let take_blended = blended_q.min(quota - selected_in_bucket);
-        let mut taken_blended = 0usize;
-        let mut p_cnt = 0usize;
-        if second_rank_band && blended_q > 0 {
-            unmarked.clear();
-            unmarked.extend(
-                order
-                    .iter()
-                    .map(|&(_, i_u32)| i_u32 as usize)
-                    .filter(|&i| marks[i] == 0),
-            );
-            BeamWidthPortfolio::move_leading_band_to_tail(unmarked, blended_q);
-            for &idx in unmarked.iter() {
-                if taken_blended < take_blended {
-                    marks[idx] = 1;
-                    out.push((keys[idx].primary, keys[idx].node_id));
-                    selected_in_bucket += 1;
-                    taken_blended += 1;
-                } else if pareto_q > 0 && p_cnt < PER_NICHE_PARETO_TOP_K {
-                    niche_pareto[0][p_cnt] = idx;
-                    p_cnt += 1;
-                } else {
-                    break;
-                }
-            }
-        } else {
-            for &(_, idx_u32) in order.iter() {
-                let idx = idx_u32 as usize;
-                if marks[idx] != 0 {
-                    continue;
-                }
-                if taken_blended < take_blended {
-                    marks[idx] = 1;
-                    out.push((keys[idx].primary, keys[idx].node_id));
-                    selected_in_bucket += 1;
-                    taken_blended += 1;
-                } else if pareto_q > 0 && p_cnt < PER_NICHE_PARETO_TOP_K {
-                    niche_pareto[0][p_cnt] = idx;
-                    p_cnt += 1;
-                } else {
-                    break;
-                }
-            }
-        }
-        niche_pareto_counts[0] = p_cnt;
-
-        if has_rollout && (rollout_pure_q > 0 || pareto_q > 0) && selected_in_bucket < quota {
-            let take_roll = rollout_pure_q.min(quota - selected_in_bucket);
-            selected_in_bucket += pick_top_k_niche_f64(
-                keys,
-                state_hashes,
-                aux_scores,
-                marks,
-                heap_f64,
-                take_roll,
-                if pareto_q > 0 { PER_NICHE_PARETO_TOP_K } else { 0 },
-                out,
-                &mut niche_pareto[5],
-                &mut niche_pareto_counts[5],
-                cmp_pure_rollout,
-            );
-        } else if has_choice_lookahead
-            && (choice_lookahead_q > 0 || pareto_q > 0)
-            && selected_in_bucket < quota
-        {
-            if use_rollout_scores {
-                for (slot, k) in aux_scores.iter_mut().zip(keys.iter()) {
-                    *slot = if k.has_choice_lookahead() {
-                        k.aux_score
-                    } else {
-                        f64::NEG_INFINITY
-                    };
-                }
-            }
-            let take_la = choice_lookahead_q.min(quota - selected_in_bucket);
-            selected_in_bucket += pick_top_k_niche_f64(
-                keys,
-                state_hashes,
-                aux_scores,
-                marks,
-                heap_f64,
-                take_la,
-                if pareto_q > 0 { PER_NICHE_PARETO_TOP_K } else { 0 },
-                out,
-                &mut niche_pareto[5],
-                &mut niche_pareto_counts[5],
-                cmp_choice_lookahead,
-            );
-        }
-    }
-
-    let pareto_extra = if pareto_q > 0 { PER_NICHE_PARETO_TOP_K } else { 0 };
-
-    // Niche 2 — Survival / HP Preservation
-    if (survival_q > 0 || pareto_q > 0) && selected_in_bucket < quota {
-        let take_survival = survival_q.min(quota - selected_in_bucket);
-        selected_in_bucket += if all_fast_exact {
-            pick_top_k_niche_fast::<true>(
-                keys,
-                state_hashes,
-                survival_keys,
-                marks,
-                heap_fast,
-                take_survival,
-                pareto_extra,
-                out,
-                &mut niche_pareto[1],
-                &mut niche_pareto_counts[1],
-            )
-        } else {
-            pick_top_k_niche(
-                keys,
-                state_hashes,
-                marks,
-                heap,
-                take_survival,
-                pareto_extra,
-                out,
-                &mut niche_pareto[1],
-                &mut niche_pareto_counts[1],
-                cmp_survival,
-            )
-        };
-    }
-
-    // Niche 3 — Tempo / Kill Speed
-    if (tempo_q > 0 || pareto_q > 0) && selected_in_bucket < quota {
-        let take_tempo = tempo_q.min(quota - selected_in_bucket);
-        selected_in_bucket += if all_fast_exact {
-            pick_top_k_niche_fast::<false>(
-                keys,
-                state_hashes,
-                tempo_keys,
-                marks,
-                heap_fast,
-                take_tempo,
-                pareto_extra,
-                out,
-                &mut niche_pareto[2],
-                &mut niche_pareto_counts[2],
-            )
-        } else {
-            pick_top_k_niche(
-                keys,
-                state_hashes,
-                marks,
-                heap,
-                take_tempo,
-                pareto_extra,
-                out,
-                &mut niche_pareto[2],
-                &mut niche_pareto_counts[2],
-                cmp_tempo,
-            )
-        };
-    }
-
-    // Niche 4 — Persistent Board Investment
-    if (setup_q > 0 || pareto_q > 0) && selected_in_bucket < quota {
-        let take_setup = setup_q.min(quota - selected_in_bucket);
-        selected_in_bucket += if all_fast_exact {
-            pick_top_k_niche_fast::<false>(
-                keys,
-                state_hashes,
-                setup_keys,
-                marks,
-                heap_fast,
-                take_setup,
-                pareto_extra,
-                out,
-                &mut niche_pareto[3],
-                &mut niche_pareto_counts[3],
-            )
-        } else {
-            pick_top_k_niche(
-                keys,
-                state_hashes,
-                marks,
-                heap,
-                take_setup,
-                pareto_extra,
-                out,
-                &mut niche_pareto[3],
-                &mut niche_pareto_counts[3],
-                cmp_setup,
-            )
-        };
-    }
-
-    // Niche 5a — Optionality / Control
-    if (optionality_q > 0 || pareto_q > 0) && selected_in_bucket < quota {
-        let take_opt = optionality_q.min(quota - selected_in_bucket);
-        selected_in_bucket += if all_fast_exact {
-            pick_top_k_niche_fast::<false>(
-                keys,
-                state_hashes,
-                optionality_keys,
-                marks,
-                heap_fast,
-                take_opt,
-                pareto_extra,
-                out,
-                &mut niche_pareto[4],
-                &mut niche_pareto_counts[4],
-            )
-        } else {
-            pick_top_k_niche(
-                keys,
-                state_hashes,
-                marks,
-                heap,
-                take_opt,
-                pareto_extra,
-                out,
-                &mut niche_pareto[4],
-                &mut niche_pareto_counts[4],
-                cmp_optionality,
-            )
-        };
-    }
-
-    // Niche 5b — True Full-Pool Pareto scanning top-32 runners-up from EACH niche via pre-extracted rows
-    if pareto_q > 0 && selected_in_bucket < quota {
-        const NICHE_ORDER: [usize; NICHE_SLOT_COUNT] = [3, 1, 2, 4, 5, 0];
-        let mut pareto_pool = [0usize; NICHE_SLOT_COUNT * PER_NICHE_PARETO_TOP_K];
-        let mut pool_rows = [ParetoRow::default(); NICHE_SLOT_COUNT * PER_NICHE_PARETO_TOP_K];
-        let mut pareto_pool_count = 0usize;
-
-        for rank in 0..PER_NICHE_PARETO_TOP_K {
-            for &slot in &NICHE_ORDER {
-                if rank >= niche_pareto_counts[slot] {
-                    continue;
-                }
-                let idx = niche_pareto[slot][rank];
-                if marks[idx] != 0 {
-                    continue;
-                }
-                marks[idx] = 2;
-                pareto_pool[pareto_pool_count] = idx;
-                pool_rows[pareto_pool_count] = keys[idx].pareto_row();
-                pareto_pool_count += 1;
-            }
-        }
-
-        selected_rows.clear();
-        let mut sel_min_loss = i32::MAX;
-        let mut sel_min_enemy_hp = i32::MAX;
-        let mut sel_min_rem = i32::MAX;
-        let mut sel_max_board = i32::MIN;
-        let mut sel_max_opt = i32::MIN;
-        let mut sel_min_potion_cost = i32::MAX;
-        let mut sel_max_primary = f64::NEG_INFINITY;
-        for (idx, k) in keys.iter().enumerate() {
-            if marks[idx] == 1 {
-                let r = k.pareto_row();
-                sel_min_loss = sel_min_loss.min(r.loss);
-                sel_min_enemy_hp = sel_min_enemy_hp.min(r.enemy_hp);
-                sel_min_rem = sel_min_rem.min(r.rem);
-                sel_max_board = sel_max_board.max(r.board);
-                sel_max_opt = sel_max_opt.max(r.opt);
-                sel_min_potion_cost = sel_min_potion_cost.min(r.potion_cost);
-                if r.primary > sel_max_primary {
-                    sel_max_primary = r.primary;
-                }
-                selected_rows.push(r);
-            }
-        }
-        selected_rows.sort_unstable_by_key(|r| (r.loss, r.enemy_hp));
-        let mut selected_tail: SmallVec<[ParetoRow; 32]> = SmallVec::new();
-
-        let pareto_budget = pareto_q.min(quota - selected_in_bucket);
-        let mut pareto_added = 0usize;
-        let mut pool_alive = [true; NICHE_SLOT_COUNT * PER_NICHE_PARETO_TOP_K];
-        for p in 0..pareto_pool_count {
-            if pareto_added >= pareto_budget {
+    // HotBeamRetention.SelectFromBucket reserves a bounded number of potion representatives.
+    if bucket_index >= 1 && quota >= 6 {
+        let percent = if prefer_potion_buckets { 25 } else { 15 };
+        let limit = (quota * percent / 100).min(quota - 5).clamp(1, 16);
+        let mut seen = SmallVec::<[(u16, i16); 16]>::new();
+        let potion_signature = |k: &PruneKey| (k.potion_mask, k.potion_cost);
+        for pos in 0..count {
+            if bucket.selected.len() == limit {
                 break;
             }
-            if !pool_alive[p] {
-                continue;
+            let i = bucket.order[pos];
+            let sig = potion_signature(&bucket.keys[i]);
+            if !seen.contains(&sig) && bucket.available(i, cap) {
+                seen.push(sig);
+                bucket.select(i);
             }
-            let cand_row = &pool_rows[p];
-            let has_sel = !selected_rows.is_empty() || !selected_tail.is_empty();
-            let mut dominated = false;
-            if has_sel
-                && !(cand_row.loss < sel_min_loss
-                    || cand_row.enemy_hp < sel_min_enemy_hp
-                    || cand_row.rem < sel_min_rem
-                    || cand_row.board > sel_max_board
-                    || cand_row.opt > sel_max_opt
-                    || cand_row.potion_cost < sel_min_potion_cost
-                    || cand_row.primary > sel_max_primary)
-            {
-                for r in selected_rows.iter() {
-                    if r.loss > cand_row.loss
-                        || (r.loss == cand_row.loss && r.enemy_hp > cand_row.enemy_hp)
-                    {
-                        break;
-                    }
-                    if pareto_row_dominates(r, cand_row) {
-                        dominated = true;
-                        break;
-                    }
+        }
+        if quota >= 16 && seen.len() > 1 {
+            for sig in seen {
+                if bucket.selected.len() == limit {
+                    break;
                 }
-                if !dominated {
-                    for r in selected_tail.iter() {
-                        if pareto_row_dominates(r, cand_row) {
-                            dominated = true;
-                            break;
-                        }
-                    }
+                if let Some(i) = bucket.order.iter().copied().find(|&i| {
+                    bucket.marks[i] == 0
+                        && potion_signature(&bucket.keys[i]) == sig
+                        && bucket.available(i, cap)
+                }) {
+                    bucket.select(i);
                 }
             }
-            if !dominated {
-                for j in 0..pareto_pool_count {
-                    if j != p && pool_alive[j] && pareto_row_dominates(&pool_rows[j], cand_row) {
-                        dominated = true;
-                        break;
-                    }
-                }
-            }
-            if dominated {
-                pool_alive[p] = false;
-                continue;
-            }
-
-            let cand_idx = pareto_pool[p];
-            marks[cand_idx] = 1;
-            out.push((keys[cand_idx].primary, keys[cand_idx].node_id));
-            sel_min_loss = sel_min_loss.min(cand_row.loss);
-            sel_min_enemy_hp = sel_min_enemy_hp.min(cand_row.enemy_hp);
-            sel_min_rem = sel_min_rem.min(cand_row.rem);
-            sel_max_board = sel_max_board.max(cand_row.board);
-            sel_max_opt = sel_max_opt.max(cand_row.opt);
-            sel_min_potion_cost = sel_min_potion_cost.min(cand_row.potion_cost);
-            if cand_row.primary > sel_max_primary {
-                sel_max_primary = cand_row.primary;
-            }
-            selected_tail.push(*cand_row);
-            pool_alive[p] = false;
-            selected_in_bucket += 1;
-            pareto_added += 1;
         }
     }
+    let remaining = quota - bucket.selected.len();
+    let (mut primary, mut survival, mut tempo, mut investment, mut optionality, mut pareto) =
+        compute_niche_quotas(remaining, is_turn_boundary);
+    let has_strategy = policy.growth || policy.relic;
+    let mut strategy = 0;
+    if has_strategy && remaining >= 3 {
+        let desired = if remaining < 6 {
+            1
+        } else {
+            (remaining / 10).clamp(2, 12)
+        };
+        let avail_primary = primary.saturating_sub(1);
+        let pool = avail_primary + optionality;
+        if desired <= pool {
+            let mut from_opt = ((desired * optionality + pool / 2) / pool).min(optionality);
+            let from_primary = (desired - from_opt).min(avail_primary);
+            from_opt = (desired - from_primary).min(optionality).max(from_opt);
+            primary -= from_primary;
+            optionality -= from_opt;
+            strategy = from_primary + from_opt;
+        } else {
+            primary -= avail_primary;
+            optionality = 0;
+            strategy = pool;
+            for seats in [&mut pareto, &mut tempo, &mut investment] {
+                let take = (desired - strategy).min(*seats);
+                *seats -= take;
+                strategy += take;
+            }
+            let take = (desired - strategy).min(survival.saturating_sub(1));
+            survival -= take;
+            strategy += take;
+        }
+    }
+    let rollout = use_rollout_scores && bucket.keys.iter().any(|k| k.has_rollout);
+    let choice = !is_turn_boundary && !rollout && bucket.keys.iter().any(|k| k.has_choice);
+    let min_blended = primary.min(((remaining - strategy).max(1) * 34).div_ceil(100).max(1));
+    let mut max_sidecar = primary - min_blended;
+    let floor = if primary >= 6 {
+        2
+    } else {
+        usize::from(primary >= 3)
+    };
+    if (rollout || choice) && primary >= 6 && max_sidecar < 2 {
+        max_sidecar = (primary - 1).min(2);
+    }
+    let sidecar = if (rollout || choice) && primary >= 3 {
+        (primary * if rollout { 20 } else { 18 } / 100)
+            .max(floor)
+            .min(max_sidecar)
+    } else {
+        0
+    };
+    let blended = primary - sidecar;
+    let extra = if pareto > 0 {
+        PER_NICHE_PARETO_TOP_K
+    } else {
+        0
+    };
+    let mut runners: [SmallVec<[usize; PER_NICHE_PARETO_TOP_K]>; NICHE_SLOT_COUNT] =
+        Default::default();
 
-    // Fill any remaining seats in primary order
-    for &(_, i_u32) in order.iter() {
-        let i = i_u32 as usize;
-        if selected_in_bucket >= quota {
+    // An explicitly requested secondary rank band still starts below the leading primary band.
+    let mut primary_order = Vec::new();
+    if second_rank_band && blended > 0 {
+        primary_order.extend(
+            bucket
+                .order
+                .iter()
+                .copied()
+                .filter(|&i| bucket.marks[i] == 0),
+        );
+        BeamWidthPortfolio::move_leading_band_to_tail(&mut primary_order, blended);
+    }
+    let mut added = 0;
+    for pos in 0..if primary_order.is_empty() {
+        count
+    } else {
+        primary_order.len()
+    } {
+        let i = if primary_order.is_empty() {
+            bucket.order[pos]
+        } else {
+            primary_order[pos]
+        };
+        if bucket.marks[i] != 0 || !bucket.available(i, cap) {
+            continue;
+        }
+        if added < blended {
+            bucket.select(i);
+            added += 1;
+        } else if runners[0].len() < extra {
+            let group = bucket.group_for[i];
+            let queued = runners[0]
+                .iter()
+                .filter(|&&j| bucket.group_for[j] == group)
+                .count();
+            if usize::from(bucket.groups[group].selected) + queued < usize::from(cap) {
+                runners[0].push(i);
+            }
+        } else {
             break;
         }
-        if marks[i] != 1 {
-            marks[i] = 1;
-            out.push((keys[i].primary, keys[i].node_id));
-            selected_in_bucket += 1;
+    }
+    let lanes = [
+        (
+            5,
+            sidecar,
+            rollout || choice,
+            if rollout {
+                RetentionLane::Rollout
+            } else {
+                RetentionLane::Choice
+            },
+        ),
+        (6, strategy, has_strategy, RetentionLane::Strategy),
+        (1, survival, true, RetentionLane::Survival),
+        (2, tempo, true, RetentionLane::Tempo),
+        (3, investment, true, RetentionLane::Investment),
+        (4, optionality, true, RetentionLane::Optionality),
+    ];
+    for (slot, seats, enabled, lane) in lanes {
+        if enabled && bucket.selected.len() < quota {
+            runners[slot] = bucket.select_lane(
+                seats.min(quota - bucket.selected.len()),
+                extra,
+                cap,
+                |a, b| policy.compare(lane, a, b),
+            );
         }
     }
+
+    // HotBeamRetention.IsDominatedInFullPoolPareto. Only selectable competitors
+    // can dominate a runner-up, while all already selected candidates can dominate it.
+    if pareto != 0 && bucket.selected.len() < quota {
+        let mut pareto_pool = SmallVec::<[usize; 256]>::new();
+        for rank in 0..PER_NICHE_PARETO_TOP_K {
+            for lane in [6, 3, 1, 2, 4, 5, 0] {
+                if let Some(&i) = runners[lane].get(rank) {
+                    if bucket.marks[i] == 0 && bucket.available(i, cap) {
+                        bucket.marks[i] = 2;
+                        pareto_pool.push(i);
+                    }
+                }
+            }
+        }
+        let budget = pareto.min(quota - bucket.selected.len());
+        let mut picked = 0;
+        for &i in &pareto_pool {
+            if picked == budget {
+                break;
+            }
+            if !bucket.available(i, cap) {
+                continue;
+            }
+            let key = &bucket.keys[i];
+            if bucket
+                .selected
+                .iter()
+                .any(|&j| policy.dominates(&bucket.keys[j], key))
+                || pareto_pool.iter().any(|&j| {
+                    j != i
+                        && bucket.marks[j] != 1
+                        && bucket.available(j, cap)
+                        && policy.dominates(&bucket.keys[j], key)
+                })
+            {
+                continue;
+            }
+            bucket.select(i);
+            picked += 1;
+        }
+    }
+
+    // HotBeamRetention primary spillover, then narrow-tree backfill.
+    for pos in 0..count {
+        if bucket.selected.len() == quota {
+            break;
+        }
+        let i = bucket.order[pos];
+        if bucket.marks[i] != 1 && bucket.available(i, cap) {
+            bucket.select(i);
+        }
+    }
+    for &i in &bucket.order {
+        if bucket.selected.len() == quota {
+            break;
+        }
+        if bucket.marks[i] != 1 {
+            bucket.selected.push(i);
+        }
+    }
+    bucket.out.extend(bucket.selected.iter().map(|&i| {
+        let k = &bucket.keys[i];
+        (k.primary, k.node_id)
+    }));
 }
 
 #[cfg(test)]
@@ -2925,7 +2130,16 @@ mod tests {
         ids.extend_from_slice(&clean);
         let prune = |arena: &mut NodeArena, beam_width, use_rollout| {
             BeamRetentionPolicy::prune_wave_with_rollout(
-                arena, &ids, beam_width, None, None, &root, false, false, false, use_rollout,
+                arena,
+                &ids,
+                beam_width,
+                None,
+                None,
+                &root,
+                false,
+                false,
+                false,
+                use_rollout,
             )
         };
 
@@ -2959,7 +2173,10 @@ mod tests {
         }
 
         for &a in &ids {
-            assert_eq!(cmp_primary_desc(&arena, a, a, &root, false), std::cmp::Ordering::Equal);
+            assert_eq!(
+                cmp_primary_desc(&arena, a, a, &root, false),
+                std::cmp::Ordering::Equal
+            );
             for &b in &ids {
                 let ab = cmp_primary_desc(&arena, a, b, &root, false);
                 let ba = cmp_primary_desc(&arena, b, a, &root, false);
@@ -2981,23 +2198,50 @@ mod tests {
 
         let root = RootEvalBaseline::default();
         let kept = BeamRetentionPolicy::prune_wave_full(
-            &mut arena,
-            &ids,
-            16,
-            None,
-            None,
-            &root,
-            false,
-            false,
-            false,
-            false,
-            false,
+            &mut arena, &ids, 16, None, None, &root, false, false, false, false, false,
         );
         assert_eq!(kept.len(), 16);
     }
 
     #[test]
-    fn fast_partial_same_sig_potion_bucket_matches_full_sort() {
+    fn pareto_protects_forced_directives_and_recoverable_theft() {
+        let mut arena = NodeArena::default();
+        let root = RootEvalBaseline {
+            all_forced_potion_mask: 3,
+            theft_policy: SolverTheftPolicy::PreserveResources,
+            ..Default::default()
+        };
+        let mut better = SearchNode {
+            beam_rank_score: 200.0,
+            forced_used_mask: 2,
+            ..Default::default()
+        };
+        better.fast_eval.outstanding_stolen = 10;
+        let a = arena.push_node(better);
+        let b = arena.push_node(SearchNode {
+            beam_rank_score: 100.0,
+            forced_used_mask: 1,
+            ..Default::default()
+        });
+        let policy = RetentionPolicy {
+            turn_boundary: false,
+            preserve_theft: true,
+            growth: false,
+            relic: false,
+            forced: true,
+            require_explicit: false,
+        };
+        let b = arena.build_prune_entry(b, &root, false);
+        let mut a = arena.build_prune_entry(a, &root, false);
+        assert!(!policy.dominates(&a, &b));
+        a.forced_match_mask = 3;
+        assert!(!policy.dominates(&a, &b));
+        a.outstanding_stolen = 0;
+        assert!(policy.dominates(&a, &b));
+    }
+
+    #[test]
+    fn potion_signature_representative_keeps_a_lower_scoring_potion_route() {
         let mut arena = NodeArena::default();
         let mut cands = Vec::with_capacity(220);
         for i in 0..220u64 {
@@ -3050,31 +2294,12 @@ mod tests {
             &mut scratch,
         );
 
-        let mut expected_scratch = PruneScratch::default();
-        let bucket = &mut expected_scratch.buckets[1];
-        bucket.nodes.extend_from_slice(&cands);
-        for (i, &nid) in bucket.nodes.iter().enumerate() {
-            let (k, s, t, su, o, a, sh) = arena.build_prune_entry(nid, &root, false);
-            bucket.order.push((k.primary, i as u32));
-            bucket.keys.push(k);
-            bucket.state_hashes.push(sh);
-            bucket.survival_keys.push(s);
-            bucket.tempo_keys.push(t);
-            bucket.setup_keys.push(su);
-            bucket.optionality_keys.push(o);
-            bucket.aux_scores.push(a);
-        }
-        bucket.order.sort_unstable_by(|&(pa, ia), &(pb, ib)| {
-            pb.total_cmp(&pa).then_with(|| {
-                cmp_key_tie_break(&bucket.keys, &bucket.state_hashes, ia as usize, ib as usize)
-            })
-        });
         assert_eq!(actual_ids.len(), 32);
-        // Primary leader + 0c top pick guarantees top element matches `bucket.order[0]`
-        assert_eq!(actual_ids[0], bucket.keys[bucket.order[0].1 as usize].node_id);
+        let top = actual_ids[0];
+        assert_eq!(arena.get(top).beam_rank_score, 96.0 * 13.0);
 
-        // Compare directly against a second `prune_wave_full_into` call with mixed sigs (which takes full sort)
-        let last = arena.get_mut(*cands.last().unwrap());
+        let other_signature = *cands.last().unwrap();
+        let last = arena.get_mut(other_signature);
         last.used_potion_slot_mask = 2;
         last.beam_rank_score = -1_000_000.0;
         let mut expected_ids = Vec::new();
@@ -3092,9 +2317,13 @@ mod tests {
             false,
             None,
             &mut expected_ids,
-            &mut expected_scratch,
+            &mut scratch,
         );
-        // Same-sig partial path picks 1 diverse slot (order[0]) then niches, while mixed path adds the worst-score slot-2 node
         assert_eq!(actual_ids[0], expected_ids[0]);
+        assert!(expected_ids.contains(&other_signature));
     }
 }
+
+#[cfg(test)]
+#[path = "pruning_tactical_fixture_tests.rs"]
+mod tactical_fixture_tests;

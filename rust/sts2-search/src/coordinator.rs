@@ -38,7 +38,7 @@ use crate::portfolio::{
 };
 use crate::pruning::{
     BeamRetentionPolicy, ClosureCertificate, FrozenIncumbentBound, PrimaryIncumbentBucket,
-    PrimaryIncumbentTable, PrimarySearchIncumbent, PruneKey, PruneScratch, PruneSource,
+    PrimaryIncumbentTable, PrimarySearchIncumbent, PruneEvaluation, PruneKey, PruneScratch, potion_bucket_count, PruneSource,
 };
 use crate::rollout::{
     encode_choice_probe_rank_score, evaluate_choice_probe_in_place,
@@ -474,91 +474,42 @@ struct WorkerCandidateSource<'a> {
 }
 
 impl PruneSource for WorkerCandidateSource<'_> {
-    #[inline(always)]
     fn build_prune_entry(
         &self,
         id: NodeId,
         root: &RootEvalBaseline,
         use_rollout_scores: bool,
-    ) -> (PruneKey, i64, i64, i64, i64, f64, StateHash) {
+    ) -> PruneKey {
         let acc = &self.accepted[id.0 as usize];
         let cand = &self.scratches[acc.w_idx as usize].candidates[acc.c_idx as usize];
-        let f = &cand.fast_eval;
-        let potion_cost = cand
-            .potion_strategic_cost
-            .clamp(i16::MIN as i32, i16::MAX as i32) as i16;
-        let explicit_potion_count = acc.explicit_potion_count;
-        let (
-            has_full_eval,
-            beam_rank_score,
-            has_rollout_score,
-            has_choice_lookahead,
-            stored_aux_score,
-            effective_defense,
-            board_investment,
-            setup_score,
-            optionality_cards,
-        ) = if let Some(ref full) = cand.full_eval {
-            let has_ro = full.rollout_score.is_some();
-            let aux = if let Some(rs) = full.rollout_score {
-                rs
-            } else {
-                full.choice_lookahead_score.unwrap_or(0.0)
-            };
-            (
-                true,
-                full.beam_rank_score,
-                has_ro,
-                full.has_choice_lookahead,
-                aux,
-                full.effective_defense.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
-                full.board_investment.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
-                full.setup_score.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
-                full.optionality_cards.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
-            )
-        } else {
-            (false, cand.base_score, false, false, 0.0, 0, 0, 0, 0)
-        };
-        let (k, s, t, su, o, a) = PruneKey::from_raw_fields(
-            id,
-            root,
-            use_rollout_scores,
-            f.outcome_rank(root.theft_policy),
-            f.enemy_hp,
-            f.player_hp,
-            f.player_max_hp,
-            f.player_block,
-            f.projected_player_hp,
-            f.cumulative_hp_lost,
-            f.recovered_hp,
-            f.strategic_hp_credit,
-            f.alive_enemy_count,
-            f.reviving_enemy_count,
-            f.death_save_use_count,
-            f.strategy_goal_count,
-            f.feed_count,
-            f.energy,
-            f.stars,
+        let full = cand.full_eval.as_ref();
+        let features = full.map_or(PruneEvaluation::default(), |full| PruneEvaluation {
+            effective_defense: full.effective_defense.clamp(0, i32::from(i16::MAX)) as i16,
+            board_investment: full.board_investment,
+            setup_score: full.setup_score,
+            optionality_cards: full.optionality_cards.clamp(0, i32::from(i16::MAX)) as i16,
+            playable_hand_count: full.playable_hand_count,
+            max_dark_evoke: full.max_dark_evoke,
+            total_poison_and_doom: full.total_poison_and_doom,
+        });
+        let aux_score = full.and_then(|value| value.rollout_score.or(value.choice_lookahead_score));
+        PruneKey::new(
+            id, cand.state_hash, root, &cand.fast_eval, cand.rare_eval.unwrap_or_default(), features,
+            cand.turn.clamp(0, i32::from(u8::MAX)) as u8,
+            self.beam_score(id, use_rollout_scores), cand.fast_eval.outcome_rank(root.theft_policy),
+            aux_score.unwrap_or(f64::NEG_INFINITY), full.is_some_and(|f| f.rollout_score.is_some()),
+            full.is_some_and(|f| f.has_choice_lookahead),
+            acc.potion_count, acc.explicit_potion_count, cand.optional_paid_potion_count.min(u16::from(u8::MAX)) as u8,
+            cand.used_potion_slot_mask, cand.potion_strategic_cost.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
             cand.forced_used_mask,
-            cand.used_potion_slot_mask,
-            potion_cost,
-            explicit_potion_count,
-            has_full_eval,
-            beam_rank_score,
-            has_rollout_score,
-            has_choice_lookahead,
-            stored_aux_score,
-            effective_defense,
-            board_investment,
-            setup_score,
-            optionality_cards,
-        );
-        (k, s, t, su, o, a, cand.state_hash)
+        )
     }
 
-    #[inline(always)]
-    fn potion_count(&self, id: NodeId) -> u8 {
-        self.accepted[id.0 as usize].potion_count
+    fn potion_count(&self, id: NodeId, root: &RootEvalBaseline) -> u8 {
+        let acc = &self.accepted[id.0 as usize];
+        let cand = &self.scratches[acc.w_idx as usize].candidates[acc.c_idx as usize];
+        potion_bucket_count(root, acc.potion_count, cand.optional_paid_potion_count.min(u16::from(u8::MAX)) as u8,
+            acc.explicit_potion_count, cand.forced_used_mask)
     }
 
     #[inline(always)]
@@ -1973,14 +1924,8 @@ fn prepare_staged_candidate(
 
 #[inline]
 fn rare_eval_opt(f: &FastEvalSummary) -> Option<RareNodeEval> {
-    if f.growth_rewards.is_zero() && f.relic_eval.target_mask == 0 {
-        None
-    } else {
-        Some(RareNodeEval {
-            growth_rewards: f.growth_rewards,
-            relic_eval: f.relic_eval,
-        })
-    }
+    let rare = RareNodeEval::from(f);
+    (!rare.is_empty()).then_some(rare)
 }
 
 #[inline]
@@ -5159,10 +5104,7 @@ fn run_beam_pass_with_resources_inner(
     let mut best_seen_strategy_credit = root_fast.strategy_goal_hp_credit;
     let mut best_seen_strategy_count = root_fast.strategy_goal_count;
     let mut seen_relic_satisfied = root_fast.relic_eval.satisfied_mask;
-    let root_rare_idx = arena.push_rare_eval(RareNodeEval {
-        growth_rewards: root_fast.growth_rewards,
-        relic_eval: root_fast.relic_eval,
-    });
+    let root_rare_idx = arena.push_rare_eval(RareNodeEval::from(&root_fast));
     let root_terminal =
         !start_state.is_in_progress || root_fast.won || root_fast.player_dead || root_fast.is_event_defeat;
     let mut root_node = SearchNode {
@@ -5276,6 +5218,7 @@ fn run_beam_pass_with_resources_inner(
             setup_score,
             reachable_hand_value,
             optionality_cards,
+            playable_hand_count,
             best_power_priority,
         ) = if let Some(ref full) = cand.full_eval {
             node_flags |= NODE_FLAG_HAS_FULL_EVAL;
@@ -5292,22 +5235,23 @@ fn run_beam_pass_with_resources_inner(
                 full.beam_rank_score,
                 rs,
                 full.effective_defense.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
-                full.board_investment.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
+                full.board_investment,
                 full.persistent_buff_value
                     .clamp(i16::MIN as i32, i16::MAX as i32) as i16,
-                full.max_dark_evoke.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
-                full.total_poison_and_doom
-                    .clamp(i16::MIN as i32, i16::MAX as i32) as i16,
-                full.setup_score.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
+                full.max_dark_evoke,
+                full.total_poison_and_doom,
+                full.setup_score,
                 full.reachable_hand_value
                     .clamp(i16::MIN as i32, i16::MAX as i32) as i16,
                 full.optionality_cards.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
+                full.playable_hand_count,
                 full.best_power_priority,
             )
         } else {
             (
                 cand.base_score,
                 0.0,
+                0,
                 0,
                 0,
                 0,
@@ -5358,6 +5302,7 @@ fn run_beam_pass_with_resources_inner(
             setup_score,
             reachable_hand_value,
             optionality_cards,
+            playable_hand_count,
             choices_len,
             potion_count,
             explicit_potion_count,
@@ -6044,7 +5989,7 @@ fn run_beam_pass_with_resources_inner(
             {
                 let shortlist_cap = next_step_candidates.len().min(beam_width * 2);
                 if next_step_candidates.len() > shortlist_cap {
-                    BeamRetentionPolicy::prune_wave_with_rollout_into(
+                    BeamRetentionPolicy::prune_wave_full_into(
                         arena,
                         &next_step_candidates,
                         shortlist_cap,
@@ -6053,6 +5998,7 @@ fn run_beam_pass_with_resources_inner(
                         &root_baseline,
                         profile.second_rank_band,
                         profile.aggressive_power_commitment,
+                        false,
                         false,
                         false,
                         active_pool,
@@ -6120,10 +6066,7 @@ fn run_beam_pass_with_resources_inner(
                             );
                             let node_turn = if is_last { pv.final_turn } else { step_turn };
                             let rare_eval_idx = if is_last {
-                                arena.push_rare_eval(RareNodeEval {
-                                    growth_rewards: pv.final_fast.growth_rewards,
-                                    relic_eval: pv.final_fast.relic_eval,
-                                })
+                                arena.push_rare_eval(RareNodeEval::from(&pv.final_fast))
                             } else {
                                 pnode.rare_eval_idx
                             };
@@ -6215,7 +6158,7 @@ fn run_beam_pass_with_resources_inner(
                 shortlist_buf.clear();
                 use_setup_rollout = true;
             }
-            BeamRetentionPolicy::prune_wave_with_rollout_into(
+            BeamRetentionPolicy::prune_wave_full_into(
                 arena,
                 &next_step_candidates,
                 beam_width,
@@ -6224,6 +6167,7 @@ fn run_beam_pass_with_resources_inner(
                 &root_baseline,
                 profile.second_rank_band,
                 profile.aggressive_power_commitment,
+                false,
                 false,
                 use_setup_rollout,
                 active_pool,
@@ -6892,10 +6836,7 @@ fn run_beam_pass_with_resources_inner(
                         );
                         let node_turn = if is_last { pv.final_turn } else { step_turn };
                         let rare_eval_idx = if is_last {
-                            arena.push_rare_eval(RareNodeEval {
-                                growth_rewards: pv.final_fast.growth_rewards,
-                                relic_eval: pv.final_fast.relic_eval,
-                            })
+                            arena.push_rare_eval(RareNodeEval::from(&pv.final_fast))
                         } else {
                             pnode.rare_eval_idx
                         };
@@ -7055,15 +6996,15 @@ fn run_beam_pass_with_resources_inner(
                 layer_progressed = true;
             }
             if n.has_full_eval() {
-                if (n.max_dark_evoke as i32) > best_seen_max_dark_evoke {
+                if n.max_dark_evoke > best_seen_max_dark_evoke {
                     best_seen_max_dark_evoke = n.max_dark_evoke as i32;
                     layer_progressed = true;
                 }
-                if (n.total_poison_and_doom as i32) > best_seen_poison_and_doom {
+                if n.total_poison_and_doom > best_seen_poison_and_doom {
                     best_seen_poison_and_doom = n.total_poison_and_doom as i32;
                     layer_progressed = true;
                 }
-                if (n.board_investment as i32) > best_seen_board_investment {
+                if n.board_investment > best_seen_board_investment {
                     best_seen_board_investment = n.board_investment as i32;
                     layer_progressed = true;
                 }
@@ -7364,10 +7305,7 @@ fn run_novelty_pass(
     let root_hash = hash_canonical_key(root);
     let root_fast = evaluate_fast(root, content, &root_baseline, None);
     let root_full = evaluate_full(root, content, &root_fast, &root_baseline);
-    let root_rare_idx = arena.push_rare_eval(RareNodeEval {
-        growth_rewards: root_fast.growth_rewards,
-        relic_eval: root_fast.relic_eval,
-    });
+    let root_rare_idx = arena.push_rare_eval(RareNodeEval::from(&root_fast));
     let root_terminal =
         !root.is_in_progress || root_fast.won || root_fast.player_dead || root_fast.is_event_defeat;
     let mut root_node = SearchNode {
@@ -7859,10 +7797,7 @@ fn run_boss_tempo_depth_first(
     let root_hash = hash_canonical_key(root);
     let root_fast = evaluate_fast(root, content, &root_baseline, None);
     let root_full = evaluate_full(root, content, &root_fast, &root_baseline);
-    let root_rare_idx = arena.push_rare_eval(RareNodeEval {
-        growth_rewards: root_fast.growth_rewards,
-        relic_eval: root_fast.relic_eval,
-    });
+    let root_rare_idx = arena.push_rare_eval(RareNodeEval::from(&root_fast));
     let root_terminal =
         !root.is_in_progress || root_fast.won || root_fast.player_dead || root_fast.is_event_defeat;
     let mut root_node = SearchNode {
