@@ -612,16 +612,26 @@ internal static class RealCombatDriver
             player.Deck.AddInternal(card, -1, silent: true);
         }
 
-        // 遗物准备：结构化 RelicSpecs 优先于纯 ID 列表 Relics（防止 Relics 去重吞掉显式计数如 KindleCount=0）；
-        // 新合成的 PUMPKIN_CANDLE 默认初始化为 KindleCount=5，显式成员赋值（含显式 0）始终覆盖默认值。
-        HashSet<ModelId> ownedRelicIds = player.Relics.Select(r => r.Id).ToHashSet();
+        // 结构化字段覆盖同名的纯 ID，同时保留原先的遗物获取顺序。
+        List<RelicModel> relicsInOrder = spec.Relics
+            .Select(id => ResolveModel(ModelDb.AllRelics, id, "遗物")).ToList();
+        Dictionary<ModelId, RelicInjectionSpec> relicState = [];
         foreach (RelicInjectionSpec relicSpec in spec.RelicSpecs)
         {
             RelicModel canonical = ResolveModel(ModelDb.AllRelics, relicSpec.RelicId, "遗物");
+            if (relicState.TryAdd(canonical.Id, relicSpec))
+                relicsInOrder.Add(canonical);
+        }
+
+        HashSet<ModelId> ownedRelicIds = player.Relics.Select(relic => relic.Id).ToHashSet();
+        foreach (RelicModel canonical in relicsInOrder)
+        {
             if (!ownedRelicIds.Add(canonical.Id))
                 continue;
             RelicModel mutable = CreateInitializedRelic(canonical, spec);
             player.AddRelicInternal(mutable, -1, silent: true);
+            if (!relicState.TryGetValue(canonical.Id, out RelicInjectionSpec? relicSpec))
+                continue;
             if (relicSpec.IntegerMembers != null)
             {
                 foreach ((string memberName, int value) in relicSpec.IntegerMembers)
@@ -633,22 +643,10 @@ internal static class RealCombatDriver
                     SetRelicStateMember(mutable, memberName, value);
             }
         }
-
-        foreach (string relicId in spec.Relics)
-        {
-            RelicModel canonical = ResolveModel(ModelDb.AllRelics, relicId, "遗物");
-            if (!ownedRelicIds.Add(canonical.Id))
-                continue;
-            RelicModel mutable = CreateInitializedRelic(canonical, spec);
-            player.AddRelicInternal(mutable, -1, silent: true);
-        }
-
         // 药水槽准备（显式指定 PotionSlotCount 时同时支持扩容与缩容，使实际槽位与请求一致）
         foreach (PotionModel? p in player.PotionSlots.ToArray())
             p?.Discard();
-        int desiredSlots = spec.PotionSlotCount is { } explicitSlots
-            ? Math.Max(explicitSlots, spec.Potions.Length)
-            : Math.Max(player.PotionSlots.Count, spec.Potions.Length);
+        int desiredSlots = spec.PotionSlotCount ?? Math.Max(player.PotionSlots.Count, spec.Potions.Length);
         if (desiredSlots >= 0 && desiredSlots != player.PotionSlots.Count)
             player.SetMaxPotionCountInternal(desiredSlots);
         for (int i = 0; i < spec.Potions.Length && i < player.PotionSlots.Count; i++)
