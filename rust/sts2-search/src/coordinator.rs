@@ -269,6 +269,7 @@ struct WorkerScratch {
     marginal_scores: Vec<f64>,
     marginal_order: Vec<usize>,
     probed_sels: Vec<(SmallVec<[usize; 8]>, f64, u64, u64)>,
+    ranked_choices: Vec<(SmallVec<[usize; 8]>, f64)>,
     pack_buf: Vec<u8>,
     action_buf: Vec<ActionTask>,
     slab: LocalStateSlab,
@@ -311,6 +312,7 @@ impl WorkerScratch {
             marginal_scores: Vec::with_capacity(64),
             marginal_order: Vec::with_capacity(64),
             probed_sels: Vec::with_capacity(64),
+            ranked_choices: Vec::new(),
             state: empty_scratch_state(static_ctx),
             pack_buf: Vec::with_capacity(4096),
             action_buf: Vec::with_capacity(16),
@@ -2326,10 +2328,32 @@ fn stage_resolved_choice(
     });
 }
 
+fn replay_screen_choice(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+    selection: &[usize],
+    mut count_resume: impl FnMut(),
+) -> Result<(), KernelError> {
+    count_resume();
+    let mut outcome = CombatEngine::resume_choice(state, content, selection)?;
+    while let StepOutcome::NeedsChoice(request) = outcome {
+        if request.min_count > 0 && request.candidates.is_empty() {
+            return Err(KernelError::InvalidAction(
+                "screen probe cannot fill a required choice without candidates".to_owned(),
+            ));
+        }
+        let end = request.candidates.len();
+        let take = request.min_count.min(end);
+        let fallback: SmallVec<[usize; 8]> = (end - take..end).collect();
+        count_resume();
+        outcome = CombatEngine::resume_choice(state, content, &fallback)?;
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn probe_choice_selection_1t(
     scratch: &mut WorkerScratch,
-    _static_ctx: &Arc<RootStaticContext>,
     content: &dyn ContentDispatcher,
     root_baseline: &RootEvalBaseline,
     profile: &SolverSearchProfile,
@@ -2339,55 +2363,13 @@ fn probe_choice_selection_1t(
     sel: &[usize],
 ) -> f64 {
     clone_battle_state_into(&scratch.choice_paused_states[0], &mut scratch.state);
-    scratch.choice_replay_attempts += 1;
     scratch.transitions += 1;
-    let mut out = match CombatEngine::resume_choice(&mut scratch.state, content, sel) {
-        Ok(out) => out,
-        Err(err) => {
-            if should_abort_search_on_kernel_error(&err) {
-                scratch.record_fatal_error(err);
-            }
-            return f64::NEG_INFINITY;
+    let attempts = &mut scratch.choice_replay_attempts;
+    if let Err(err) = replay_screen_choice(&mut scratch.state, content, sel, || *attempts += 1) {
+        if should_abort_search_on_kernel_error(&err) {
+            scratch.record_fatal_error(err);
         }
-    };
-    let mut step_guard = 0usize;
-    while let StepOutcome::NeedsChoice(sub_req) = out {
-        step_guard += 1;
-        if step_guard >= 4 || sub_req.candidates.is_empty() {
-            if sub_req.min_count == 0 {
-                scratch.choice_replay_attempts += 1;
-                match CombatEngine::resume_choice(&mut scratch.state, content, &[]) {
-                    Ok(next) => {
-                        out = next;
-                        continue;
-                    }
-                    Err(err) => {
-                        if should_abort_search_on_kernel_error(&err) {
-                            scratch.record_fatal_error(err);
-                        }
-                    }
-                }
-            }
-            return f64::NEG_INFINITY;
-        }
-        let fallback_sel: SmallVec<[usize; 8]> = if sub_req.min_count == 0 {
-            SmallVec::new()
-        } else {
-            let take = sub_req.min_count.min(sub_req.candidates.len());
-            let start = sub_req.candidates.len() - take;
-            (start..sub_req.candidates.len()).collect()
-        };
-        scratch.choice_replay_attempts += 1;
-        let next = match CombatEngine::resume_choice(&mut scratch.state, content, &fallback_sel) {
-            Ok(next) => next,
-            Err(err) => {
-                if should_abort_search_on_kernel_error(&err) {
-                    scratch.record_fatal_error(err);
-                }
-                return f64::NEG_INFINITY;
-            }
-        };
-        out = next;
+        return f64::NEG_INFINITY;
     }
 
     let (opt_cost, opt_count) = match task.spec {
@@ -2412,53 +2394,15 @@ fn probe_choice_selection_1t(
         &mut scratch.state,
         |s| {
             clone_battle_state_into(paused_base, s);
-            let mut re_out = match CombatEngine::resume_choice(s, content, sel) {
-                Ok(out) => out,
+            match replay_screen_choice(s, content, sel, || {}) {
+                Ok(()) => true,
                 Err(err) => {
                     if should_abort_search_on_kernel_error(&err) {
                         restore_fatal = Some(err);
                     }
-                    return false;
+                    false
                 }
-            };
-            let mut re_guard = 0usize;
-            while let StepOutcome::NeedsChoice(sub_req) = re_out {
-                re_guard += 1;
-                if re_guard >= 4 || sub_req.candidates.is_empty() {
-                    if sub_req.min_count == 0 {
-                        match CombatEngine::resume_choice(s, content, &[]) {
-                            Ok(next) => {
-                                re_out = next;
-                                continue;
-                            }
-                            Err(err) => {
-                                if should_abort_search_on_kernel_error(&err) {
-                                    restore_fatal = Some(err);
-                                }
-                            }
-                        }
-                    }
-                    return false;
-                }
-                let fallback_sel: SmallVec<[usize; 8]> = if sub_req.min_count == 0 {
-                    SmallVec::new()
-                } else {
-                    let take = sub_req.min_count.min(sub_req.candidates.len());
-                    let start = sub_req.candidates.len() - take;
-                    (start..sub_req.candidates.len()).collect()
-                };
-                let next = match CombatEngine::resume_choice(s, content, &fallback_sel) {
-                    Ok(next) => next,
-                    Err(err) => {
-                        if should_abort_search_on_kernel_error(&err) {
-                            restore_fatal = Some(err);
-                        }
-                        return false;
-                    }
-                };
-                re_out = next;
             }
-            true
         },
         state_hash,
         probe_cache,
@@ -2484,24 +2428,12 @@ fn probe_choice_selection_1t(
 #[allow(clippy::too_many_arguments)]
 fn screen_high_branching_multi_pick(
     scratch: &mut WorkerScratch,
-    choices_so_far: &mut SmallVec<[SmallVec<[usize; 8]>; 2]>,
     task: &ActionTask,
-    action: CompactAction,
-    por_key: u64,
-    is_delayed_or_end_turn: bool,
-    is_turn_setup: bool,
-    max_branches: usize,
-    static_ctx: &Arc<RootStaticContext>,
     content: &dyn ContentDispatcher,
     root_baseline: &RootEvalBaseline,
     policy: &SearchPolicy,
     profile: &SolverSearchProfile,
-    cert: &ClosureCertificate,
-    frozen_incumbent: &FrozenIncumbentBound,
-    tt: &ShardedParetoTT,
     probe_cache: &mut ProbeCacheAccess<'_>,
-    sensitivity: &CombatOrderSensitivity,
-    allow_paid_optional_potions: bool,
     eval_mode: EvalMode,
     req: &sts2_kernel::continuation::ChoiceRequest,
 ) -> bool {
@@ -2536,6 +2468,7 @@ fn screen_high_branching_multi_pick(
         return false;
     }
 
+    scratch.probed_sels.clear();
     if is_optional_multi {
         let mut scores = std::mem::take(&mut scratch.marginal_scores);
         let mut order = std::mem::take(&mut scratch.marginal_order);
@@ -2550,7 +2483,6 @@ fn screen_high_branching_multi_pick(
             let rep = groups[g].0;
             let sc = probe_choice_selection_1t(
                 scratch,
-                static_ctx,
                 content,
                 root_baseline,
                 profile,
@@ -2559,6 +2491,7 @@ fn screen_high_branching_multi_pick(
                 task,
                 &[rep],
             );
+            scratch.probed_sels.push((smallvec::smallvec![rep], sc, 0, 0));
             scores.push(sc);
             order.push(g);
         }
@@ -2573,94 +2506,6 @@ fn screen_high_branching_multi_pick(
         for &g in &order {
             greedy_flat.extend_from_slice(&groups[g].1);
         }
-        let max_greedy = greedy_flat.len().min(req.max_count).min(15);
-        for subset_size in 7..=max_greedy {
-            if scratch.fatal_error.is_some()
-                || scratch.choice_resolved.len() >= CHOICE_RESOLVED_CAPACITY
-            {
-                break;
-            }
-            let mut sel: SmallVec<[usize; 8]> = greedy_flat[..subset_size].iter().copied().collect();
-            sel.sort_unstable();
-            clone_battle_state_into(&scratch.choice_paused_states[0], &mut scratch.state);
-            scratch.choice_replay_attempts += 1;
-            scratch.transitions += 1;
-            let outcome = match CombatEngine::resume_choice(&mut scratch.state, content, &sel) {
-                Ok(outcome) => outcome,
-                Err(err) => {
-                    if should_abort_search_on_kernel_error(&err) {
-                        scratch.record_fatal_error(err);
-                        break;
-                    }
-                    continue;
-                }
-            };
-            choices_so_far.push(sel);
-            match outcome {
-                StepOutcome::Completed | StepOutcome::CombatEnded { .. } => {
-                    stage_resolved_choice(
-                        scratch,
-                        task,
-                        action,
-                        por_key,
-                        choices_so_far.as_slice(),
-                        is_delayed_or_end_turn,
-                        max_branches,
-                        !is_turn_setup,
-                        true,
-                        static_ctx,
-                        content,
-                        root_baseline,
-                        policy,
-                        profile,
-                        cert,
-                        frozen_incumbent,
-                        tt,
-                        probe_cache,
-                        sensitivity,
-                        allow_paid_optional_potions,
-                        eval_mode,
-                    );
-                }
-                StepOutcome::NeedsChoice(_) => {
-                    if allows_brightest_flame(
-                        policy.brightest_flame_max_hp_loss_limit,
-                        root_baseline.initial_brightest_flame_max_hp_spent,
-                        root_baseline.brightest_flame_spent(&scratch.state),
-                    ) {
-                        clone_battle_state_into(
-                            &scratch.state,
-                            &mut scratch.choice_paused_states[1],
-                        );
-                        resolve_choices_recursive(
-                            scratch,
-                            choices_so_far,
-                            1,
-                            task,
-                            action,
-                            por_key,
-                            is_delayed_or_end_turn,
-                            is_turn_setup,
-                            max_branches,
-                            static_ctx,
-                            content,
-                            root_baseline,
-                            policy,
-                            profile,
-                            cert,
-                            frozen_incumbent,
-                            tt,
-                            probe_cache,
-                            sensitivity,
-                            allow_paid_optional_potions,
-                            eval_mode,
-                        );
-                    }
-                }
-            }
-            choices_so_far.pop();
-        }
-
         let keep_groups = 6.min(distinct_n);
         let mut kept_orig: SmallVec<[usize; 24]> = SmallVec::new();
         for &g in &order[..keep_groups] {
@@ -2694,6 +2539,14 @@ fn screen_high_branching_multi_pick(
                 *j = kept_orig[*j];
             }
             v.sort_unstable();
+        }
+        let max_greedy = greedy_flat.len().min(req.max_count).min(15);
+        for subset_size in 7..=max_greedy {
+            let mut selection = SmallVec::from_slice(&greedy_flat[..subset_size]);
+            selection.sort_unstable();
+            if !sub_choices.contains(&selection) {
+                sub_choices.push(selection);
+            }
         }
         scratch.choice_enum_bufs[0] = sub_choices;
         return true;
@@ -2767,7 +2620,6 @@ fn screen_high_branching_multi_pick(
             let trans_before = scratch.transitions;
             let sc = probe_choice_selection_1t(
                 scratch,
-                static_ctx,
                 content,
                 root_baseline,
                 profile,
@@ -2865,7 +2717,6 @@ fn screen_high_branching_multi_pick(
             }
         }
     }
-    probed_sels.clear();
     scratch.probed_sels = probed_sels;
     scratch.marginal_scores = scores;
     scratch.marginal_order = order;
@@ -2941,33 +2792,17 @@ fn resolve_choices_recursive(
                 (req.min_count == 0 && req.max_count > 1 && n > 6)
                     || (req.min_count > 1 && req.max_count >= req.min_count && n > 10)
             });
-    let screened = if need_screen {
-        screen_high_branching_multi_pick(
-            scratch,
-            choices_so_far,
-            task,
-            action,
-            por_key,
-            is_delayed_or_end_turn,
-            is_turn_setup,
-            max_branches,
-            static_ctx,
-            content,
-            root_baseline,
-            policy,
-            profile,
-            cert,
-            frozen_incumbent,
-            tt,
-            probe_cache,
-            sensitivity,
-            allow_paid_optional_potions,
-            eval_mode,
-            &req,
-        )
-    } else {
-        false
-    };
+    let screened = need_screen && screen_high_branching_multi_pick(
+        scratch,
+        task,
+        content,
+        root_baseline,
+        policy,
+        profile,
+        probe_cache,
+        eval_mode,
+        &req,
+    );
     if scratch.fatal_error.is_some() {
         return;
     }
@@ -2988,8 +2823,39 @@ fn resolve_choices_recursive(
         scratch.choice_enum_bufs[depth] = buf;
     }
 
-    let choice_options = std::mem::take(&mut scratch.choice_enum_bufs[depth]);
+    let mut choice_options = std::mem::take(&mut scratch.choice_enum_bufs[depth]);
+    let mut ranked = Vec::new();
     let num_options = choice_options.len();
+    if screened {
+        ranked = std::mem::take(&mut scratch.ranked_choices);
+        // Reuse exact scores from screening. A combination needs its own probe
+        // when only its individual cards or anchor combinations were scored.
+        for selection in choice_options.drain(..) {
+            let score = match scratch
+                .probed_sels
+                .iter()
+                .find(|(sel, _, _, _)| *sel == selection)
+            {
+                Some((_, score, _, _)) => *score,
+                None => probe_choice_selection_1t(
+                    scratch,
+                    content,
+                    root_baseline,
+                    profile,
+                    eval_mode,
+                    probe_cache,
+                    task,
+                    &selection,
+                ),
+            };
+            if scratch.fatal_error.is_some() {
+                break;
+            }
+            ranked.push((selection, score));
+        }
+        scratch.probed_sels.clear();
+        ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    }
     let is_expensive_hook_resume = scratch.choice_paused_states[depth]
         .pending
         .as_ref()
@@ -3005,10 +2871,26 @@ fn resolve_choices_recursive(
                 )
             })
         });
-    for (opt_idx, sel) in choice_options.iter().enumerate() {
-        if scratch.fatal_error.is_some()
-            || scratch.choice_resolved.len() >= CHOICE_RESOLVED_CAPACITY
-        {
+    let selections = ranked.iter().map(|(sel, _)| sel).chain(choice_options.iter());
+    for (opt_idx, sel) in selections.enumerate() {
+        if scratch.fatal_error.is_some() {
+            break;
+        }
+        if scratch.choice_resolved.len() >= CHOICE_RESOLVED_CAPACITY {
+            if screened {
+                static ENABLED: OnceLock<bool> = OnceLock::new();
+                if *ENABLED.get_or_init(|| {
+                    std::env::var_os("COMBATSOLVER_RS_TRACE_CHOICE_SCREEN").is_some()
+                }) {
+                    use std::io::Write;
+                    let _ = writeln!(
+                        std::io::stderr().lock(),
+                        "choice_screen_capacity skipped={} best_skipped_score={}",
+                        ranked.len() - opt_idx,
+                        ranked[opt_idx].1
+                    );
+                }
+            }
             break;
         }
         let est_total_options = scratch.choice_resolved.len() + (num_options - opt_idx);
@@ -3115,6 +2997,10 @@ fn resolve_choices_recursive(
             }
         }
         choices_so_far.pop();
+    }
+    if screened {
+        ranked.clear();
+        scratch.ranked_choices = ranked;
     }
     scratch.choice_enum_bufs[depth] = choice_options;
 }
