@@ -105,9 +105,15 @@ pub struct CardDto {
     pub costs_x_energy: bool,
     #[serde(default)]
     pub local_energy_modifiers: Vec<LocalEnergyModifierDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temporary_star_costs: Option<Vec<crate::TemporaryStarCost>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temporary_star_cost_override_this_turn: Option<i32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub temporary_free_this_turn: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub temporary_free_until_played: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub temporary_free_this_combat: bool,
     pub temporary_cost_override_this_turn: Option<i32>,
     pub temporary_cost_override_this_turn_or_until_played: Option<i32>,
@@ -847,6 +853,39 @@ fn export_field_value(fv: &FieldValue) -> FieldValueDto {
     }
 }
 
+fn import_temporary_star_costs(card: &CardDto) -> Result<Vec<crate::TemporaryStarCost>, KernelError> {
+    use crate::TemporaryStarCost;
+
+    if let Some(costs) = &card.temporary_star_costs {
+        return Ok(costs.clone());
+    }
+
+    let legacy = [
+        card.temporary_star_cost_override_this_turn.map(|cost| TemporaryStarCost {
+            cost,
+            ..TemporaryStarCost::FREE_THIS_TURN
+        }),
+        card.temporary_free_this_turn.then_some(TemporaryStarCost {
+            clears_when_card_is_played: false,
+            ..TemporaryStarCost::FREE_THIS_TURN
+        }),
+        card.temporary_free_until_played.then_some(TemporaryStarCost {
+            clears_when_card_is_played: true,
+            ..TemporaryStarCost::FREE_THIS_COMBAT
+        }),
+        card.temporary_free_this_combat.then_some(TemporaryStarCost::FREE_THIS_COMBAT),
+    ];
+    let mut costs = legacy.into_iter().flatten();
+    let first = costs.next();
+    if costs.next().is_some() {
+        return Err(KernelError::InvalidState(format!(
+            "Card {} (handle {}) has an unordered legacy temporary star cost snapshot; exact replay requires temporaryStarCosts",
+            card.card_id, card.handle,
+        )));
+    }
+    Ok(first.into_iter().collect())
+}
+
 pub fn import_live_state(
     dto: &LiveStateJson,
     content: &dyn ContentDispatcher,
@@ -967,15 +1006,6 @@ pub fn import_live_state(
         if c.costs_x_energy {
             flags |= CardTempFlags::COSTS_X_ENERGY;
         }
-        if c.temporary_free_this_turn {
-            flags |= CardTempFlags::TEMPORARY_FREE_TURN;
-        }
-        if c.temporary_free_until_played {
-            flags |= CardTempFlags::TEMPORARY_FREE_PLAY;
-        }
-        if c.temporary_free_this_combat {
-            flags |= CardTempFlags::TEMPORARY_FREE_COMBAT;
-        }
         if c.temporary_retain_this_turn {
             flags |= CardTempFlags::TEMPORARY_RETAIN_TURN;
         }
@@ -1015,6 +1045,7 @@ pub fn import_live_state(
         };
 
         let mut ext = CardExtension::default();
+        ext.temporary_star_costs = import_temporary_star_costs(c)?;
         for m in &c.local_energy_modifiers {
             ext.local_energy_modifiers.push(LocalEnergyModifier {
                 kind: parse_local_energy_mod_kind(&m.kind)?,
@@ -1024,10 +1055,7 @@ pub fn import_live_state(
         }
         ext.enchantment = enchantment;
         ext.private_fields = import_fields(&c.private_fields)?;
-        let ext_index = if ext.local_energy_modifiers.is_empty()
-            && ext.enchantment.is_none()
-            && ext.private_fields.is_empty()
-        {
+        let ext_index = if ext.is_empty() {
             None
         } else {
             let idx = card_extensions.len() as u32;
@@ -1059,9 +1087,6 @@ pub fn import_live_state(
             ),
             clone_of_handle: OptCardHandle::from_option(
                 c.clone_of_handle.map(|h| CardHandle(h as u32)),
-            ),
-            temp_star_cost_override_this_turn: OptI16::from_option(
-                c.temporary_star_cost_override_this_turn,
             ),
             temp_cost_override_this_turn: OptI16::from_option(c.temporary_cost_override_this_turn),
             temp_cost_override_this_turn_or_until_played: OptI16::from_option(
@@ -1585,14 +1610,13 @@ pub fn export_live_state(state: &BattleState) -> Result<LiveStateJson, KernelErr
                             .collect()
                     })
                     .unwrap_or_default(),
-                temporary_star_cost_override_this_turn: c.temp_star_cost_override_this_turn.get(),
-                temporary_free_this_turn: c.temp_flags.contains(CardTempFlags::TEMPORARY_FREE_TURN),
-                temporary_free_until_played: c
-                    .temp_flags
-                    .contains(CardTempFlags::TEMPORARY_FREE_PLAY),
-                temporary_free_this_combat: c
-                    .temp_flags
-                    .contains(CardTempFlags::TEMPORARY_FREE_COMBAT),
+                temporary_star_costs: Some(
+                    ext.map(|e| e.temporary_star_costs.clone()).unwrap_or_default(),
+                ),
+                temporary_star_cost_override_this_turn: None,
+                temporary_free_this_turn: false,
+                temporary_free_until_played: false,
+                temporary_free_this_combat: false,
                 temporary_cost_override_this_turn: c.temp_cost_override_this_turn.get(),
                 temporary_cost_override_this_turn_or_until_played: c
                     .temp_cost_override_this_turn_or_until_played

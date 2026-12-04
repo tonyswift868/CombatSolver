@@ -3546,19 +3546,14 @@ fn set_to_free_this_turn(state: &mut BattleState, handle: CardHandle) {
             });
         }
     }
-    if !meta.flags.contains(CardStaticFlags::IS_X_STAR_COST) {
-        if let Some(c) = state.card_mut(handle) {
-            c.temp_star_cost_override_this_turn = OptI16::some(0);
-            state.mark_eot_card_cleanup_dirty();
-        }
+    if let Some(ext) = state.card_ext_mut(handle) {
+        ext.temporary_star_costs.push(sts2_kernel::TemporaryStarCost::FREE_THIS_TURN);
     }
 }
 
 fn make_free_this_combat(state: &mut BattleState, handle: CardHandle) {
-    if let Some(c) = state.card_mut(handle) {
-        c.temp_flags.insert(CardTempFlags::TEMPORARY_FREE_COMBAT);
-    }
     if let Some(ext) = state.card_ext_mut(handle) {
+        ext.temporary_star_costs.push(sts2_kernel::TemporaryStarCost::FREE_THIS_COMBAT);
         ext.push_local_energy_modifier(LocalEnergyModifier {
             kind: LocalEnergyModifierKind::FreeThisCombat,
             amount: 0,
@@ -3652,7 +3647,6 @@ fn create_offer_card_instance(
         floor_added_to_deck: OptI16::NONE,
         deck_card_handle: OptCardHandle::NONE,
         clone_of_handle: OptCardHandle::NONE,
-        temp_star_cost_override_this_turn: OptI16::NONE,
         temp_cost_override_this_turn: OptI16::NONE,
         temp_cost_override_this_turn_or_until_played: OptI16::NONE,
         temp_cost_override_this_combat: OptI16::NONE,

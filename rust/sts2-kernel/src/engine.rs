@@ -50,6 +50,10 @@ impl CombatEngine {
         state.player.cumulative_hp_lost = 0;
         state.player.counters.death_save_use_count = 0;
         state.player.counters.death_save_hp_restored = 0;
+        state.player.counters.death_save_relic_hp_restored = 0;
+        state.player.counters.death_save_potion_hp_restored = 0;
+        state.player.counters.show_off_rewards = 0;
+        state.player.counters.show_off_growth_events = 0;
         if let Some(pc) = state.player_creature_mut() {
             pc.cumulative_hp_lost = 0;
         }
@@ -72,19 +76,15 @@ impl CombatEngine {
                 deck_card_handle: OptCardHandle::some(deck_h),
                 pile: PileType::Draw,
                 ext_index: None,
-                temp_star_cost_override_this_turn: OptI16::NONE,
                 temp_cost_override_this_turn: OptI16::NONE,
                 temp_cost_override_this_turn_or_until_played: OptI16::NONE,
                 temp_cost_override_this_combat: OptI16::NONE,
                 temp_flags: deck_card.temp_flags
-                    & !(CardTempFlags::TEMPORARY_SLY_TURN
-                        | CardTempFlags::TEMPORARY_FREE_TURN
-                        | CardTempFlags::TEMPORARY_RETAIN_TURN
-                        | CardTempFlags::TEMPORARY_FREE_PLAY
-                        | CardTempFlags::TEMPORARY_FREE_COMBAT),
+                    & !(CardTempFlags::TEMPORARY_SLY_TURN | CardTempFlags::TEMPORARY_RETAIN_TURN),
                 ..deck_card
             };
-            if let Some(ext) = state.card_ext(deck_card.ext_index).cloned() {
+            if let Some(mut ext) = state.card_ext(deck_card.ext_index).cloned() {
+                ext.temporary_star_costs.clear();
                 let idx = state.card_extensions.len() as u32;
                 state.card_extensions.push(ext);
                 copy.ext_index = Some(idx);
@@ -623,7 +623,7 @@ impl CombatEngine {
             state.player.stars
         } else {
             let local_star =
-                ordering::resolve_local_star_cost_card(&card, meta.canonical_star_cost);
+                ordering::resolve_local_star_cost_card(state, &card, meta.canonical_star_cost);
             if active_combat && (!cache_ok || comb.contains(HookSlot::TryModifyStarCostInCombat)) {
                 let (modified, was_modified) = hooks::modify_star_cost_in_combat_unchecked_active(
                     state,
@@ -1309,13 +1309,11 @@ impl CombatEngine {
 
     fn clear_after_play_modifiers(state: &mut BattleState, card_handle: CardHandle) {
         if let Some(c) = state.card_mut(card_handle) {
-            c.temp_flags.remove(CardTempFlags::TEMPORARY_FREE_PLAY);
             c.temp_cost_override_this_turn_or_until_played = OptI16::NONE;
-            c.temp_star_cost_override_this_turn = OptI16::NONE;
             if let Some(ext_idx) = c.ext_index {
-                state.card_extensions[ext_idx as usize]
-                    .local_energy_modifiers
-                    .retain(|m| !m.kind.clears_after_play());
+                let ext = &mut state.card_extensions[ext_idx as usize];
+                ext.local_energy_modifiers.retain(|m| !m.kind.clears_after_play());
+                ext.temporary_star_costs.retain(|m| !m.clears_when_card_is_played);
             }
         }
     }
@@ -2573,8 +2571,7 @@ impl CombatEngine {
         };
         let delta_len = state.static_ctx.root_combat_delta_len;
         let total = state.cards.len();
-        let cleanup_flags = CardTempFlags::TEMPORARY_FREE_TURN
-            | CardTempFlags::TEMPORARY_RETAIN_TURN
+        let cleanup_flags = CardTempFlags::TEMPORARY_RETAIN_TURN
             | CardTempFlags::TEMPORARY_SLY_TURN
             | CardTempFlags::EXHAUST_ON_NEXT_PLAY;
         let mut skipped_non_combat_dirty = false;
@@ -2609,7 +2606,6 @@ impl CombatEngine {
                             !c.temp_flags.intersects(cleanup_flags)
                                 && c.temp_cost_override_this_turn.is_none()
                                 && c.temp_cost_override_this_turn_or_until_played.is_none()
-                                && c.temp_star_cost_override_this_turn.is_none()
                                 && c.ext_index.is_none(),
                             "end_of_turn_cleanup skipped dirty card at {idx}: {c:?}"
                         );
@@ -2633,24 +2629,8 @@ impl CombatEngine {
                         }
                         continue;
                     }
-                    let changed = c.temp_flags.intersects(cleanup_flags)
-                        || c.temp_cost_override_this_turn.is_some()
-                        || c.temp_cost_override_this_turn_or_until_played.is_some()
-                        || c.temp_star_cost_override_this_turn.is_some();
-                    if changed {
-                        c.temp_flags.remove(cleanup_flags);
-                        c.temp_cost_override_this_turn = OptI16::NONE;
-                        c.temp_cost_override_this_turn_or_until_played = OptI16::NONE;
-                        c.temp_star_cost_override_this_turn = OptI16::NONE;
-                    }
-                    let ext_idx_opt = c.ext_index;
-                    if changed {
+                    if Self::clear_end_of_turn_modifiers(c, &mut state.card_extensions, cleanup_flags) {
                         state.mark_card_meta_dirty(idx);
-                    }
-                    if let Some(ext_idx) = ext_idx_opt {
-                        state.card_extensions[ext_idx as usize]
-                            .local_energy_modifiers
-                            .retain(|m| !m.kind.clears_at_end_of_turn());
                     }
                 }
             }
@@ -2669,14 +2649,8 @@ impl CombatEngine {
                     }
                     continue;
                 }
-                c.temp_flags.remove(cleanup_flags);
-                c.temp_cost_override_this_turn = OptI16::NONE;
-                c.temp_cost_override_this_turn_or_until_played = OptI16::NONE;
-                c.temp_star_cost_override_this_turn = OptI16::NONE;
-                if let Some(ext_idx) = c.ext_index {
-                    state.card_extensions[ext_idx as usize]
-                        .local_energy_modifiers
-                        .retain(|m| !m.kind.clears_at_end_of_turn());
+                if Self::clear_end_of_turn_modifiers(c, &mut state.card_extensions, cleanup_flags) {
+                    state.mark_card_meta_dirty(idx);
                 }
             }
         } else {
@@ -2695,29 +2669,36 @@ impl CombatEngine {
                     }
                     continue;
                 }
-                let changed = c.temp_flags.intersects(cleanup_flags)
-                    || c.temp_cost_override_this_turn.is_some()
-                    || c.temp_cost_override_this_turn_or_until_played.is_some()
-                    || c.temp_star_cost_override_this_turn.is_some();
-                if changed {
-                    c.temp_flags.remove(cleanup_flags);
-                    c.temp_cost_override_this_turn = OptI16::NONE;
-                    c.temp_cost_override_this_turn_or_until_played = OptI16::NONE;
-                    c.temp_star_cost_override_this_turn = OptI16::NONE;
-                }
-                let ext_idx_opt = c.ext_index;
-                if changed {
+                if Self::clear_end_of_turn_modifiers(c, &mut state.card_extensions, cleanup_flags) {
                     state.mark_card_meta_dirty(idx);
-                }
-                if let Some(ext_idx) = ext_idx_opt {
-                    state.card_extensions[ext_idx as usize]
-                        .local_energy_modifiers
-                        .retain(|m| !m.kind.clears_at_end_of_turn());
                 }
             }
         }
         state.eot_card_cleanup_dirty.0 = skipped_non_combat_dirty;
         Self::reset_turn_counters(state);
+    }
+
+    fn clear_end_of_turn_modifiers(
+        card: &mut CardInst,
+        extensions: &mut [crate::CardExtension],
+        cleanup_flags: CardTempFlags,
+    ) -> bool {
+        let mut changed = card.temp_flags.intersects(cleanup_flags)
+            || card.temp_cost_override_this_turn.is_some()
+            || card.temp_cost_override_this_turn_or_until_played.is_some();
+        if changed {
+            card.temp_flags.remove(cleanup_flags);
+            card.temp_cost_override_this_turn = OptI16::NONE;
+            card.temp_cost_override_this_turn_or_until_played = OptI16::NONE;
+        }
+        if let Some(idx) = card.ext_index {
+            let ext = &mut extensions[idx as usize];
+            ext.local_energy_modifiers.retain(|m| !m.kind.clears_at_end_of_turn());
+            let len = ext.temporary_star_costs.len();
+            ext.temporary_star_costs.retain(|m| !m.clears_when_turn_ends);
+            changed |= len != ext.temporary_star_costs.len();
+        }
+        changed
     }
 
     fn reset_turn_counters(state: &mut BattleState) {

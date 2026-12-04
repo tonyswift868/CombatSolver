@@ -1818,7 +1818,7 @@ mod tests {
 
     fn sample_req(search_budget_ms: i32, overall_timeout_ms: i32) -> HostSolveRequest {
         serde_json::from_value(serde_json::json!({
-            "abiVersion": 1,
+            "abiVersion": ABI_VERSION,
             "requestId": "timeout-test",
             "liveState": {
                 "encounterId": "FUZZY_WURM_CRAWLER_WEAK",

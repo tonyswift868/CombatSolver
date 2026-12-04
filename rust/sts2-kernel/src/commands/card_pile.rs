@@ -332,7 +332,6 @@ pub fn create_card_in_combat(
         floor_added_to_deck: OptI16::NONE,
         deck_card_handle: OptCardHandle::NONE,
         clone_of_handle: OptCardHandle::NONE,
-        temp_star_cost_override_this_turn: OptI16::NONE,
         temp_cost_override_this_turn: OptI16::NONE,
         temp_cost_override_this_turn_or_until_played: OptI16::NONE,
         temp_cost_override_this_combat: OptI16::NONE,

@@ -272,11 +272,8 @@ fn set_to_free_this_turn(state: &mut BattleState, handle: CardHandle) {
             });
         }
     }
-    if !meta.flags.contains(CardStaticFlags::IS_X_STAR_COST) {
-        if let Some(c) = state.card_mut(handle) {
-            c.temp_star_cost_override_this_turn = sts2_kernel::OptI16::some(0);
-            state.mark_eot_card_cleanup_dirty();
-        }
+    if let Some(ext) = state.card_ext_mut(handle) {
+        ext.temporary_star_costs.push(sts2_kernel::TemporaryStarCost::FREE_THIS_TURN);
     }
 }
 

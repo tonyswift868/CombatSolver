@@ -2350,7 +2350,6 @@ fn write_card_non_fast(
                 | card.keywords_removed_from_outside.bits()
                 | (card.captured_energy_x_value as u16)
                 | (card.base_replay_count as u16)
-                | card.temp_star_cost_override_this_turn.raw()
                 | card.temp_cost_override_this_combat.raw())
                 == 0
         {
@@ -2393,7 +2392,6 @@ fn write_card_slow(w: &mut ByteWriter<'_>, card: &CardInst, remaining_cards: usi
         | (u16::from(card.floor_added_to_deck.is_some()) << 4)
         | (u16::from(card.deck_card_handle.is_some()) << 5)
         | (u16::from(card.clone_of_handle.is_some()) << 6)
-        | (u16::from(card.temp_star_cost_override_this_turn.is_some()) << 7)
         | (u16::from(card.temp_cost_override_this_turn.is_some()) << 8)
         | (u16::from(card.temp_cost_override_this_turn_or_until_played.is_some()) << 9)
         | (u16::from(card.temp_cost_override_this_combat.is_some()) << 10)
@@ -2437,9 +2435,6 @@ fn write_card_slow(w: &mut ByteWriter<'_>, card: &CardInst, remaining_cards: usi
             }
             if let Some(h) = card.clone_of_handle.get() {
                 w.var_u32_unchecked(h.0);
-            }
-            if let Some(v) = card.temp_star_cost_override_this_turn.get() {
-                w.i32_unchecked(v);
             }
             if let Some(v) = card.temp_cost_override_this_turn.get() {
                 w.i32_unchecked(v);
@@ -3032,6 +3027,7 @@ pub fn pack_state(state: &BattleState, out: &mut Vec<u8>) {
     // CardExtensions
     w.var_u32(state.card_extensions.len() as u32);
     for ext in &state.card_extensions {
+        write_temporary_star_costs(&mut w, &ext.temporary_star_costs);
         let epf_empty = ext
             .enchantment
             .as_ref()
@@ -3820,7 +3816,6 @@ fn read_packed_card_at(
             floor_added_to_deck,
             deck_card_handle,
             clone_of_handle: OptCardHandle::NONE,
-            temp_star_cost_override_this_turn: OptI16::NONE,
             temp_cost_override_this_turn,
             temp_cost_override_this_turn_or_until_played,
             temp_cost_override_this_combat: OptI16::NONE,
@@ -3878,11 +3873,6 @@ fn read_packed_card_at(
             OptCardHandle::some(CardHandle(r.var_u32()?))
         } else {
             OptCardHandle::NONE
-        };
-        let temp_star_cost_override_this_turn = if (opt_mask & (1 << 7)) != 0 {
-            OptI16::some_clamped(r.i32()?)
-        } else {
-            OptI16::NONE
         };
         let temp_cost_override_this_turn = if (opt_mask & (1 << 8)) != 0 {
             OptI16::some_clamped(r.i32()?)
@@ -3954,7 +3944,6 @@ fn read_packed_card_at(
             floor_added_to_deck,
             deck_card_handle,
             clone_of_handle,
-            temp_star_cost_override_this_turn,
             temp_cost_override_this_turn,
             temp_cost_override_this_turn_or_until_played,
             temp_cost_override_this_combat,
@@ -4134,6 +4123,10 @@ fn unpack_state_inner(
             counters.melody_cards_finished_this_turn = take_bit_i32!(25);
             counters.death_save_use_count = take_bit_i32!(26);
             counters.death_save_hp_restored = take_bit_i32!(27);
+            counters.death_save_relic_hp_restored = take_bit_i32!(28);
+            counters.death_save_potion_hp_restored = take_bit_i32!(29);
+            counters.show_off_rewards = take_bit_i32!(30);
+            counters.show_off_growth_events = take_bit_i32!(31);
         }
         debug_assert_eq!(off, n_i32 * 4);
         p.counters = counters;
@@ -4618,85 +4611,54 @@ fn unpack_state_inner(
 
     // CardExtensions (reuse Vec/BTreeMap capacity in-place)
     let ext_len = r.var_u32()? as usize;
-    let old_ext_len = out.card_extensions.len();
-    for idx in 0..ext_len {
-        let mlen = r.var_u32()? as usize;
-        if idx < old_ext_len {
-            let de = &mut out.card_extensions[idx];
-            if mlen == 0 {
-                if !de.local_energy_modifiers.is_empty() {
-                    de.local_energy_modifiers.clear();
-                }
-            } else {
-                de.local_energy_modifiers.clear();
-                de.local_energy_modifiers.reserve(mlen);
-                for _ in 0..mlen {
-                    let mraw = r.take(6)?;
-                    de.local_energy_modifiers.push(LocalEnergyModifier {
-                        kind: decode_mod_kind(mraw[0])?,
-                        amount: slice_i32(mraw, 1),
-                        is_reduce_only: mraw[5] != 0,
-                    });
-                }
-            }
-            if r.u8()? == 0 {
-                de.enchantment = None;
-            } else {
-                let eraw = r.take(7)?;
-                let id = decode_enchantment_id(slice_u16(eraw, 0))?;
-                let amount = slice_i32(eraw, 2);
-                let status = decode_ench_status(eraw[6])?;
-                if let Some(en) = de.enchantment.as_mut() {
-                    en.id = id;
-                    en.amount = amount;
-                    en.status = status;
-                    r.cow_field_map_into(&mut en.private_fields)?;
-                } else {
-                    de.enchantment = Some(EnchantmentInst {
-                        id,
-                        amount,
-                        status,
-                        private_fields: r.cow_field_map()?,
-                    });
-                }
-            }
-            r.cow_field_map_into(&mut de.private_fields)?;
-        } else {
-            let local_energy_modifiers = if mlen == 0 {
-                Vec::new()
-            } else {
-                let mut v = Vec::with_capacity(mlen);
-                for _ in 0..mlen {
-                    let mraw = r.take(6)?;
-                    v.push(LocalEnergyModifier {
-                        kind: decode_mod_kind(mraw[0])?,
-                        amount: slice_i32(mraw, 1),
-                        is_reduce_only: mraw[5] != 0,
-                    });
-                }
-                v
-            };
-            let enchantment = if r.u8()? == 0 {
-                None
-            } else {
-                let eraw = r.take(7)?;
-                Some(EnchantmentInst {
-                    id: decode_enchantment_id(slice_u16(eraw, 0))?,
-                    amount: slice_i32(eraw, 2),
-                    status: decode_ench_status(eraw[6])?,
-                    private_fields: r.cow_field_map()?,
-                })
-            };
-            let private_fields = r.cow_field_map()?;
-            out.card_extensions.push(CardExtension {
-                local_energy_modifiers,
-                enchantment,
-                private_fields,
+    out.card_extensions.resize_with(ext_len, CardExtension::default);
+    for ext in &mut out.card_extensions {
+        let star_costs = r.var_u32()? as usize;
+        ext.temporary_star_costs.clear();
+        ext.temporary_star_costs.reserve(star_costs);
+        for _ in 0..star_costs {
+            let cost = r.i32()?;
+            let expires = r.u8()?;
+            ext.temporary_star_costs.push(sts2_kernel::TemporaryStarCost {
+                cost,
+                clears_when_turn_ends: expires & 1 != 0,
+                clears_when_card_is_played: expires & 2 != 0,
             });
         }
-    }
-    if old_ext_len > ext_len {
-        out.card_extensions.truncate(ext_len);
+
+        let mlen = r.var_u32()? as usize;
+        ext.local_energy_modifiers.clear();
+        ext.local_energy_modifiers.reserve(mlen);
+        for _ in 0..mlen {
+            let mraw = r.take(6)?;
+            ext.local_energy_modifiers.push(LocalEnergyModifier {
+                kind: decode_mod_kind(mraw[0])?,
+                amount: slice_i32(mraw, 1),
+                is_reduce_only: mraw[5] != 0,
+            });
+        }
+        if r.u8()? == 0 {
+            ext.enchantment = None;
+        } else {
+            let eraw = r.take(7)?;
+            let id = decode_enchantment_id(slice_u16(eraw, 0))?;
+            let amount = slice_i32(eraw, 2);
+            let status = decode_ench_status(eraw[6])?;
+            if let Some(en) = ext.enchantment.as_mut() {
+                en.id = id;
+                en.amount = amount;
+                en.status = status;
+                r.cow_field_map_into(&mut en.private_fields)?;
+            } else {
+                ext.enchantment = Some(EnchantmentInst {
+                    id,
+                    amount,
+                    status,
+                    private_fields: r.cow_field_map()?,
+                });
+            }
+        }
+        r.cow_field_map_into(&mut ext.private_fields)?;
     }
 
     // Creatures
@@ -5658,9 +5620,8 @@ fn write_canonical_card(w: &mut ByteWriter<'_>, state: &BattleState, h: CardHand
         w.u8(0);
         return;
     };
-    let ext_opt = state.card_ext(card.ext_index);
-    let opt_mask = u16::from(card.temp_star_cost_override_this_turn.is_some())
-        | (u16::from(card.temp_cost_override_this_turn.is_some()) << 1)
+    let ext_opt = state.card_ext(card.ext_index).filter(|ext| !ext.is_empty());
+    let opt_mask = (u16::from(card.temp_cost_override_this_turn.is_some()) << 1)
         | (u16::from(card.temp_cost_override_this_turn_or_until_played.is_some()) << 2)
         | (u16::from(card.temp_cost_override_this_combat.is_some()) << 3)
         | (u16::from(card.affliction.is_some()) << 4)
@@ -5685,7 +5646,6 @@ fn write_canonical_card(w: &mut ByteWriter<'_>, state: &BattleState, h: CardHand
     if (opt_mask & (1 << 10)) != 0 { w.u16(card.keywords_added_from_outside.bits()); }
     if (opt_mask & (1 << 11)) != 0 { w.u16(card.keywords_removed_from_outside.bits()); }
     if (opt_mask & (1 << 12)) != 0 { w.u16(card.temp_flags.bits()); }
-    if let Some(v) = card.temp_star_cost_override_this_turn.get() { w.i32(v); }
     if let Some(v) = card.temp_cost_override_this_turn.get() { w.i32(v); }
     if let Some(v) = card.temp_cost_override_this_turn_or_until_played.get() { w.i32(v); }
     if let Some(v) = card.temp_cost_override_this_combat.get() { w.i32(v); }
@@ -5697,6 +5657,7 @@ fn write_canonical_card(w: &mut ByteWriter<'_>, state: &BattleState, h: CardHand
         w.u16(cid as u16);
     }
     if let Some(ext) = ext_opt {
+        write_temporary_star_costs(w, &ext.temporary_star_costs);
         w.var_u32(ext.local_energy_modifiers.len() as u32);
         for m in &ext.local_energy_modifiers {
             w.u8(m.kind as u8);
@@ -5714,6 +5675,14 @@ fn write_canonical_card(w: &mut ByteWriter<'_>, state: &BattleState, h: CardHand
             None => w.u8(0),
         }
         w.field_map(&ext.private_fields);
+    }
+}
+
+fn write_temporary_star_costs(w: &mut ByteWriter<'_>, costs: &[sts2_kernel::TemporaryStarCost]) {
+    w.var_u32(costs.len() as u32);
+    for cost in costs {
+        w.i32(cost.cost);
+        w.u8(u8::from(cost.clears_when_turn_ends) | (u8::from(cost.clears_when_card_is_played) << 1));
     }
 }
 
@@ -5747,7 +5716,11 @@ fn write_player_counters(w: &mut ByteWriter<'_>, c: &PlayerCounters) {
         | (u32::from(c.zero_cost_attacks_started_this_turn != 0) << 14)
         | (u32::from(c.first_in_series_card_plays_started_this_turn != 0) << 15)
         | (u32::from(c.death_save_use_count != 0) << 26)
-        | (u32::from(c.death_save_hp_restored != 0) << 27);
+        | (u32::from(c.death_save_hp_restored != 0) << 27)
+        | (u32::from(c.death_save_relic_hp_restored != 0) << 28)
+        | (u32::from(c.death_save_potion_hp_restored != 0) << 29)
+        | (u32::from(c.show_off_rewards != 0) << 30)
+        | (u32::from(c.show_off_growth_events != 0) << 31);
     if fool_or != 0 {
         c_mask |= (u32::from(c.wah_started_this_turn != 0) << 16)
             | (u32::from(c.cho_started_this_turn != 0) << 17)
@@ -5764,11 +5737,11 @@ fn write_player_counters(w: &mut ByteWriter<'_>, c: &PlayerCounters) {
         w.u32(0);
         return;
     }
-    w.ensure(132);
+    w.ensure(148);
     unsafe {
         w.u32_unchecked(c_mask);
         if stars_nz {
-            w.dec_unchecked_with_tail(c.stars_gained_this_turn, 112);
+            w.dec_unchecked_with_tail(c.stars_gained_this_turn, 128);
         }
         let mut p = w.cur;
         macro_rules! write_nz_i32 {
@@ -5807,6 +5780,10 @@ fn write_player_counters(w: &mut ByteWriter<'_>, c: &PlayerCounters) {
         }
         write_nz_i32!(c.death_save_use_count);
         write_nz_i32!(c.death_save_hp_restored);
+        write_nz_i32!(c.death_save_relic_hp_restored);
+        write_nz_i32!(c.death_save_potion_hp_restored);
+        write_nz_i32!(c.show_off_rewards);
+        write_nz_i32!(c.show_off_growth_events);
         w.cur = p;
     }
 }
@@ -6130,7 +6107,7 @@ fn hash_canonical_card_slow(
             }
         } else if card.affliction.is_none() {
             if let Some(ei) = card.ext_index {
-                if let Some(ext) = card_extensions.get(ei as usize) {
+                if let Some(ext) = card_extensions.get(ei as usize).filter(|ext| !ext.is_empty()) {
                     flush_pending_fast_cards(h, pending_buf, pending_len);
                     let slow_tag = (1u64 << 14)
                         | (card.id as u64)
@@ -6139,26 +6116,7 @@ fn hash_canonical_card_slow(
                     let cost_upg_word = (card.base_energy_cost as u32 as u64)
                         | ((card.upgrade_level as u32 as u64) << 32);
                     h.mix_u64x2(slow_tag, cost_upg_word);
-                    h.mix_u32(ext.local_energy_modifiers.len() as u32);
-                    for m in &ext.local_energy_modifiers {
-                        h.mix_u64(
-                            ((m.kind as u64) << 40)
-                                | ((u64::from(m.is_reduce_only)) << 32)
-                                | (m.amount as u32 as u64),
-                        );
-                    }
-                    match &ext.enchantment {
-                        Some(e) => {
-                            h.mix_u64(
-                                1 | ((e.id as u64) << 8)
-                                    | ((e.status as u64) << 24)
-                                    | ((e.amount as u32 as u64) << 32),
-                            );
-                            hash_field_map(h, &e.private_fields);
-                        }
-                        None => h.mix_u64(0),
-                    }
-                    hash_field_map(h, &ext.private_fields);
+                    hash_card_extension(h, ext);
                     return;
                 }
             }
@@ -6172,7 +6130,6 @@ fn hash_canonical_card_slow(
             | card.keywords_removed_from_outside.bits()
             | (card.captured_energy_x_value as u16)
             | (card.base_replay_count as u16)
-            | card.temp_star_cost_override_this_turn.raw()
             | card.temp_cost_override_this_combat.raw();
         if common_other == 0 {
             let tf = card.temp_flags.bits();
@@ -6203,16 +6160,15 @@ fn hash_canonical_card_slow(
             }
         }
     }
-    let has_ext = card
-        .ext_index
-        .is_some_and(|i| (i as usize) < card_extensions.len());
-    let rare_mask = u16::from(card.temp_star_cost_override_this_turn.is_some())
-        | (u16::from(card.temp_cost_override_this_turn.is_some()) << 1)
+    let ext = card.ext_index
+        .and_then(|i| card_extensions.get(i as usize))
+        .filter(|ext| !ext.is_empty());
+    let rare_mask = (u16::from(card.temp_cost_override_this_turn.is_some()) << 1)
         | (u16::from(card.temp_cost_override_this_turn_or_until_played.is_some()) << 2)
         | (u16::from(card.temp_cost_override_this_combat.is_some()) << 3)
         | (u16::from(card.affliction.is_some()) << 4)
         | (u16::from(card.transform_into_after_play.is_some()) << 5)
-        | (u16::from(has_ext) << 6)
+        | (u16::from(ext.is_some()) << 6)
         | (u16::from(card.captured_energy_x_value != 0) << 7)
         | (u16::from(card.base_replay_count != 0) << 8)
         | (u16::from(card.keywords_added_from_outside.bits() != 0) << 9)
@@ -6262,9 +6218,6 @@ fn hash_canonical_card_slow(
             | ((card.temp_flags.bits() as u64) << 32);
         h.mix_u64(kw_word);
     }
-    if let Some(v) = card.temp_star_cost_override_this_turn.get() {
-        h.mix_i32(v);
-    }
     if let Some(v) = card.temp_cost_override_this_turn.get() {
         h.mix_i32(v);
     }
@@ -6280,29 +6233,40 @@ fn hash_canonical_card_slow(
     if let Some(cid) = card.transform_into_after_play {
         h.mix_u32(cid as u32);
     }
-    if has_ext {
-        let ext = &card_extensions[card.ext_index.unwrap() as usize];
-        h.mix_u32(ext.local_energy_modifiers.len() as u32);
-        for m in &ext.local_energy_modifiers {
-            h.mix_u64(
-                ((m.kind as u64) << 40)
-                    | ((u64::from(m.is_reduce_only)) << 32)
-                    | (m.amount as u32 as u64),
-            );
-        }
-        match &ext.enchantment {
-            Some(e) => {
-                h.mix_u64(
-                    1 | ((e.id as u64) << 8)
-                        | ((e.status as u64) << 24)
-                        | ((e.amount as u32 as u64) << 32),
-                );
-                hash_field_map(h, &e.private_fields);
-            }
-            None => h.mix_u64(0),
-        }
-        hash_field_map(h, &ext.private_fields);
+    if let Some(ext) = ext {
+        hash_card_extension(h, ext);
     }
+}
+
+fn hash_card_extension(h: &mut WordHasher128, ext: &CardExtension) {
+    h.mix_u32(ext.temporary_star_costs.len() as u32);
+    for layer in &ext.temporary_star_costs {
+        h.mix_u64(
+            (layer.cost as u32 as u64)
+                | (u64::from(layer.clears_when_turn_ends) << 32)
+                | (u64::from(layer.clears_when_card_is_played) << 33),
+        );
+    }
+    h.mix_u32(ext.local_energy_modifiers.len() as u32);
+    for m in &ext.local_energy_modifiers {
+        h.mix_u64(
+            ((m.kind as u64) << 40)
+                | ((u64::from(m.is_reduce_only)) << 32)
+                | (m.amount as u32 as u64),
+        );
+    }
+    match &ext.enchantment {
+        Some(e) => {
+            h.mix_u64(
+                1 | ((e.id as u64) << 8)
+                    | ((e.status as u64) << 24)
+                    | ((e.amount as u32 as u64) << 32),
+            );
+            hash_field_map(h, &e.private_fields);
+        }
+        None => h.mix_u64(0),
+    }
+    hash_field_map(h, &ext.private_fields);
 }
 
 #[cold]
@@ -6387,7 +6351,11 @@ fn hash_player_counters(h: &mut WordHasher128, c: &PlayerCounters) {
         | (u32::from(c.zero_cost_attacks_started_this_turn != 0) << 14)
         | (u32::from(c.first_in_series_card_plays_started_this_turn != 0) << 15)
         | (u32::from(c.death_save_use_count != 0) << 26)
-        | (u32::from(c.death_save_hp_restored != 0) << 27);
+        | (u32::from(c.death_save_hp_restored != 0) << 27)
+        | (u32::from(c.death_save_relic_hp_restored != 0) << 28)
+        | (u32::from(c.death_save_potion_hp_restored != 0) << 29)
+        | (u32::from(c.show_off_rewards != 0) << 30)
+        | (u32::from(c.show_off_growth_events != 0) << 31);
     if fool_or != 0 {
         c_mask |= (u32::from(c.wah_started_this_turn != 0) << 16)
             | (u32::from(c.cho_started_this_turn != 0) << 17)
@@ -6432,6 +6400,10 @@ fn hash_player_counters(h: &mut WordHasher128, c: &PlayerCounters) {
         }
         if (c_mask & (1 << 26)) != 0 { h.mix_i32(c.death_save_use_count); }
         if (c_mask & (1 << 27)) != 0 { h.mix_i32(c.death_save_hp_restored); }
+        if (c_mask & (1 << 28)) != 0 { h.mix_i32(c.death_save_relic_hp_restored); }
+        if (c_mask & (1 << 29)) != 0 { h.mix_i32(c.death_save_potion_hp_restored); }
+        if (c_mask & (1 << 30)) != 0 { h.mix_i32(c.show_off_rewards); }
+        if (c_mask & (1 << 31)) != 0 { h.mix_i32(c.show_off_growth_events); }
     }
 }
 
@@ -7344,7 +7316,6 @@ mod tests {
             floor_added_to_deck: OptI16::some(1),
             deck_card_handle: OptCardHandle::some(CardHandle(10)),
             clone_of_handle: OptCardHandle::NONE,
-            temp_star_cost_override_this_turn: OptI16::NONE,
             temp_cost_override_this_turn: OptI16::NONE,
             temp_cost_override_this_turn_or_until_played: OptI16::NONE,
             temp_cost_override_this_combat: OptI16::NONE,
@@ -7450,7 +7421,6 @@ mod tests {
                 floor_added_to_deck: OptI16::some(5),
                 deck_card_handle: OptCardHandle::some(CardHandle(1)),
                 clone_of_handle: OptCardHandle::NONE,
-                temp_star_cost_override_this_turn: OptI16::NONE,
                 temp_cost_override_this_turn: OptI16::NONE,
                 temp_cost_override_this_turn_or_until_played: OptI16::NONE,
                 temp_cost_override_this_combat: OptI16::NONE,
@@ -7475,7 +7445,6 @@ mod tests {
                 floor_added_to_deck: OptI16::some(12),
                 deck_card_handle: OptCardHandle::some(CardHandle(2)),
                 clone_of_handle: OptCardHandle::NONE,
-                temp_star_cost_override_this_turn: OptI16::NONE,
                 temp_cost_override_this_turn: OptI16::NONE,
                 temp_cost_override_this_turn_or_until_played: OptI16::NONE,
                 temp_cost_override_this_combat: OptI16::NONE,
@@ -7620,7 +7589,6 @@ mod tests {
             floor_added_to_deck: OptI16::some(1),
             deck_card_handle: deck_h,
             clone_of_handle: OptCardHandle::NONE,
-            temp_star_cost_override_this_turn: OptI16::NONE,
             temp_cost_override_this_turn: OptI16::NONE,
             temp_cost_override_this_turn_or_until_played: OptI16::NONE,
             temp_cost_override_this_combat: OptI16::NONE,
@@ -7743,7 +7711,6 @@ mod tests {
                 floor_added_to_deck: OptI16::NONE,
                 deck_card_handle: OptCardHandle::some(h),
                 clone_of_handle: OptCardHandle::NONE,
-                temp_star_cost_override_this_turn: OptI16::NONE,
                 temp_cost_override_this_turn: OptI16::from_option(cost_ovr),
                 temp_cost_override_this_turn_or_until_played: OptI16::NONE,
                 temp_cost_override_this_combat: OptI16::NONE,
@@ -7893,7 +7860,6 @@ mod tests {
             floor_added_to_deck: OptI16::NONE,
             deck_card_handle: OptCardHandle::some(CardHandle(1)),
             clone_of_handle: OptCardHandle::NONE,
-            temp_star_cost_override_this_turn: OptI16::NONE,
             temp_cost_override_this_turn: OptI16::NONE,
             temp_cost_override_this_turn_or_until_played: OptI16::NONE,
             temp_cost_override_this_combat: OptI16::NONE,
@@ -7956,7 +7922,6 @@ mod tests {
             floor_added_to_deck: OptI16::NONE,
             deck_card_handle: OptCardHandle::NONE,
             clone_of_handle: OptCardHandle::NONE,
-            temp_star_cost_override_this_turn: OptI16::NONE,
             temp_cost_override_this_turn: OptI16::NONE,
             temp_cost_override_this_turn_or_until_played: OptI16::NONE,
             temp_cost_override_this_combat: OptI16::NONE,
@@ -8009,7 +7974,6 @@ mod tests {
             floor_added_to_deck: OptI16::NONE,
             deck_card_handle: OptCardHandle::NONE,
             clone_of_handle: OptCardHandle::NONE,
-            temp_star_cost_override_this_turn: OptI16::NONE,
             temp_cost_override_this_turn: OptI16::NONE,
             temp_cost_override_this_turn_or_until_played: OptI16::NONE,
             temp_cost_override_this_combat: OptI16::NONE,
@@ -8100,7 +8064,6 @@ mod tests {
             floor_added_to_deck: OptI16::NONE,
             deck_card_handle: OptCardHandle::NONE,
             clone_of_handle: OptCardHandle::NONE,
-            temp_star_cost_override_this_turn: OptI16::NONE,
             temp_cost_override_this_turn: OptI16::NONE,
             temp_cost_override_this_turn_or_until_played: OptI16::NONE,
             temp_cost_override_this_combat: OptI16::NONE,

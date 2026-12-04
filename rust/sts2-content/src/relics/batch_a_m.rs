@@ -558,7 +558,6 @@ fn create_offer_card_instance(
         floor_added_to_deck: sts2_kernel::OptI16::NONE,
         deck_card_handle: sts2_kernel::OptCardHandle::NONE,
         clone_of_handle: sts2_kernel::OptCardHandle::NONE,
-        temp_star_cost_override_this_turn: sts2_kernel::OptI16::NONE,
         temp_cost_override_this_turn: sts2_kernel::OptI16::NONE,
         temp_cost_override_this_turn_or_until_played: sts2_kernel::OptI16::NONE,
         temp_cost_override_this_combat: sts2_kernel::OptI16::NONE,
@@ -620,19 +619,14 @@ fn set_to_free_this_turn(state: &mut BattleState, handle: CardHandle) {
             });
         }
     }
-    if !meta.flags.contains(CardStaticFlags::IS_X_STAR_COST) {
-        if let Some(c) = state.card_mut(handle) {
-            c.temp_star_cost_override_this_turn = sts2_kernel::OptI16::some(0);
-            state.mark_eot_card_cleanup_dirty();
-        }
+    if let Some(ext) = state.card_ext_mut(handle) {
+        ext.temporary_star_costs.push(sts2_kernel::TemporaryStarCost::FREE_THIS_TURN);
     }
 }
 
 fn make_free_this_combat(state: &mut BattleState, handle: CardHandle) {
-    if let Some(c) = state.card_mut(handle) {
-        c.temp_flags.insert(CardTempFlags::TEMPORARY_FREE_COMBAT);
-    }
     if let Some(ext) = state.card_ext_mut(handle) {
+        ext.temporary_star_costs.push(sts2_kernel::TemporaryStarCost::FREE_THIS_COMBAT);
         ext.push_local_energy_modifier(LocalEnergyModifier {
             kind: LocalEnergyModifierKind::FreeThisCombat,
             amount: 0,
@@ -3037,7 +3031,9 @@ pub(crate) fn dispatch_hook_at(
                         let hp_before = state.player.current_hp;
                         creature::heal(state, content, *target, heal_amt)?;
                         state.player.counters.death_save_use_count += 1;
-                        state.player.counters.death_save_hp_restored += (state.player.current_hp - hp_before).max(0);
+                        let restored = (state.player.current_hp - hp_before).max(0);
+                        state.player.counters.death_save_hp_restored += restored;
+                        state.player.counters.death_save_relic_hp_restored += restored;
                     }
                 }
                 _ => {}

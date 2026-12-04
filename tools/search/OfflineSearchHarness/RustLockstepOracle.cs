@@ -11,6 +11,8 @@ using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Hooks;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Potions;
+using MegaCrit.Sts2.Core.Models.Relics;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
 
@@ -18,6 +20,9 @@ namespace OfflineSearchHarness;
 
 internal sealed class RustLockstepOracle : IDisposable
 {
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate uint AbiVersion();
+
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int StepOracle(nint request, nuint requestLength, out nint response, out nuint responseLength);
 
@@ -68,6 +73,9 @@ internal sealed class RustLockstepOracle : IDisposable
         _library = NativeLibrary.Load(Path.GetFullPath(libraryPath));
         try
         {
+            uint version = Marshal.GetDelegateForFunctionPointer<AbiVersion>(
+                NativeLibrary.GetExport(_library, "sts2_rs_abi_version"))();
+            Equal("ABI", "version", (uint)RustKernelAbi.Version, version);
             _stepOracle = Marshal.GetDelegateForFunctionPointer<StepOracle>(
                 NativeLibrary.GetExport(_library, "sts2_rs_step_oracle"));
             _freeBuffer = Marshal.GetDelegateForFunctionPointer<FreeBuffer>(
@@ -194,7 +202,10 @@ internal sealed class RustLockstepOracle : IDisposable
         if (liveOutcome != HotCombatOutcome.Ongoing)
             Equal(label, "rust won", liveOutcome == HotCombatOutcome.Victory, response.Won);
 
-        _accounting?.Compare(label, response.Accounting, in hot);
+        RustKernelPlayerCountersDto counters = _state.Player.Counters;
+        _accounting?.Compare(label, response.Accounting, counters, in hot);
+        Equal(label, "Show Off rewards", (int?)hot.ShowOffRewards, counters.ShowOffRewards);
+        Equal(label, "Show Off growth events", (int?)hot.Growth[10], counters.ShowOffGrowthEvents);
 
         // The game drains its end-of-combat cleanup after the action. Hold the battle
         // creatures by reference so terminal damage and removals remain observable.
@@ -384,12 +395,16 @@ internal sealed class RustLockstepOracle : IDisposable
         Equal(label, "player HP", native.Player.CurrentHp, rust.Player.CurrentHp);
         Equal(label, "player block", native.Player.Block, rust.Player.Block);
         Equal(label, "player energy", native.Player.Energy, rust.Player.Energy);
+        Equal(label, "player stars", native.Player.Stars, rust.Player.Stars);
         Equal(label, "player potions", native.Player.PotionSlots, rust.Player.PotionSlots);
         Equal(label, "hand", CardKeys(native, native.Player.HandHandles), CardKeys(rust, rust.Player.HandHandles));
         Equal(label, "draw", CardKeys(native, native.Player.DrawHandles), CardKeys(rust, rust.Player.DrawHandles));
         Equal(label, "discard", CardKeys(native, native.Player.DiscardHandles), CardKeys(rust, rust.Player.DiscardHandles));
         Equal(label, "exhaust", CardKeys(native, native.Player.ExhaustHandles), CardKeys(rust, rust.Player.ExhaustHandles));
         Equal(label, "play", CardKeys(native, native.Player.PlayHandles), CardKeys(rust, rust.Player.PlayHandles));
+        var nativeCosts = CombatStarCosts(native);
+        var rustCosts = CombatStarCosts(rust);
+        Equal(label, "ordered temporary star costs", nativeCosts, rustCosts);
         CompareRng(label, "run", native.RunRngs, rust.RunRngs);
         CompareRng(label, "player", native.PlayerRngs, rust.PlayerRngs);
         foreach (RustKernelCreatureDto creature in native.Creatures.Where(c => c.Monster is not null))
@@ -399,6 +414,14 @@ internal sealed class RustLockstepOracle : IDisposable
             Equal(label, $"{creature.CombatId} monster RNG", creature.Monster!.Rng, rustCreature?.Monster?.Rng);
         }
         Equal(label, "damage deaths", DamageDeaths(native), DamageDeaths(rust));
+    }
+
+    private static IReadOnlyList<RustKernelTemporaryStarCostDto>[] CombatStarCosts(RustKernelLiveStateDto state)
+    {
+        var cards = state.Cards.ToDictionary(card => card.Handle);
+        return state.Player.HandHandles.Concat(state.Player.DrawHandles).Concat(state.Player.DiscardHandles)
+            .Concat(state.Player.ExhaustHandles).Concat(state.Player.PlayHandles)
+            .Select(handle => cards[handle].TemporaryStarCosts).ToArray();
     }
 
     private static void CompareRng(
@@ -471,6 +494,9 @@ internal sealed class RustLockstepOracle : IDisposable
         private int _hpLost;
         private int _deathSaveCount;
         private int _deathSaveHp;
+        private int _relicDeathSaveHp;
+        private int _potionDeathSaveHp;
+        private AbstractModel? _deathPreventer;
 
         public NativeAccounting(CombatState combat, int hpLost)
         {
@@ -480,6 +506,10 @@ internal sealed class RustLockstepOracle : IDisposable
             var afterDeath = AccessTools.Method(typeof(Hook), nameof(Hook.AfterDeath),
                 [typeof(IRunState), typeof(ICombatState), typeof(Creature), typeof(CardModel), typeof(bool), typeof(float)]);
             _harmony.Patch(afterDeath, prefix: new HarmonyMethod(typeof(NativeAccounting), nameof(ObserveDeath)));
+            var afterPreventingDeath = AccessTools.Method(typeof(Hook), nameof(Hook.AfterPreventingDeath),
+                [typeof(IRunState), typeof(ICombatState), typeof(Creature), typeof(AbstractModel)]);
+            _harmony.Patch(afterPreventingDeath,
+                prefix: new HarmonyMethod(typeof(NativeAccounting), nameof(ObserveDeathPreventer)));
             _active = this;
             _player.CurrentHpChanged += OnHpChanged;
         }
@@ -493,14 +523,27 @@ internal sealed class RustLockstepOracle : IDisposable
                 current._deathSaveCount++;
         }
 
+        private static void ObserveDeathPreventer(ICombatState __1, Creature __2, AbstractModel __3)
+        {
+            if (_active is { } current && ReferenceEquals(current._combat, __1) && ReferenceEquals(current._player, __2))
+                current._deathPreventer = __3;
+        }
+
         private void OnHpChanged(int before, int after)
         {
             _hpLost += Math.Max(0, before - after);
             if (before == 0 && after > 0)
+            {
                 _deathSaveHp += after;
+                if (_deathPreventer is LizardTail)
+                    _relicDeathSaveHp += after;
+                if (_deathPreventer is FairyInABottle)
+                    _potionDeathSaveHp += after;
+                _deathPreventer = null;
+            }
         }
 
-        public void Compare(string label, OracleAccounting? rust, in CombatHotState hot)
+        public void Compare(string label, OracleAccounting? rust, RustKernelPlayerCountersDto counters, in CombatHotState hot)
         {
             if (rust is null)
                 throw new InvalidDataException("Missing Rust battle accounting.");
@@ -512,6 +555,12 @@ internal sealed class RustLockstepOracle : IDisposable
             Console.WriteLine($"[ACCOUNTING] {label} native={string.Join('/', expected)} C#={string.Join('/', managed)} Rust={string.Join('/', nativeRust)} deaths={rust.Deaths.GetRawText()}");
             Equal(label, "HP lost/death saves/HP restored (C#)", expected, managed);
             Equal(label, "HP lost/death saves/HP restored (Rust)", expected, nativeRust);
+            int?[] expectedSources = [_relicDeathSaveHp, _potionDeathSaveHp];
+            int?[] managedSources = [hot.DeathSaveRelicHpRestored, hot.DeathSavePotionHpRestored];
+            int?[] rustSources = [counters.DeathSaveRelicHpRestored, counters.DeathSavePotionHpRestored];
+            Console.WriteLine($"[ACCOUNTING] {label} restored by relic/potion native={string.Join('/', expectedSources)} C#={string.Join('/', managedSources)} Rust={string.Join('/', rustSources)}");
+            Equal(label, "HP restored by relic/potion (C#)", expectedSources, managedSources);
+            Equal(label, "HP restored by relic/potion (Rust)", expectedSources, rustSources);
         }
 
         public void Dispose()

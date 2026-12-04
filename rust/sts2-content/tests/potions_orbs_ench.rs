@@ -39,7 +39,6 @@ fn make_card(handle: u32, id: CardId, pile: PileType) -> CardInst {
         floor_added_to_deck: sts2_kernel::OptI16::some(1),
         deck_card_handle: sts2_kernel::OptCardHandle::some(CardHandle(handle)),
         clone_of_handle: sts2_kernel::OptCardHandle::NONE,
-        temp_star_cost_override_this_turn: sts2_kernel::OptI16::NONE,
         temp_cost_override_this_turn: sts2_kernel::OptI16::NONE,
         temp_cost_override_this_turn_or_until_played: sts2_kernel::OptI16::NONE,
         temp_cost_override_this_combat: sts2_kernel::OptI16::NONE,
@@ -869,6 +868,7 @@ fn enchantments_and_afflictions_kernel_wired_end_to_end() {
             status: EnchantmentStatus::Normal,
             private_fields: Default::default(),
         }),
+        temporary_star_costs: Vec::new(),
         local_energy_modifiers: Vec::new(),
         private_fields: Default::default(),
     });

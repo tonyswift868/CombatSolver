@@ -1,5 +1,9 @@
 # CombatSolver 测试入口
 
+## Rust 战斗快照 ABI 2
+
+`cargo test --offline --locked -p sts2-ffi --test ffi_smoke` 覆盖旧快照、显式空序列、层顺序、星费扣除及来源和成长账的精确键与恢复。固定动作对拍通过离线宿主的 `--replay-fuzz <fixture> --rust-oracle <dll>` 复核原生星费、两种免死来源和 Show Off 增长。
+
 ## 1.0.6 Var0 精度导入、Wither 扣血与 12 张动态计算牌差值去重
 
 `--verify-hot-import`（5/5 实机 `sts2.dll` 导入回归）、`--verify-strategy-policies`（5/5 suites、31/31 checks）、`--verify-hot-parity --dop 8`（Gate A 19/19、Gate B1 6 角色 246 步、Gate B2 DOP1==DOP8、Gate C `1,269,741 trans/s`, `0.0 B/step`）、`--check-hot-layout`（7/7）、`--audit-hot-coverage`（0 gaps, 185/185）、发布安全门禁、工具/覆盖率/文档与 6/6 独立检查全绿记录见[历史卷 39](archive/testing/volume-39.md)。

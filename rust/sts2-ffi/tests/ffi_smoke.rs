@@ -34,7 +34,7 @@ fn ffi_abi_and_capabilities_smoke() {
     assert!(len > 0);
     let bytes = unsafe { slice::from_raw_parts(ptr, len) };
     let val: serde_json::Value = serde_json::from_slice(bytes).unwrap();
-    assert_eq!(val["abiVersion"], 1);
+    assert_eq!(val["abiVersion"], ABI_VERSION);
     assert_eq!(val["engineId"], "sts2-combat-rs");
     unsafe { sts2_rs_free_buffer(ptr, len) };
 }
@@ -111,7 +111,6 @@ fn build_smoke_live_state_json() -> sts2_kernel::snapshot::LiveStateJson {
             floor_added_to_deck: sts2_kernel::OptI16::some(1),
             deck_card_handle: sts2_kernel::OptCardHandle::some(h),
             clone_of_handle: sts2_kernel::OptCardHandle::NONE,
-            temp_star_cost_override_this_turn: sts2_kernel::OptI16::NONE,
             temp_cost_override_this_turn: sts2_kernel::OptI16::NONE,
             temp_cost_override_this_turn_or_until_played: sts2_kernel::OptI16::NONE,
             temp_cost_override_this_combat: sts2_kernel::OptI16::NONE,
@@ -434,7 +433,7 @@ fn build_host_request_json_with_policy_override(
         })
     });
     let req = serde_json::json!({
-        "abiVersion": 1,
+        "abiVersion": ABI_VERSION,
         "requestId": "host-smoke-1",
         "liveState": live_value,
         "characterId": "IRONCLAD",
@@ -496,7 +495,7 @@ fn ffi_solve_in_combat_host_v1_round_trip_cancel_and_unsupported() {
     let resp: HostSolveResponse = serde_json::from_slice(bytes).unwrap();
     unsafe { sts2_rs_free_buffer(out_ptr, out_len) };
 
-    assert_eq!(resp.abi_version, 1);
+    assert_eq!(resp.abi_version, ABI_VERSION as i32);
     assert_eq!(resp.outcome, "Succeeded");
     assert!(resp.effective_degree_of_parallelism >= 1);
     let res = resp.result.expect("expected result");
@@ -906,7 +905,6 @@ fn ffi_host_v1_any_player_potions_and_exhaustive_death_boundary() {
             floor_added_to_deck: sts2_kernel::OptI16::some(1),
             deck_card_handle: sts2_kernel::OptCardHandle::some(h),
             clone_of_handle: sts2_kernel::OptCardHandle::NONE,
-            temp_star_cost_override_this_turn: sts2_kernel::OptI16::NONE,
             temp_cost_override_this_turn: sts2_kernel::OptI16::NONE,
             temp_cost_override_this_turn_or_until_played: sts2_kernel::OptI16::NONE,
             temp_cost_override_this_combat: sts2_kernel::OptI16::NONE,
@@ -1327,4 +1325,3 @@ fn root_relative_accounting_round_trips_and_changes_exact_keys() {
     }
     assert_eq!(keys.last(), Some(&hash_canonical_key(&unchanged)));
 }
-

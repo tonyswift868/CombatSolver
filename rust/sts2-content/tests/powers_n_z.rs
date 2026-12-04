@@ -498,7 +498,6 @@ fn make_card(handle: u32, id: CardId, pile: PileType) -> CardInst {
         floor_added_to_deck: sts2_kernel::OptI16::some(1),
         deck_card_handle: sts2_kernel::OptCardHandle::NONE,
         clone_of_handle: sts2_kernel::OptCardHandle::NONE,
-        temp_star_cost_override_this_turn: sts2_kernel::OptI16::NONE,
         temp_cost_override_this_turn: sts2_kernel::OptI16::NONE,
         temp_cost_override_this_turn_or_until_played: sts2_kernel::OptI16::NONE,
         temp_cost_override_this_combat: sts2_kernel::OptI16::NONE,
@@ -1639,6 +1638,7 @@ fn v0114_nz_powers_no_energy_gain_tune_stretch_unmovable_panache_and_deferred_pa
             status: sts2_types::EnchantmentStatus::Normal,
             private_fields: Default::default(),
         }),
+        temporary_star_costs: Vec::new(),
         local_energy_modifiers: Vec::new(),
         private_fields: Default::default(),
     });
@@ -1665,6 +1665,7 @@ fn v0114_nz_powers_no_energy_gain_tune_stretch_unmovable_panache_and_deferred_pa
             status: sts2_types::EnchantmentStatus::Normal,
             private_fields: Default::default(),
         }),
+        temporary_star_costs: Vec::new(),
         local_energy_modifiers: Vec::new(),
         private_fields: Default::default(),
     });
