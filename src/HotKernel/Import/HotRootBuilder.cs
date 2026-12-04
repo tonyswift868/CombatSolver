@@ -620,6 +620,7 @@ internal static partial class HotRootBuilder
             pools,
             hasRenewablePotionShapedRock,
             isFurCoatActiveInCurrentRoom,
+            player.GetRelic<PaperKrane>() is not null,
             isBoss,
             isElite,
             isWeak,
@@ -660,6 +661,7 @@ internal static partial class HotRootBuilder
         FrozenGenerationPools pools,
         bool hasRenewablePotionShapedRock,
         bool isFurCoatActiveInCurrentRoom,
+        bool hasPaperKrane,
         bool isBoss,
         bool isElite,
         bool isWeak,
@@ -916,6 +918,7 @@ internal static partial class HotRootBuilder
             HasBurningBlood = hasActiveRelicByRelicId[(int)HotRelicId.BurningBlood],
             HasOddMushroom = oddMushroomId != 0 && activeRelicDefIds.Contains(oddMushroomId),
             HasPaperFrog = hasActiveRelicByRelicId[(int)HotRelicId.PaperPhrog],
+            HasPaperKrane = hasPaperKrane,
         };
     }
 

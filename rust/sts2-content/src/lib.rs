@@ -2566,21 +2566,15 @@ impl ContentDispatcher for Sts2Content {
                                         let mult = if dealer == Some(creature)
                                             && props.is_powered_attack()
                                         {
-                                            let m = if !comb.contains(HookSlot::ModifyWeakMultiplier)
-                                            {
-                                                Dec::THREE_QUARTERS
-                                            } else {
-                                                sts2_kernel::hooks::modify_weak_multiplier(
-                                                    state,
-                                                    self,
-                                                    target,
-                                                    dealer,
-                                                    Dec::THREE_QUARTERS,
-                                                    props,
-                                                    card_source,
-                                                )?
-                                            };
-                                            Some(m)
+                                            Some(sts2_kernel::hooks::modify_weak_multiplier(
+                                                state,
+                                                self,
+                                                target,
+                                                dealer,
+                                                Dec::THREE_QUARTERS,
+                                                props,
+                                                card_source,
+                                            )?)
                                         } else {
                                             None
                                         };

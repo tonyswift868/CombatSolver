@@ -84,7 +84,6 @@ static PAELS_TEARS_META: RelicMeta = meta(
 );
 static PAELS_TOOTH_META: RelicMeta = meta(GROWTH_RNG, HookMask::EMPTY.with(HookSlot::AfterCombatEnd));
 static PANTOGRAPH_META: RelicMeta = meta(HEAL_FLAGS, HookMask::EMPTY.with(HookSlot::BeforeCombatStart));
-static PAPER_KRANE_META: RelicMeta = meta(EMPTY_FLAGS, HookMask::EMPTY.with(HookSlot::ModifyWeakMultiplier));
 static PAPER_PHROG_META: RelicMeta = meta(EMPTY_FLAGS, HookMask::EMPTY.with(HookSlot::ModifyVulnerableMultiplier));
 static PARRYING_SHIELD_META: RelicMeta = meta(ORDER_RNG, HookMask::EMPTY.with(HookSlot::AfterSideTurnEnd));
 static PENDULUM_META: RelicMeta = meta(
@@ -795,6 +794,7 @@ pub fn relic_meta(id: RelicId) -> Result<&'static RelicMeta, KernelError> {
         | RelicId::PaelsHorn
         | RelicId::PaelsWing
         | RelicId::PandorasBox
+        | RelicId::PaperKrane
         | RelicId::Pear
         | RelicId::PhialHolster
         | RelicId::Pomander
@@ -847,7 +847,6 @@ pub fn relic_meta(id: RelicId) -> Result<&'static RelicMeta, KernelError> {
         RelicId::PaelsTears => Ok(&PAELS_TEARS_META),
         RelicId::PaelsTooth => Ok(&PAELS_TOOTH_META),
         RelicId::Pantograph => Ok(&PANTOGRAPH_META),
-        RelicId::PaperKrane => Ok(&PAPER_KRANE_META),
         RelicId::PaperPhrog => Ok(&PAPER_PHROG_META),
         RelicId::ParryingShield => Ok(&PARRYING_SHIELD_META),
         RelicId::Pendulum => Ok(&PENDULUM_META),
@@ -965,6 +964,7 @@ pub(crate) fn dispatch_hook_at(
         | RelicId::PaelsHorn
         | RelicId::PaelsWing
         | RelicId::PandorasBox
+        | RelicId::PaperKrane
         | RelicId::Pear
         | RelicId::PhialHolster
         | RelicId::Planisphere
@@ -1501,26 +1501,6 @@ pub(crate) fn dispatch_hook_at(
                 && state.static_ctx.room_type == RoomType::Boss
             {
                 creature_cmd::heal(state, content, pc, Dec::from_i32(25))?;
-            }
-            Ok(HookResult::default())
-        }
-
-        RelicId::PaperKrane => {
-            if slot == HookSlot::ModifyWeakMultiplier {
-                if let HookArgs::ModifyDamage {
-                    target,
-                    amount,
-                    props,
-                    ..
-                } = args
-                {
-                    if *target == Some(pc) && props.is_powered_attack() {
-                        return Ok(HookResult {
-                            dec_val: Some(amount.checked_sub(Dec::from_parts(15, 2)?)?),
-                            ..Default::default()
-                        });
-                    }
-                }
             }
             Ok(HookResult::default())
         }

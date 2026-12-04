@@ -125,7 +125,8 @@ internal sealed class HotRules
     public bool HasOddMushroom { get; init; }
     public bool HasPaperFrog { get; init; }
     public bool HasPaperPhrog => HasPaperFrog || HasRelic(HotRelicId.PaperPhrog);
-    public bool HasPaperKrane => HasRelic(HotRelicId.PaperKrane);
+    // WeakPower uses Player.GetRelic<PaperKrane>(), which includes melted relics.
+    public bool HasPaperKrane { get; init; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public bool IsRootEnemySlot(byte enemySlot, uint combatId)

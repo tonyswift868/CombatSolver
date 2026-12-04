@@ -5,7 +5,7 @@ use bitflags::bitflags;
 use smallvec::SmallVec;
 use sts2_types::{
     CardId, CardKeywords, CardPilePosition, CombatSide, Dec, HookMask, HookSlot, OrbId, PileType,
-    PowerId, PowerStaticFlags, ValueProp,
+    PowerId, PowerStaticFlags, RelicId, ValueProp,
 };
 
 bitflags! {
@@ -3244,6 +3244,15 @@ pub fn modify_weak_multiplier(
     props: ValueProp,
     card_source: Option<CardHandle>,
 ) -> Result<Dec, KernelError> {
+    // WeakPower looks up the owned relic by type, including melted relics.
+    let base_multiplier = if target == Some(state.player.creature_handle)
+        && props.is_powered_attack()
+        && state.player.relics.iter().any(|r| r.id == RelicId::PaperKrane)
+    {
+        base_multiplier.checked_sub(Dec::from_parts(15, 2)?)?
+    } else {
+        base_multiplier
+    };
     #[cfg(not(debug_assertions))]
     let ready = state.hook_cache.dirty_mask == 0 && state.hook_cache.cached_tables.is_some();
     #[cfg(debug_assertions)]
