@@ -495,7 +495,7 @@ internal static class CombatDiffFuzzer
         }
 
         FuzzFailureArtifact artifact = JsonSerializer.Deserialize<FuzzFailureArtifact>(
-            File.ReadAllText(fullPath), FuzzScenarioGenerator.JsonOptions)
+            File.ReadAllText(fullPath), ReplayJsonOptions)
             ?? throw new InvalidDataException($"回放 JSON 为空：{fullPath}");
 
         Stopwatch sw = Stopwatch.StartNew();
@@ -577,6 +577,11 @@ internal static class CombatDiffFuzzer
             RealCombatDriver.CleanupActiveRun();
         }
     }
+
+    private static readonly JsonSerializerOptions ReplayJsonOptions = new(FuzzScenarioGenerator.JsonOptions)
+    {
+        PropertyNameCaseInsensitive = true,
+    };
 
     private static void RunOpeningTurnReplay(
         MainLoopContext loop, FuzzScenarioSpec scenario, HotExecScratch scratch, RustLockstepOracle? oracle)

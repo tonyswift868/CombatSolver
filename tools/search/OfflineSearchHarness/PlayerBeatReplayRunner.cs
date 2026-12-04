@@ -980,7 +980,8 @@ internal static class PlayerBeatReplayRunner
             ?? throw new InvalidDataException($"JSON 根节点不是对象：{jsonPath}");
 
         // 1. FuzzFailureArtifact JSON -> delegate to CombatDiffFuzzer.RunReplay
-        if (rootObj["scenario"] != null && rootObj["steps"] != null)
+        if ((rootObj["Scenario"] ?? rootObj["scenario"]) is JsonObject
+            && (rootObj["Steps"] ?? rootObj["steps"]) is JsonArray)
             return CombatDiffFuzzer.RunReplay(jsonPath);
 
         // 2. Single curated case JSON referencing bundle_path
