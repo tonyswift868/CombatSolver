@@ -3092,7 +3092,6 @@ internal static partial class HotCombatEngine
     {
         if (cardIdx < 0 || cardIdx >= s.TotalCardCount || newCardDefId == 0 || newCardDefId >= rules.Cards.Length)
             return;
-        ushort oldCardUid = s.Cards[cardIdx].CardUid;
         KeepHistoryCourseSourceOnRemoval(ref s, ref cold, cardIdx);
         HotCardDef newDef = rules.Cards[newCardDefId];
         bool doUpgrade = upgraded && newDef.MaxUpgradeLevel > 0;

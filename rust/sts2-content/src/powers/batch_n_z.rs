@@ -4382,6 +4382,9 @@ fn dispatch_hook_cold(
                     hooks::after_card_generated_for_combat(state, content, copy, Some(creature))?;
                 }
                 let _ = power::remove_by_handle(state, content, creature, p.handle)?;
+                if state.card(selected).is_some_and(|card| card.pile == PileType::None) {
+                    card_pile::remove(state, selected);
+                }
             }
             Ok(HookResult::default())
         }

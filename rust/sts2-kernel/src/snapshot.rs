@@ -10,7 +10,7 @@ use crate::state::{
 };
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use sts2_types::{
     AfflictionId, ArrowStatus, CardId, CardKeywords, CardType, CharacterId, CombatSide, Dec,
@@ -1669,20 +1669,33 @@ pub fn export_live_state(state: &BattleState) -> Result<LiveStateJson, KernelErr
         );
     }
 
-    // History Course can still clone the original card after it leaves the combat piles.
-    let history_sources: SmallVec<[CardHandle; 2]> = state.player.relics.iter()
+    // A live clone or History Course can still refer to a card outside combat.
+    let history_sources = state.player.relics.iter()
         .filter(|relic| relic.id == RelicId::HistoryCourse && !relic.is_melted)
         .flat_map(|relic| ["HistoryCourse._lastAttack", "HistoryCourse._previousAttack"]
             .into_iter()
             .filter_map(|key| match relic.private_fields.get(key) {
                 Some(FieldValue::CardHandle(raw)) => u32::try_from(*raw).ok().map(CardHandle),
                 _ => None,
-            }))
-        .collect();
+            }));
+    let clone_sources = state.cards.iter()
+        .filter(|card| !card.removed_from_state)
+        .filter_map(|card| card.clone_of_handle.get());
+    let mut referenced_removed = HashSet::new();
+    for source in history_sources.chain(clone_sources) {
+        let mut cursor = Some(source);
+        while let Some(card) = cursor.and_then(|handle| state.card(handle)) {
+            if !card.removed_from_state || !referenced_removed.insert(card.handle) {
+                break;
+            }
+            cursor = card.clone_of_handle.get();
+        }
+    }
+
     let cards = state
         .cards
         .iter()
-        .filter(|c| !c.removed_from_state || history_sources.contains(&c.handle))
+        .filter(|c| !c.removed_from_state || referenced_removed.contains(&c.handle))
         .map(|c| {
             let ext = state.card_ext(c.ext_index);
             CardDto {
