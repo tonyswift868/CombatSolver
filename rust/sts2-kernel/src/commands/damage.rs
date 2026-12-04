@@ -804,10 +804,13 @@ fn damage_single(
             card_source,
         )?;
     }
-    if !blocked_damage.is_zero() {
-        lose_block_internal(state, block_owner, blocked_damage)?;
+    // Native damage truncates the blocked amount before subtracting it.
+    let spent_block = blocked_damage.to_i32_trunc()?;
+    if spent_block > 0 {
+        let spent = Dec::from_i32(spent_block);
+        lose_block_internal(state, block_owner, spent)?;
         if block_owner != target {
-            lose_block_internal(state, target, blocked_damage)?;
+            lose_block_internal(state, target, spent)?;
         }
     }
     hooks::after_modifying_hp_lost(state, content, &before_modifiers, HpLossPhase::BeforeOsty)?;
