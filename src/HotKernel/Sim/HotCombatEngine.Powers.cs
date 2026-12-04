@@ -4115,13 +4115,28 @@ internal static partial class HotCombatEngine
     {
         ushort targetUid = s.Powers[powerIdx].AuxCardUid;
         int aux0 = s.Powers[powerIdx].Aux0;
+        ushort nightmareDefId = s.Powers[powerIdx].PowerDefId;
         RemovePowerAt(ref s, powerIdx);
         s.ActiveHookMask = RecomputeActiveHookMask(in s, rules);
 
         if (targetUid == 0 && cold?.DetachedCards is { Length: > 0 } detached && (uint)aux0 < (uint)detached.Length)
         {
             HotCard template = detached[aux0];
+            HotCard[]? remaining = detached.Length == 1
+                ? null
+                : [..detached.AsSpan(0, aux0), ..detached.AsSpan(aux0 + 1)];
+            cold = cold with { DetachedCards = remaining };
+            for (int i = 0; i < s.PowerCount; i++)
+            {
+                ref HotPower other = ref s.Powers[i];
+                if (other.PowerDefId == nightmareDefId && other.AuxCardUid == 0 && other.Aux0 > aux0)
+                    other.Aux0--;
+            }
+
             SpawnNightmareCopies(ref s, ref cold, rules, scratch, in template, amount);
+            HotColdSidecar.RemoveDecimalVar(ref cold, template.CardUid);
+            if ((template.Flags & HotCardFlags.HasCostOverflow) != 0)
+                HotCostModifiers.RemoveOverflowEntry(ref template, ref cold);
             return;
         }
 

@@ -739,7 +739,7 @@ internal static class HotCostModifiers
         cold = cold! with { CostOverflow = appended };
     }
 
-    private static void RemoveOverflowEntry(ref HotCard card, ref HotColdSidecar? cold)
+    internal static void RemoveOverflowEntry(ref HotCard card, ref HotColdSidecar? cold)
     {
         card.Flags &= ~HotCardFlags.HasCostOverflow;
         HotCardCostOverflow[]? existing = cold?.CostOverflow;
