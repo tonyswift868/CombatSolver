@@ -1268,11 +1268,7 @@ pub(crate) fn dispatch_hook_at(
                         let was_part =
                             get_bool(state, id, "PaelsEye._wasOwnerPartOfLastPlayerTurn", true);
                         let suppressed_by_earring = state.player.turn_number == 1
-                            && state
-                                .player
-                                .relics
-                                .iter()
-                                .any(|r| r.id == RelicId::WhisperingEarring);
+                            && state.player.has_owned_relic(RelicId::WhisperingEarring);
                         let eligible = !used
                             && was_part
                             && *side == CombatSide::Player

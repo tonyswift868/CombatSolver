@@ -2890,7 +2890,7 @@ internal static class HotRelics
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool AnyManualCardPlayedForPaelsEye(in CombatHotState s, HotRules rules, in HotRelicState rs)
         => (rs.PreviousOrAux & PaelsEyeManualPlayedBit) != 0
-            || (s.PlayerTurnNumber == 1 && rules.HasRelic(HotRelicId.WhisperingEarring));
+            || (s.PlayerTurnNumber == 1 && rules.HasOwnedRelic(HotRelicId.WhisperingEarring));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool IsInHandOrPlay(in CombatHotState s, int cardIdx)

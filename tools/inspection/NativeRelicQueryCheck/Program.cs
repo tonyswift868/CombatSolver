@@ -80,6 +80,7 @@ IEnumerable<(string Caller, Type Relic, int Offset)> ReadNativeQueries(Assembly 
     const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic
         | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
     const string nativePlayer = core + "Entities.Players.Player";
+    const string nativeRelicModel = core + "Models.RelicModel";
     Dictionary<ushort, OpCode> opcodes = typeof(OpCodes).GetFields(BindingFlags.Public | BindingFlags.Static)
         .Select(field => (OpCode)field.GetValue(null)!)
         .ToDictionary(opcode => unchecked((ushort)opcode.Value));
@@ -87,42 +88,86 @@ IEnumerable<(string Caller, Type Relic, int Offset)> ReadNativeQueries(Assembly 
     foreach (Type type in nativeAssembly.GetTypes())
     foreach (MethodBase method in type.GetMethods(flags).Cast<MethodBase>().Concat(type.GetConstructors(flags)))
     {
-        byte[]? code = method.GetMethodBody()?.GetILAsByteArray();
-        if (code is null)
-            continue;
+        string caller = $"{type.FullName}::{method.Name}";
+        if (caller.StartsWith(core, StringComparison.Ordinal))
+            caller = caller[core.Length..];
 
-        for (int position = 0; position < code.Length;)
+        bool readsPlayerRelics = false;
+        MethodInfo? relicPredicate = null;
+        Type[] typeArgs = type.GetGenericArguments();
+        Type[]? methodArgs = (method as MethodInfo)?.GetGenericArguments();
+        foreach ((int offset, OpCode opcode, int token) in ReadInstructions(method, opcodes))
         {
-            int offset = position;
-            ushort op = code[position++];
-            if (op == 0xfe)
-                op = (ushort)(0xfe00 | code[position++]);
-            OpCode opcode = opcodes[op];
-
-            if (opcode == OpCodes.Call || opcode == OpCodes.Callvirt)
+            if (readsPlayerRelics && (opcode == OpCodes.Ldftn || opcode == OpCodes.Ldvirtftn)
+                && method.Module.ResolveMethod(token, typeArgs, methodArgs) is MethodInfo predicate
+                && predicate.ReturnType == typeof(bool)
+                && predicate.GetParameters() is [{ ParameterType.FullName: nativeRelicModel }])
             {
-                int token = BitConverter.ToInt32(code, position);
-                // A constructed generic call has a MethodSpec token.
-                if ((token >> 24) == 0x2b && method.Module.ResolveMethod(
-                    token, type.GetGenericArguments(), (method as MethodInfo)?.GetGenericArguments()) is MethodInfo called
-                    && called.DeclaringType?.FullName == nativePlayer && called.Name == "GetRelic")
-                {
-                    string caller = $"{type.FullName}::{method.Name}";
-                    if (caller.StartsWith(core, StringComparison.Ordinal))
-                        caller = caller[core.Length..];
+                relicPredicate = predicate;
+            }
+
+            if (opcode != OpCodes.Call && opcode != OpCodes.Callvirt)
+                continue;
+            if (method.Module.ResolveMethod(token, typeArgs, methodArgs) is not MethodInfo called)
+                continue;
+            if (called.DeclaringType?.FullName == nativePlayer)
+            {
+                if (called.Name == "GetRelic" && called.IsGenericMethod)
                     yield return (caller, called.GetGenericArguments().Single(), offset);
+                if (called.Name == "get_Relics")
+                {
+                    readsPlayerRelics = true;
+                    relicPredicate = null;
                 }
             }
 
-            position += opcode.OperandType switch
+            if (!readsPlayerRelics || called.DeclaringType != typeof(Enumerable) || called.Name != "Any"
+                || !called.IsGenericMethod || called.GetGenericArguments()[0].FullName != nativeRelicModel)
+                continue;
+
+            // Roslyn may cache the predicate delegate, but its initialization still names the target method.
+            if (relicPredicate is not null)
             {
-                OperandType.InlineNone => 0,
-                OperandType.ShortInlineBrTarget or OperandType.ShortInlineI or OperandType.ShortInlineVar => 1,
-                OperandType.InlineVar => 2,
-                OperandType.InlineI8 or OperandType.InlineR => 8,
-                OperandType.InlineSwitch => 4 + BitConverter.ToInt32(code, position) * 4,
-                _ => 4,
-            };
+                foreach ((_, OpCode test, int typeToken) in ReadInstructions(relicPredicate, opcodes))
+                {
+                    if (test == OpCodes.Isinst
+                        && relicPredicate.Module.ResolveType(typeToken, relicPredicate.DeclaringType?.GetGenericArguments(),
+                            relicPredicate.GetGenericArguments()) is { Namespace: relicNamespace } relic)
+                        yield return (caller, relic, offset);
+                }
+            }
+            readsPlayerRelics = false;
+            relicPredicate = null;
         }
+    }
+}
+
+static IEnumerable<(int Offset, OpCode OpCode, int Token)> ReadInstructions(
+    MethodBase method, IReadOnlyDictionary<ushort, OpCode> opcodes)
+{
+    if (method.GetMethodBody()?.GetILAsByteArray() is not { } code)
+        yield break;
+
+    for (int position = 0; position < code.Length;)
+    {
+        int offset = position;
+        ushort op = code[position++];
+        if (op == 0xfe)
+            op = (ushort)(0xfe00 | code[position++]);
+        OpCode opcode = opcodes[op];
+        int token = opcode.OperandType is OperandType.InlineMethod or OperandType.InlineType
+            ? BitConverter.ToInt32(code, position)
+            : 0;
+        yield return (offset, opcode, token);
+
+        position += opcode.OperandType switch
+        {
+            OperandType.InlineNone => 0,
+            OperandType.ShortInlineBrTarget or OperandType.ShortInlineI or OperandType.ShortInlineVar => 1,
+            OperandType.InlineVar => 2,
+            OperandType.InlineI8 or OperandType.InlineR => 8,
+            OperandType.InlineSwitch => 4 + BitConverter.ToInt32(code, position) * 4,
+            _ => 4,
+        };
     }
 }
