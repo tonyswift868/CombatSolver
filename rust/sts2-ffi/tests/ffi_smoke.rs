@@ -1325,3 +1325,45 @@ fn root_relative_accounting_round_trips_and_changes_exact_keys() {
     }
     assert_eq!(keys.last(), Some(&hash_canonical_key(&unchanged)));
 }
+
+#[test]
+fn show_off_copies_share_keys_until_their_originals_differ() {
+    use sts2_kernel::snapshot::import_live_state;
+    use sts2_search::packer::{hash_canonical_key, pack_canonical_key};
+    use sts2_search::por::card_equiv_key;
+
+    let mut state = import_live_state(&build_smoke_live_state_json(), &Sts2Content).unwrap();
+    let (first, second) = (state.player.hand[0], state.player.hand[1]);
+    let (original, duplicate) = (state.player.deck[0], state.player.deck[1]);
+    let left = state.card_mut(first).unwrap();
+    left.id = CardId::ShowOff;
+    left.deck_card_handle = sts2_kernel::OptCardHandle::some(original);
+    let left = *left;
+    *state.card_mut(second).unwrap() = CardInst {
+        handle: second,
+        deck_card_handle: sts2_kernel::OptCardHandle::some(duplicate),
+        ..left
+    };
+    for deck in [original, duplicate] {
+        state.card_mut(deck).unwrap().id = CardId::ShowOff;
+    }
+    let key_pair = |state: &BattleState| {
+        let mut other = state.clone();
+        other.player.hand.swap(0, 1);
+        let mut bytes = Vec::new();
+        let mut other_bytes = Vec::new();
+        pack_canonical_key(state, &mut bytes);
+        pack_canonical_key(&other, &mut other_bytes);
+        (bytes == other_bytes, hash_canonical_key(state) == hash_canonical_key(&other))
+    };
+
+    assert_eq!(card_equiv_key(&mut state, &Sts2Content, first), card_equiv_key(&mut state, &Sts2Content, second));
+    assert_eq!(key_pair(&state), (true, true));
+
+    state.card_ext_mut(duplicate).unwrap().private_fields.insert(
+        "ShowOff._increasedAim",
+        sts2_kernel::FieldValue::Int(2),
+    );
+    assert_eq!(key_pair(&state), (false, false));
+    assert_ne!(card_equiv_key(&mut state, &Sts2Content, first), card_equiv_key(&mut state, &Sts2Content, second));
+}
