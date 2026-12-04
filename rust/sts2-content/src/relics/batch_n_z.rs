@@ -3011,10 +3011,7 @@ pub(crate) fn dispatch_hook_at(
                             card_select::SelectResult::Selected(selected) => {
                                 for &h in &handles {
                                     if !selected.contains(&h) {
-                                        if let Some(c) = state.card_mut(h) {
-                                            c.removed_from_state = true;
-                                        }
-                                        state.invalidate_hook_cache();
+                                        card_pile::remove(state, h);
                                     }
                                 }
                                 for h in selected {
@@ -3689,10 +3686,7 @@ pub fn resume_hook_choice(
             remove_field(state, id, "Toolbox._pendingCandidates");
             for h in candidates {
                 if !selected.contains(&h) {
-                    if let Some(c) = state.card_mut(h) {
-                        c.removed_from_state = true;
-                    }
-                    state.invalidate_hook_cache();
+                    card_pile::remove(state, h);
                 }
             }
             for &h in selected {

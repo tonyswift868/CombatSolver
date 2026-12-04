@@ -5929,7 +5929,9 @@ impl BattleState {
         edit(ext);
         let is_overflow = ext.has_cost_overflow();
         if !was_overflow && is_overflow {
-            self.semantic_history.cost_overflow_order.push(handle);
+            if self.card(handle).is_some_and(|card| !card.removed_from_state) {
+                self.semantic_history.cost_overflow_order.push(handle);
+            }
         } else if was_overflow && !is_overflow {
             self.semantic_history.cost_overflow_order.retain(|&entry| entry != handle);
         }

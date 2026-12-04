@@ -1990,17 +1990,17 @@ pub fn monster_resume_move_choice(
         chosen_power = Some((chosen_handle, power_id, amt));
     }
 
-    for c in &mut state.cards {
-        if c.pile == PileType::None
+    let offers: Vec<CardHandle> = state.cards.iter()
+        .filter(|c| !c.removed_from_state && c.pile == PileType::None
             && matches!(
                 c.id,
                 CardId::Disintegration | CardId::MindRot | CardId::Sloth | CardId::WasteAway
-            )
-        {
-            c.removed_from_state = true;
-        }
+            ))
+        .map(|c| c.handle)
+        .collect();
+    for offer in offers {
+        card_pile::remove(state, offer);
     }
-    state.invalidate_hook_cache();
 
     if let Some((chosen_handle, power_id, amt)) = chosen_power {
         let pc = state.player.creature_handle;

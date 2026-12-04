@@ -169,11 +169,7 @@ fn transform_with_upgrade_checked(
     })?;
 
     let tables = content.hook_mask_tables();
-    let old_pile = state.remove_card_from_current_pile_with_tables(original, tables);
-    if let Some(c) = state.card_mut(original) {
-        c.removed_from_state = true;
-    }
-    let _ = old_pile;
+    card_pile::remove_with_tables(state, original, tables);
 
     let rep = card_pile::create_card_in_combat(state, content, replacement_id, upgrade_levels)?;
     finish_transform_in_place(state, content, original, rep, pile, original_index, true)?;
@@ -215,10 +211,7 @@ pub fn transform_with_clone(
     })?;
 
     let tables = content.hook_mask_tables();
-    let _old_pile = state.remove_card_from_current_pile_with_tables(original, tables);
-    if let Some(c) = state.card_mut(original) {
-        c.removed_from_state = true;
-    }
+    card_pile::remove_with_tables(state, original, tables);
 
     let rep = clone_card_instance(state, source_to_clone)?;
     finish_transform_in_place(state, content, original, rep, pile, original_index, false)?;

@@ -737,16 +737,11 @@ pub fn card_choice_potion_resume(
 ) -> Result<(), KernelError> {
     let chosen = selected.first().copied();
     for &cand in all_candidates {
-        let mut removed_pile = PileType::None;
         if let Some(c) = state.card_mut(cand) {
             c.temp_flags.remove(CardTempFlags::POTION_OFFER);
-            if Some(cand) != chosen {
-                removed_pile = c.pile;
-                c.removed_from_state = true;
-            }
         }
-        if removed_pile != PileType::None {
-            state.invalidate_pile_hooks(sts2_kernel::state::pile_dirty_bit(removed_pile));
+        if Some(cand) != chosen {
+            card_pile::remove(state, cand);
         }
     }
     if let Some(h) = chosen {
