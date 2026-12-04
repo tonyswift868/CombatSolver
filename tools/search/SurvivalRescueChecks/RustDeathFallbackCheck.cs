@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Reflection;
 using CombatSolver;
 using MegaCrit.Sts2.Core.Combat;
@@ -74,7 +73,7 @@ internal static class RustDeathFallbackCheck
             var metadata = InCombatLiveStateCapturer.CaptureHostMetadata(combat);
             var preparedType = controller.GetNestedType("PreparedInCombatRustKernelSearch", BindingFlags.NonPublic)!;
             object prepared = Activator.CreateInstance(preparedType, liveState, priorHpLost, metadata, kernelPolicy, budgetMs)!;
-            object?[] args = [generation, session, root, names, damage, policy, prepared, Stopwatch.StartNew(), cancellation.Token, null];
+            object?[] args = [generation, session, root, names, damage, policy, prepared, cancellation.Token, null];
             const BindingFlags privateStatic = BindingFlags.NonPublic | BindingFlags.Static;
             bool accepted = (bool)controller.GetMethod("TrySolveWithRustKernel", privateStatic)!.Invoke(null, args)!;
             bool returnedResult = args[^1] is SolverResult;
