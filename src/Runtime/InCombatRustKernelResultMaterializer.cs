@@ -503,225 +503,124 @@ internal static class InCombatRustKernelResultMaterializer
         out HotChoiceSelection[] resolved,
         out string? error)
     {
-        if (traceChoices.Count == 0)
-        {
-            CombatHotState quickProbe = stateBefore;
-            HotColdSidecar? quickCold = coldBefore;
-            HotStepResult quickRes = HotCombatEngine.Step(ref quickProbe, ref quickCold, rules, probeScratch, action);
-            if (quickRes.NeedsChoice)
-            {
-                if (probeScratch.PendingChoiceMin == 0
-                    || TryPickForcedPileChoice(in quickProbe, rules, probeScratch, out _))
-                {
-                    var optList = new List<HotChoiceSelection>(4);
-                    while (true)
-                    {
-                        CombatHotState optProbe = stateBefore;
-                        HotColdSidecar? optCold = coldBefore;
-                        HotStepResult optRes = HotCombatEngine.Step(
-                            ref optProbe, ref optCold, rules, probeScratch, action, optList.ToArray());
-                        if (!optRes.NeedsChoice)
-                        {
-                            if (!optRes.Executed)
-                            {
-                                resolved = [];
-                                error = $"Step {stepIdx} optional no-choice probe failed to execute.";
-                                return false;
-                            }
-                            resolved = optList.ToArray();
-                            error = null;
-                            return true;
-                        }
-                        if (optList.Count >= HotLimits.MaxChoicesPerAction)
-                        {
-                            resolved = [];
-                            error = $"Step {stepIdx} HotKernel required mandatory choice '{probeScratch.PendingChoiceKind}' missing from Rust trace.";
-                            return false;
-                        }
-                        if (probeScratch.PendingChoiceMin == 0)
-                        {
-                            optList.Add(new HotChoiceSelection(HotChoiceKind.None, 0, 0));
-                        }
-                        else if (TryPickForcedPileChoice(in optProbe, rules, probeScratch, out HotChoiceSelection forced))
-                        {
-                            optList.Add(forced);
-                        }
-                        else
-                        {
-                            resolved = [];
-                            error = $"Step {stepIdx} HotKernel required mandatory choice '{probeScratch.PendingChoiceKind}' missing from Rust trace.";
-                            return false;
-                        }
-                    }
-                }
-
-                resolved = [];
-                error = $"Step {stepIdx} HotKernel requested choice '{probeScratch.PendingChoiceKind}' missing from Rust trace.";
-                return false;
-            }
-
-            resolved = [];
-            error = null;
-            return true;
-        }
-
-        var selections = new List<HotChoiceSelection>(traceChoices.Count * 2);
+        resolved = [];
+        error = null;
+        Span<HotChoiceSelection> selections = stackalloc HotChoiceSelection[HotLimits.MaxChoicesPerAction];
+        int selectionCount = 0;
         int promptIdx = 0;
         int cardInPromptIdx = 0;
+        ushort activeGroup = 0;
+        bool sentOptionalConfirmation = false;
 
-        for (int guard = 0; guard <= HotLimits.MaxChoicesPerAction; guard++)
+        while (true)
         {
             CombatHotState probeState = stateBefore;
             HotColdSidecar? probeCold = coldBefore;
             HotStepResult res = HotCombatEngine.Step(
-                ref probeState, ref probeCold, rules, probeScratch, action, selections.ToArray());
+                ref probeState, ref probeCold, rules, probeScratch, action, selections[..selectionCount]);
+
+            ushort pendingGroup = res.NeedsChoice ? probeScratch.PendingChoiceGroupSeq : (ushort)0;
+            if (activeGroup != 0 && pendingGroup != activeGroup)
+            {
+                RustKernelChoiceTraceDto finished = traceChoices[promptIdx];
+                if (cardInPromptIdx != finished.Cards.Count)
+                {
+                    error = $"Step {stepIdx} prompt {promptIdx} ('{finished.SourceId}') ended with {finished.Cards.Count - cardInPromptIdx} unused Rust cards.";
+                    return false;
+                }
+
+                promptIdx++;
+                cardInPromptIdx = 0;
+                activeGroup = 0;
+                sentOptionalConfirmation = false;
+            }
 
             if (!res.NeedsChoice)
             {
                 if (!res.Executed)
                 {
-                    resolved = [];
                     error = $"Step {stepIdx} choice replay did not execute action.";
                     return false;
                 }
-                while (promptIdx < traceChoices.Count && traceChoices[promptIdx].Cards.Count == 0)
-                    promptIdx++;
                 if (promptIdx < traceChoices.Count)
                 {
-                    resolved = [];
                     error = $"Step {stepIdx} left unconsumed Rust choice prompt {promptIdx}/{traceChoices.Count} ('{traceChoices[promptIdx].SourceId}').";
                     return false;
                 }
 
-                resolved = selections.ToArray();
-                error = null;
+                resolved = selections[..selectionCount].ToArray();
                 return true;
             }
 
-            if (guard == HotLimits.MaxChoicesPerAction)
-                break;
+            if (selectionCount == selections.Length)
+            {
+                error = $"Step {stepIdx} exceeded MaxChoicesPerAction ({HotLimits.MaxChoicesPerAction}).";
+                return false;
+            }
 
-            if (promptIdx >= traceChoices.Count)
+            if (promptIdx == traceChoices.Count)
             {
                 if (probeScratch.PendingChoiceMin == 0)
                 {
-                    selections.Add(new HotChoiceSelection(HotChoiceKind.None, 0, 0));
+                    selections[selectionCount++] = new HotChoiceSelection(HotChoiceKind.None, 0, 0);
                     continue;
                 }
-                if (TryPickForcedPileChoice(in probeState, rules, probeScratch, out HotChoiceSelection forcedTail))
+                if (TryPickForcedPileChoice(in probeState, rules, probeScratch, out HotChoiceSelection forced))
                 {
-                    selections.Add(forcedTail);
+                    selections[selectionCount++] = forced;
                     continue;
                 }
-                resolved = [];
                 error = $"Step {stepIdx} exhausted Rust choice prompts while HotKernel requested '{probeScratch.PendingChoiceKind}'.";
                 return false;
             }
 
-            RustKernelChoiceTraceDto currentPrompt = traceChoices[promptIdx];
-            if (currentPrompt.Cards.Count == 0)
-            {
-                if (probeScratch.PendingChoiceMin == 0)
-                {
-                    if (!ValidateChoicePrompt(in stateBefore, in probeState, action, probeScratch.PendingChoiceKind, currentPrompt, out string? emptyPromptErr))
-                    {
-                        resolved = [];
-                        error = $"Step {stepIdx} prompt {promptIdx}: {emptyPromptErr}";
-                        return false;
-                    }
-                    selections.Add(new HotChoiceSelection(HotChoiceKind.None, 0, 0));
-                    promptIdx++;
-                    cardInPromptIdx = 0;
-                    continue;
-                }
-                resolved = [];
-                error = $"Step {stepIdx} Rust prompt '{currentPrompt.SourceId}' was empty for mandatory HotKernel choice.";
-                return false;
-            }
-
-            if (cardInPromptIdx >= currentPrompt.Cards.Count)
-            {
-                if (probeScratch.PendingChoiceMin == 0)
-                {
-                    selections.Add(new HotChoiceSelection(HotChoiceKind.None, 0, 0));
-                    promptIdx++;
-                    cardInPromptIdx = 0;
-                    continue;
-                }
-                promptIdx++;
-                cardInPromptIdx = 0;
-                if (promptIdx >= traceChoices.Count)
-                {
-                    if (TryPickForcedPileChoice(in probeState, rules, probeScratch, out HotChoiceSelection forcedAfterPrompt))
-                    {
-                        selections.Add(forcedAfterPrompt);
-                        continue;
-                    }
-                    resolved = [];
-                    error = $"Step {stepIdx} ran out of Rust choices for HotKernel prompt '{probeScratch.PendingChoiceKind}'.";
-                    return false;
-                }
-                currentPrompt = traceChoices[promptIdx];
-                if (currentPrompt.Cards.Count == 0)
-                {
-                    if (probeScratch.PendingChoiceMin == 0)
-                    {
-                        if (!ValidateChoicePrompt(in stateBefore, in probeState, action, probeScratch.PendingChoiceKind, currentPrompt, out string? emptyNextPromptErr))
-                        {
-                            resolved = [];
-                            error = $"Step {stepIdx} prompt {promptIdx}: {emptyNextPromptErr}";
-                            return false;
-                        }
-                        selections.Add(new HotChoiceSelection(HotChoiceKind.None, 0, 0));
-                        promptIdx++;
-                        continue;
-                    }
-                    resolved = [];
-                    error = $"Step {stepIdx} Rust prompt '{currentPrompt.SourceId}' was empty for mandatory HotKernel choice.";
-                    return false;
-                }
-            }
-
-            RustKernelChoiceCardTokenDto token = currentPrompt.Cards[cardInPromptIdx];
+            RustKernelChoiceTraceDto current = traceChoices[promptIdx];
             HotChoiceKind pendingKind = probeScratch.PendingChoiceKind;
-            if (!ValidateChoicePrompt(in stateBefore, in probeState, action, pendingKind, currentPrompt, out string? promptMetaErr))
+            bool startingGroup = activeGroup == 0;
+            if (startingGroup
+                && !ValidateChoicePrompt(in stateBefore, in probeState, action, pendingKind, current, out string? promptError))
             {
-                if (cardInPromptIdx == 0 && TryPickForcedPileChoice(in probeState, rules, probeScratch, out HotChoiceSelection forcedMeta))
+                if (current.Cards.Count > 0
+                    && TryPickForcedPileChoice(in probeState, rules, probeScratch, out HotChoiceSelection implicitChoice))
                 {
-                    selections.Add(forcedMeta);
+                    selections[selectionCount++] = implicitChoice;
                     continue;
                 }
-                resolved = [];
-                error = $"Step {stepIdx} prompt {promptIdx}: {promptMetaErr}";
-                return false;
-            }
-            if (!TryMatchChoiceToken(in probeState, rules, probeScratch, pendingKind, token, out HotChoiceSelection matchedSelection, out string? matchErr))
-            {
-                if (cardInPromptIdx == 0 && TryPickForcedPileChoice(in probeState, rules, probeScratch, out HotChoiceSelection forcedMid))
-                {
-                    selections.Add(forcedMid);
-                    continue;
-                }
-                resolved = [];
-                error = $"Step {stepIdx} prompt {promptIdx}[{cardInPromptIdx}]: {matchErr}";
+                error = $"Step {stepIdx} prompt {promptIdx}: {promptError}";
                 return false;
             }
 
-            selections.Add(matchedSelection);
+            if (cardInPromptIdx == current.Cards.Count)
+            {
+                if (probeScratch.PendingChoiceMin != 0 || sentOptionalConfirmation)
+                {
+                    error = $"Step {stepIdx} prompt {promptIdx} ('{current.SourceId}') ran out of cards before HotKernel choice group {pendingGroup} ended.";
+                    return false;
+                }
+
+                // An optional group's remaining subprompt needs an explicit confirmation.
+                activeGroup = pendingGroup;
+                sentOptionalConfirmation = true;
+                selections[selectionCount++] = new HotChoiceSelection(HotChoiceKind.None, 0, 0);
+                continue;
+            }
+
+            RustKernelChoiceCardTokenDto token = current.Cards[cardInPromptIdx];
+            if (!TryMatchChoiceToken(in probeState, rules, probeScratch, pendingKind, token, out HotChoiceSelection matched, out string? matchError))
+            {
+                if (startingGroup && TryPickForcedPileChoice(in probeState, rules, probeScratch, out HotChoiceSelection implicitChoice))
+                {
+                    selections[selectionCount++] = implicitChoice;
+                    continue;
+                }
+                error = $"Step {stepIdx} prompt {promptIdx}[{cardInPromptIdx}]: {matchError}";
+                return false;
+            }
+
+            activeGroup = pendingGroup;
+            selections[selectionCount++] = matched;
             cardInPromptIdx++;
-            bool reachedPromptCap = probeScratch.PendingChoiceMax > 0
-                && (probeScratch.PendingChoiceMax == 1 || cardInPromptIdx >= probeScratch.PendingChoiceMax);
-            if (cardInPromptIdx >= currentPrompt.Cards.Count
-                && (probeScratch.PendingChoiceMin > 0 || reachedPromptCap))
-            {
-                promptIdx++;
-                cardInPromptIdx = 0;
-            }
         }
-
-        resolved = [];
-        error = $"Step {stepIdx} exceeded MaxChoicesPerAction ({HotLimits.MaxChoicesPerAction}).";
-        return false;
     }
 
     private static bool TryPickForcedPileChoice(

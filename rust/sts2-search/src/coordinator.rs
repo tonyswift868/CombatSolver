@@ -2849,7 +2849,16 @@ fn resolve_choices_recursive(
             ranked.push((selection, score));
         }
         scratch.probed_sels.clear();
-        ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+        // Match HotSearch's optional combination tie key across different generators.
+        ranked.sort_by(|a, b| {
+            b.1.total_cmp(&a.1).then_with(|| {
+                if req.min_count == 0 {
+                    a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(&b.0))
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
+        });
     }
     let is_expensive_hook_resume = scratch.choice_paused_states[depth]
         .pending
