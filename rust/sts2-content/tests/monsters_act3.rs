@@ -14,6 +14,9 @@ use sts2_types::{
     ValueProp,
 };
 
+#[path = "support/wahki_veto.rs"]
+mod wahki_veto;
+
 const ALL_42_ACT3_SHARED: [MonsterId; 42] = [
     MonsterId::Aeonglass,
     MonsterId::Axebot,
