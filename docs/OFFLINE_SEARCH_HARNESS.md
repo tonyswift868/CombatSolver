@@ -21,6 +21,7 @@ dotnet build tools\search\OfflineSearchHarness\OfflineSearchHarness.csproj -c Re
 | 命令 | 用途 |
 | --- | --- |
 | `--check-hot-layout` | 校验 `CombatHotState` / `HotStructs` 非托管布局与容量上限 |
+| `--check-hot-rule-parity <scenario> <Rust DLL>` | 从同一个原生根检查幻象临时力量、冰淇淋或战中升级。用 `illusion`、`ice-cream`、`no-ice-cream` 或 `upgrade-<卡牌 ID>`（如 `upgrade-ARMAMENTS`）选场景。升级场景报告 Rust 对照差异，按 C# 是否与原生一致判定。 |
 | `--audit-hot-coverage` | 枚举当前单人全实体与 `HotKernel` 规则覆盖、反射字段审计 |
 | `--dump-high-risk-pool` | 打印高风险池三级分类（Tier 0 Excluded / Tier 1 Moderate / Tier 2 UltraHighRisk） |
 | `--verify-hot-parity [--gate A|B|C] [--dop N]` | 校验 Gate A（19 根捕获）、Gate B（多回合自洽与 `DOP=1/N` 确定性）、Gate C（微基准） |

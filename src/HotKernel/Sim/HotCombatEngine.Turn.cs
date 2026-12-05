@@ -543,16 +543,11 @@ internal static partial class HotCombatEngine
             }
         }
 
-        // STS2 0.114.0 CombatManager.EndEnemyTurnInternal snapshots CreaturesOnCurrentSide BEFORE
-        // Hook.BeforeSideTurnEnd, so enemies spawned during BeforeSideTurnEnd (e.g. Wrigglers from
-        // DoomPower -> InfestedPower) are excluded from that turn's AfterSideTurnEnd/Late participants.
+        // Native snapshots the roster before BeforeSideTurnEnd: 0-HP reviving enemies still
+        // participate, while enemies spawned by those hooks do not.
         uint enemyEndParticipantMask = 0x8000_0000u;
         for (int i = 0; i < s.RosterCount; i++)
-        {
-            byte enemySlot = s.ActiveEnemyRoster[i];
-            if ((s.Enemies[enemySlot].Vital.Flags & HotCreatureFlags.Alive) != 0)
-                enemyEndParticipantMask |= 1u << enemySlot;
-        }
+            enemyEndParticipantMask |= 1u << s.ActiveEnemyRoster[i];
 
         // Enemy BeforeTurnEnd powers (Plating, Metallicize, Regen, Doom kill)
         if ((s.ActiveHookMask & (ulong)HotHookMask.BeforeTurnEnd) != 0 || rules.Dominion != HotDominionId.None)
@@ -839,7 +834,7 @@ internal static partial class HotCombatEngine
         scratch.TurnSetupSideStartDone = false;
         try
         {
-            // Reset Player Energy (unless IceCream) + ModifyMaxEnergy + EnergyNextTurnPower
+            // Ice Cream preserves only energy left over from previous player turns.
             int baseMaxEnergy = rules.BaseMaxEnergy > 0
                 ? rules.BaseMaxEnergy
                 : s.Counters[(int)HotCounterSlot.BaseMaxEnergy];
@@ -854,7 +849,7 @@ internal static partial class HotCombatEngine
                 baseMaxEnergy = Math.Max(0, maxEArgs.MaxEnergy);
             }
 
-            if (!rules.HasRelic(HotRelicId.IceCream))
+            if (!rules.HasRelic(HotRelicId.IceCream) || s.PlayerTurnNumber == 1)
                 s.Energy = 0;
             s.Energy += Math.Max(0, baseMaxEnergy);
 
