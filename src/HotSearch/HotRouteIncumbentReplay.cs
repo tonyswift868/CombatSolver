@@ -1,4 +1,5 @@
 using CombatSolver.HotKernel;
+using MegaCrit.Sts2.Core.Entities.Cards;
 
 namespace CombatSolver.HotSearch;
 
@@ -354,6 +355,14 @@ internal static class HotRouteIncumbentReplay
             if (!setup && !InCombatRustKernelResultMaterializer.TryResolveHotAction(
                 in cursor.State, cursor.Cold, _rules, trace, index, out action, out _))
                 return false;
+            if (action.Kind == HotActionKind.PlayCard)
+            {
+                ref readonly HotCard card = ref cursor.State.Cards[action.SlotOrHandIdx];
+                bool needsEnemy = HotCombatEngine.GetEffectiveCardTargetType(
+                    in cursor.State, in card, _rules.Cards[card.CardDefId], _rules) == TargetType.AnyEnemy;
+                if (needsEnemy != (action.TargetEnemySlot >= 0))
+                    return false;
+            }
             if (!InCombatRustKernelResultMaterializer.TryResolveStepChoices(
                 in cursor.State, cursor.Cold, _rules, _scratch, action, trace.Choices, index, out choices, out _))
                 return false;
@@ -541,9 +550,10 @@ internal static class HotRouteIncumbentReplay
             return new RustKernelActionTraceDto(turn, "TurnSetup", "", 0, 0, "", -1, null, "", -1,
                 translatedChoices, [], []);
         }
+        uint? targetId = action.TargetCombatId is > 0 and < uint.MaxValue ? action.TargetCombatId : null;
         return new RustKernelActionTraceDto(action.Turn, action.Kind.ToString(), action.CardId,
             action.CardOccurrence, action.CardUpgradeLevel, action.CardEnchantmentId, action.TargetIndex,
-            action.TargetCombatId, action.PotionId, action.PotionSlot, translatedChoices, [], [])
+            targetId, action.PotionId, action.PotionSlot, translatedChoices, [], [])
         {
             ReplayCardStateKey = action.CardStateKey,
             ReplayCardStateOccurrence = action.CardStateOccurrence,

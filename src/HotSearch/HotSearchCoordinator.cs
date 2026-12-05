@@ -421,15 +421,25 @@ internal static class HotSearchCoordinator
             int widestMainWidth = 0;
             HotRouteIncumbent? verifiedIncumbent = null;
             int? survivalHorizon = null;
+            using CancellationTokenSource? replayDeadline = anytime is not null
+                ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken) : null;
+            replayDeadline?.CancelAfter((int)Math.Clamp(fullBudget.RemainingMilliseconds, 0, int.MaxValue));
+            CancellationToken replayToken = replayDeadline?.Token ?? cancellationToken;
 
             if (anytime is not null && incumbentCandidates is not null)
             {
                 foreach (SolverResult prior in incumbentCandidates)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+                    if (fullBudget.IsTimeExpired)
+                        break;
                     if (!HotRouteIncumbentReplay.TryReplay(root, displayNames, battleDamage, policy, prior,
-                            cancellationToken, out HotRouteIncumbent? replayed) || replayed is null)
+                            replayToken, out HotRouteIncumbent? replayed) || replayed is null)
+                    {
+                        policy.Diagnostics.Info("ANYTIME_INCUMBENT accepted=false");
                         continue;
+                    }
+                    policy.Diagnostics.Info($"ANYTIME_INCUMBENT accepted=true loss={replayed.Key.ProjectedBattleHpLost}");
                     HotRouteKey replayedKey = replayed.Key;
                     if (hasBestPass && !HotRouteQuality.IsBetter(in replayedKey, in bestPassKey, in hotPolicy))
                         continue;
@@ -1140,7 +1150,7 @@ internal static class HotSearchCoordinator
                         preferredSource = current;
                         if (!ReferenceEquals(verifiedIncumbent?.Result, current))
                             HotRouteIncumbentReplay.TryReplay(root, displayNames, battleDamage, policy, current,
-                                cancellationToken, out verifiedIncumbent);
+                                replayToken, out verifiedIncumbent);
                         resources.Expander.PreferredActions = null;
                         if (verifiedIncumbent is not null)
                         {
