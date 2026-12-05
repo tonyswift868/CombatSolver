@@ -425,8 +425,16 @@ internal static partial class SolverController
         CombatState state,
         bool includeTurnSetup,
         SolverTheftPolicy? theftPolicy,
-        SearchInteractionState? interaction = null,
-        SearchWideningOptions? anytimeOptions = null)
+        SearchInteractionState? interaction = null)
+        => CaptureSearchPolicy(settings, state, includeTurnSetup, theftPolicy, interaction, anytimeOptions: null);
+
+    internal static SearchPolicySnapshot CaptureSearchPolicy(
+        SolverSettingsSnapshot settings,
+        CombatState state,
+        bool includeTurnSetup,
+        SolverTheftPolicy? theftPolicy,
+        SearchInteractionState? interaction,
+        SearchWideningOptions? anytimeOptions)
     {
         int maxDegreeOfParallelism = UnattendedTestRunner.SearchMaxDegreeOfParallelismOverride
             ?? settings.SearchMaxDegreeOfParallelism;
