@@ -7,6 +7,7 @@ use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use sts2_kernel::state::{
     hot_keys, BattleState, CardTempFlags, CreatureInst, ENEMY_POWER_FLAG_GOLD_THEFT,
     ENEMY_POWER_FLAG_REVIVING, FieldValue, GrowthCounters, HOOK_DIRTY_CREATURES,
@@ -908,7 +909,15 @@ impl PotionValuationRegistry {
         id: PotionId,
         _renewable_potion_shaped_rock: bool,
         initial_player_max_hp: i32,
-        overrides: &std::collections::BTreeMap<PotionId, i32>,
+        overrides: &BTreeMap<PotionId, i32>,
+    ) -> i32 {
+        Self::carry_hp_with_overrides(id, initial_player_max_hp, overrides)
+    }
+
+    fn carry_hp_with_overrides(
+        id: PotionId,
+        initial_player_max_hp: i32,
+        overrides: &BTreeMap<PotionId, i32>,
     ) -> i32 {
         let carry = Self::carry_hp(id, initial_player_max_hp);
         if carry > 0 && let Some(&cost) = overrides.get(&id) {
@@ -951,6 +960,10 @@ impl PotionSpend {
         };
         let bit = 1u16 << slot;
         let generated = state.player.combat_generated_potion_mask & bit != 0;
+        // Drinking an overridden generated potion already removes its carry credit.
+        if generated && root.potion_hp_threshold_overrides.contains_key(&id) {
+            return Self::default();
+        }
         let carry = PotionValuationRegistry::carry_hp(id, root.initial_player_max_hp);
         if carry == 0 || (!generated && root.forced_root_potions[slot] == Some(id)) {
             return Self::default();
@@ -996,7 +1009,9 @@ impl PotionSpend {
     pub fn after_use(self, state: &BattleState, root: &RootEvalBaseline) -> i32 {
         let cost = if self.brew_output_mask != 0 {
             let generated = self.brew_output_mask & state.player.combat_generated_potion_mask;
-            let output_hp = potion_carry_credit_hp(state, generated, root.initial_player_max_hp);
+            let output_hp = potion_carry_credit_hp(
+                state, generated, root.initial_player_max_hp, &root.potion_hp_threshold_overrides,
+            );
             self.spend_hp.max(output_hp + 1)
         } else {
             self.spend_hp
@@ -1005,13 +1020,18 @@ impl PotionSpend {
     }
 }
 
-fn potion_carry_credit_hp(state: &BattleState, mut mask: u16, initial_max_hp: i32) -> i32 {
+fn potion_carry_credit_hp(
+    state: &BattleState,
+    mut mask: u16,
+    initial_max_hp: i32,
+    overrides: &BTreeMap<PotionId, i32>,
+) -> i32 {
     let mut credit = 0;
     while mask != 0 {
         let slot = mask.trailing_zeros() as usize;
         mask &= mask - 1;
         if let Some(Some(id)) = state.player.potion_slots.get(slot) {
-            credit += PotionValuationRegistry::carry_hp(*id, initial_max_hp);
+            credit += PotionValuationRegistry::carry_hp_with_overrides(*id, initial_max_hp, overrides);
         }
     }
     credit
@@ -1022,6 +1042,7 @@ fn reward_marginal_hp(
     reward_hp: i32,
     initial_max_hp: i32,
     root_costs: &[i16; 16],
+    overrides: &BTreeMap<PotionId, i32>,
 ) -> i32 {
     if reward_hp == 0 || state.player.potion_slots.is_empty() {
         return 0;
@@ -1037,7 +1058,7 @@ fn reward_marginal_hp(
         {
             i32::from(cost)
         } else {
-            PotionValuationRegistry::carry_hp(id, initial_max_hp)
+            PotionValuationRegistry::carry_hp_with_overrides(id, initial_max_hp, overrides)
         };
         cheapest = cheapest.min(carry);
     }
@@ -1068,10 +1089,12 @@ impl PotionUsePolicy {
             state,
             state.player.combat_generated_potion_mask,
             root.initial_player_max_hp,
+            &root.potion_hp_threshold_overrides,
         );
         if state.won {
             carry + reward_marginal_hp(
-                state, root.potion_replacement_hp_credit, root.initial_player_max_hp, &root.root_slot_costs,
+                state, root.potion_replacement_hp_credit, root.initial_player_max_hp,
+                &root.root_slot_costs, &root.potion_hp_threshold_overrides,
             ) - root.root_reward_marginal_hp
         } else {
             carry
@@ -2063,6 +2086,7 @@ pub struct RootEvalBaseline {
     pub max_terminal_potion_credit_hp: i32,
     pub root_slot_costs: [i16; 16],
     pub potion_override_mask: u16,
+    pub(crate) potion_hp_threshold_overrides: BTreeMap<PotionId, i32>,
     pub forced_root_potions: [Option<PotionId>; 16],
     pub paid_optional_slot_mask: u16,
     pub paid_heal_potion_slot_mask: u16,
@@ -2126,6 +2150,7 @@ impl Default for RootEvalBaseline {
             max_terminal_potion_credit_hp: 0,
             root_slot_costs: [-1; 16],
             potion_override_mask: 0,
+            potion_hp_threshold_overrides: BTreeMap::new(),
             forced_root_potions: [None; 16],
             paid_optional_slot_mask: 0,
             paid_heal_potion_slot_mask: 0,
@@ -2389,7 +2414,10 @@ impl RootEvalBaseline {
         let max_terminal_potion_credit_hp = if encounter_boss_hp_relief == BossHpRelief::RunEnding {
             0
         } else {
-            potion_carry_credit_hp(state, state.player.combat_generated_potion_mask, initial_player_max_hp)
+            potion_carry_credit_hp(
+                state, state.player.combat_generated_potion_mask, initial_player_max_hp,
+                &policy.potion_hp_threshold_overrides,
+            )
                 + if empty_root_potion_slots == 0 { potion_replacement_hp_credit } else { 0 }
         };
 
@@ -2570,11 +2598,13 @@ impl RootEvalBaseline {
             potion_replacement_hp_credit,
             root_reward_marginal_hp: reward_marginal_hp(
                 state, potion_replacement_hp_credit, initial_player_max_hp, &root_slot_costs,
+                &policy.potion_hp_threshold_overrides,
             ),
             base_replacement_credit_centi,
             max_terminal_potion_credit_hp,
             root_slot_costs,
             potion_override_mask,
+            potion_hp_threshold_overrides: policy.potion_hp_threshold_overrides.clone(),
             forced_root_potions,
             paid_optional_slot_mask,
             paid_heal_potion_slot_mask,

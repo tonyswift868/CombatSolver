@@ -20,6 +20,9 @@ internal static class HotPotionPolicy
             ? def.PotionId
             : HotPotionCatalog.FindByEntry(def.Entry);
 
+    private static string PotionEntry(HotPotionDef def, HotCustomPotionId id)
+        => string.IsNullOrEmpty(def.Entry) && id != HotCustomPotionId.None ? HotPotionCatalog.Get(id).Entry : def.Entry;
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsDefCombatUsable(HotPotionDef def)
     {
@@ -86,9 +89,7 @@ internal static class HotPotionPolicy
         if (PotionValuationRegistry.HasZeroCarryValue(id, def.Rarity))
             return 0;
 
-        string entry = string.IsNullOrEmpty(def.Entry) && id != HotCustomPotionId.None
-            ? HotPotionCatalog.Get(id).Entry : def.Entry;
-        if (!string.IsNullOrEmpty(entry) && thresholds.TryGetOverride(entry, out int overrideHp))
+        if (thresholds.TryGetOverride(PotionEntry(def, id), out int overrideHp))
             return (short)overrideHp;
 
         int cost = id == HotCustomPotionId.None && def.StrategicHpCost > 0
@@ -110,7 +111,8 @@ internal static class HotPotionPolicy
 
         int carry = policy.PotionCarryHp[defId];
         int cost = generated ? carry : rootCosts[slot];
-        bool overridden = !generated && policy.PotionThresholds.TryGetOverride(def.Entry, out _);
+        // A generated potion's override is already charged by removing its carry credit.
+        bool overridden = policy.PotionThresholds.TryGetOverride(PotionEntry(def, id), out _);
         if (!overridden)
         {
             switch (id)
@@ -155,7 +157,7 @@ internal static class HotPotionPolicy
             mask &= mask - 1;
             ushort original = policy.ForcedRootPotionDefs[slot];
             if (state.Potions[slot] != original || (state.CombatGeneratedPotionMask & (1 << slot)) != 0)
-                spentHp += policy.PotionCarryHp[original];
+                spentHp += policy.ForcedRootPotionCarryHp[slot];
         }
         return spentHp * (HotSearchConstants.HpFixedScale / 2);
     }

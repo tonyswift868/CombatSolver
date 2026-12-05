@@ -100,6 +100,7 @@ internal readonly struct HotSearchPolicy
     public readonly bool BeltFullAtRoot;
     public readonly int[] PotionCarryHp;
     public readonly ushort[] ForcedRootPotionDefs;
+    public readonly short[] ForcedRootPotionCarryHp;
     public readonly short[] RootPotionCosts;
     public readonly bool HasSozu;
     public readonly bool HasWhiteBeastStatue;
@@ -312,8 +313,9 @@ internal readonly struct HotSearchPolicy
         PotionCarryHp = new int[rules.Potions.Length];
         for (int i = 1; i < rules.Potions.Length; i++)
             PotionCarryHp[i] = HotPotionPolicy.ComputePotionDefCost(
-                rules.Potions[i], HasRenewablePotionShapedRock, InitialPlayerMaxHp, PotionHpThresholds.Default);
+                rules.Potions[i], HasRenewablePotionShapedRock, InitialPlayerMaxHp, PotionThresholds);
         ForcedRootPotionDefs = [];
+        ForcedRootPotionCarryHp = [];
         int forcedCost = 0;
         byte forcedAmbergris = 0;
 
@@ -346,9 +348,15 @@ internal readonly struct HotSearchPolicy
                 forcedMask |= (ushort)(1 << slot);
                 forcedCount++;
                 if (ForcedRootPotionDefs.Length == 0)
+                {
                     ForcedRootPotionDefs = new ushort[slotCount];
+                    ForcedRootPotionCarryHp = new short[slotCount];
+                }
+                short defaultCarry = HotPotionPolicy.ComputePotionDefCost(
+                    pDef, HasRenewablePotionShapedRock, InitialPlayerMaxHp, PotionHpThresholds.Default);
                 ForcedRootPotionDefs[slot] = defId;
-                forcedCost += PotionCarryHp[defId];
+                ForcedRootPotionCarryHp[slot] = defaultCarry;
+                forcedCost += defaultCarry;
                 if (isAmbergris)
                     forcedAmbergris++;
             }

@@ -26,6 +26,7 @@ dotnet build tools\search\OfflineSearchHarness\OfflineSearchHarness.csproj -c Re
 | `--verify-hot-parity [--gate A|B|C] [--dop N]` | 校验 Gate A（19 根捕获）、Gate B（多回合自洽与 `DOP=1/N` 确定性）、Gate C（微基准） |
 | `--verify-strategy-policies` | 端到端校验 11 项局外成长、成长开关、卡遗物/肉块与 `BrightestFlame` 等策略合同 |
 | `--verify-r5-harness` | 校验 R5 评测的原生开局、终局状态与混沌药水结算 |
+| `--verify-generated-potions <managed\|rust> <mod-directory> [case-id]` | 校验战内生成药的省血阈值，将选中的路线回放到原生终局。Rust 模式从 `<mod-directory>/rust-kernel` 加载内核 |
 
 ## 3. 差分模糊与实机部署压测
 
@@ -55,7 +56,7 @@ dotnet build tools\search\OfflineSearchHarness\OfflineSearchHarness.csproj -c Re
   - `--split all|dev|holdout`、`--tier`、`--slice`、`--limit`、`--deploy`、`--no-rollout`、`--dump-outcomes <path>`
 - **`--compare-outcomes <base.json> <cand.json> [--out PATH] [--check-exact] [--gate]`**：成对对比两次评测的经济价值 `V`、胜率、战损、中位/`p90` 延迟与重算变化。
 
-`--eval-specs`、`--eval-stdio`、`--soak-deploy` 和玩家路线部署均按原生动作前后的药槽计算药水支出，并将终局还在背包里的生成药计入持久价值。历史玩家包在药水支出或终局库存无法核实时，`player_canonical_v` 与对应判定留空。历史药水估算仍可在 `player_potion_cost_est_hp` 中查看。
+`--eval-specs`、`--eval-stdio`、`--soak-deploy` 和玩家路线部署均按原生动作前后的药槽计算药水支出，并将终局还在背包里的生成药计入持久价值。两核都用按药水类型设置的省血阈值估算这笔库存。喝掉生成药时扣掉对应库存价值，不再重复计价。历史玩家包在药水支出或终局库存无法核实时，`player_canonical_v` 与对应判定留空。历史药水估算仍可在 `player_potion_cost_est_hp` 中查看。
 
 ## 5. 单根即时求解（无子命令前缀）
 
