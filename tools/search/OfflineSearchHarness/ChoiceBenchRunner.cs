@@ -955,6 +955,8 @@ internal static class ChoiceBenchRunner
             SearchPolicySnapshot policy = SolverController.CaptureSearchPolicy(
                 settings, combat, includeTurnSetup: true,
                 theftPolicy: SolverController.ResolveTheftPolicy(combat));
+            Console.WriteLine($"REVIEW_SETUP pending={HotCombatEngine.HasPendingTurnSetup(root.HotRoot.RootState)} " +
+                $"settings={settings.WideningOptions} policy={policy.AnytimeOptions?.ToString() ?? "absent"}");
 
             Stopwatch sw = Stopwatch.StartNew();
             SolverResult solved = HotSearchCoordinator.Solve(

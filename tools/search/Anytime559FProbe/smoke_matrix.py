@@ -37,6 +37,7 @@ CORPORA = {"normal": "dev-10-ironclad-monster", "elite": "dev-00-ironclad-elite"
 CASES = (*CORPORA, "CDQAU33UMPJ6-baseline", "CDQAU33UMPJ6-card")
 EXPIRY = "normal-expiry"
 INCUMBENT = "incumbent-replay"
+REVIEW_SETUP = "review-setup"
 SAVED_NATIVE = "B-prime-saved-native"
 KNOWN_INCUMBENT = "B-prime-known-incumbent"
 KNOWN_INCUMBENT_FILE = REPRO559E / "runs/b-continued-defend/continued.rust-response.json"
@@ -260,6 +261,12 @@ def row(folder):
                 "force-original-slots", "disabled-original-step", "force-kills-prior-target", "generated-slot-does-not-satisfy-force",
             }
         return {**common, "valid": valid, "passed_checks": sorted(matches)}
+    if case == REVIEW_SETUP:
+        proof = (folder / "stdout.log").read_text(encoding="utf-8", errors="replace")
+        setup = next((line for line in proof.splitlines() if line.startswith("REVIEW_SETUP pending=True")), "")
+        terminal = next((line for line in proof.splitlines() if "choice-14-turnsetup-toolbox" in line and "won=Y" in line), "")
+        valid = completed and "policy=SearchWideningOptions" in setup and "ok(T1,hpLoss=0)" in terminal and "chErr=0" in terminal
+        return {**common, "valid": valid, "setup": setup, "terminal": terminal}
 
     events = jsonl(folder / "events.jsonl")
     installed = next((item["data"] for item in events if item["kind"] == "installed"), {})
@@ -292,6 +299,15 @@ def row(folder):
         and (arm == "baseline" or f"deadline_ms={deadline_ms}" in main_stops[0]["message"].split()) \
         and (arm != "C" or widths[0] == 640)
     work_confirmed = end.get("expanded", 0) > 0 and arm_confirmed
+    if case == "normal" and arm == "A":
+        rounds = [item["message"].split() for item in diagnostics if item["message"].startswith("ANYTIME_ROUND ")]
+        pass_limits = [item["data"]["node_limit"] for item in events if item["kind"] == "pass_start"]
+        # This fixture has one pass per widening round. An equal-width restart must buy more nodes.
+        widening_limits = pass_limits[-len(rounds):] if rounds else []
+        retry_pairs = [(previous_limit, limit) for previous, current, previous_limit, limit in
+                       zip(rounds, rounds[1:], widening_limits, widening_limits[1:]) if previous[1] == current[1]]
+        work_confirmed = work_confirmed and native.get("won") is True and native.get("damage") == 4 \
+            and all(limit > previous for previous, limit in retry_pairs)
     if case == EXPIRY:
         if arm == "baseline":
             work_confirmed = end.get("boundary") == "TimeLimit" and not rescue
@@ -350,6 +366,11 @@ def run_cell(trial, case, arm, args):
     if case == INCUMBENT:
         artifact = args.incumbent_harness.resolve(strict=True)
         command_args = ["--verify-incumbent-replay", folder]
+        files = {}
+    elif case == REVIEW_SETUP:
+        artifact = args.incumbent_harness.resolve(strict=True)
+        command_args = ["--bench-choices", "--filter", "choice-14-turnsetup-toolbox", "--profile", "Medium", "--dop", 4,
+                        "--budget-ms", 30000, "--strict", "--out", folder / "choice.json", "--dump-outcomes", folder / "outcomes.json"]
         files = {}
     elif case in FIELDS:
         root_name, mode = FIELDS[case]
@@ -443,12 +464,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("prepare", "prepare-field", "run", "summarize"))
     parser.add_argument("trial", type=Path)
-    parser.add_argument("--case", action="append", choices=(*CASES, EXPIRY, INCUMBENT, *FIELDS))
+    parser.add_argument("--case", action="append", choices=(*CASES, EXPIRY, INCUMBENT, REVIEW_SETUP, *FIELDS))
     parser.add_argument("--arm", action="append", choices=ARMS)
     parser.add_argument("--candidate", type=Path)
     parser.add_argument("--candidate-source")
     parser.add_argument("--candidate-sha256")
-    parser.add_argument("--limit-gib", type=int, choices=(2, 4), default=2)
+    parser.add_argument("--limit-gib", type=int, choices=(1, 2, 4), default=2)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--incumbent-harness", type=Path)
     parser.add_argument("--field-source", type=Path, default=SOURCE559E)
@@ -467,8 +488,8 @@ def main():
     cases, arms = args.case or CASES, args.arm or ARMS
     if EXPIRY in cases:
         check(set(arms) <= {"baseline", "A"}, "Expiry diagnostic supports baseline and A only.")
-    if INCUMBENT in cases:
-        check(arms == ["A"] and args.incumbent_harness, "Incumbent fixture requires --arm A and --incumbent-harness.")
+    if INCUMBENT in cases or REVIEW_SETUP in cases:
+        check(arms == ["A"] and args.incumbent_harness, "Native checks require --arm A and --incumbent-harness.")
     if set(arms) - {"baseline"}:
         check(args.candidate and re.fullmatch(r"[a-f0-9]{40}", args.candidate_source or "")
               and re.fullmatch(r"[a-fA-F0-9]{64}", args.candidate_sha256 or ""),
