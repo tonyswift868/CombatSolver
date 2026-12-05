@@ -1624,10 +1624,11 @@ internal static partial class HotCombatEngine
                 ExecuteSingleTargetAttack(ref s, ref cold, rules, scratch, livePlayIdx, targetEnemySlot, baseDmg, 1, powered: true);
                 if (!scratch.NeedsChoice && !IsOverOrEnding(in s))
                 {
-                    int maxHand = s.MaxHandSize > 0 ? s.MaxHandSize : 10;
-                    int idx = s.DiscardStart;
-                    int end = idx + s.DiscardCount;
-                    while (idx < end && s.HandCount < maxHand)
+                    // A full Hand redirects eligible cards to the Discard tail in their original order.
+                    Span<ushort> zeroCostUids = stackalloc ushort[HotLimits.MaxCards];
+                    int zeroCostCount = 0;
+                    int end = s.DiscardStart + s.DiscardCount;
+                    for (int idx = s.DiscardStart; idx < end; idx++)
                     {
                         ref readonly HotCard dc = ref s.Cards[idx];
                         CardType t = rules.Cards[dc.CardDefId].Type;
@@ -1635,14 +1636,14 @@ internal static partial class HotCombatEngine
                             && t is CardType.Attack or CardType.Skill or CardType.Power
                             && GetEffectiveEnergyCost(in s, in dc, cold, rules, isInPlayablePile: false) == 0)
                         {
-                            HotPiles.MoveCard(ref s, idx, HotPileKind.Hand, s.HandCount);
-                            // DiscardStart shifted right by 1, so idx now points to next card in Discard!
-                            idx++;
+                            zeroCostUids[zeroCostCount++] = dc.CardUid;
                         }
-                        else
-                        {
-                            idx++;
-                        }
+                    }
+
+                    foreach (ushort uid in zeroCostUids[..zeroCostCount])
+                    {
+                        int idx = FindCardIndexByUid(in s, HotPileKind.Discard, uid);
+                        MoveCardToHandOrDiscard(ref s, idx);
                     }
                 }
                 break;

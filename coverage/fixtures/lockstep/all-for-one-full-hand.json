@@ -1,0 +1,90 @@
+{
+  "Scenario": {
+    "Tag": "all-for-one-native",
+    "Setup": {
+      "CharacterId": "DEFECT",
+      "EncounterId": "FUZZY_WURM_CRAWLER_WEAK",
+      "Seed": "A591",
+      "ClearStarterRelics": true,
+      "InitialPowers": []
+    },
+    "FirstEnemyHp": 20,
+    "OpeningPiles": {
+      "Hand": [
+        {
+          "CardId": "ALL_FOR_ONE",
+          "UpgradeLevel": 0
+        },
+        {
+          "CardId": "DEFEND_DEFECT",
+          "UpgradeLevel": 0
+        },
+        {
+          "CardId": "DEFEND_DEFECT",
+          "UpgradeLevel": 0
+        },
+        {
+          "CardId": "DEFEND_DEFECT",
+          "UpgradeLevel": 0
+        },
+        {
+          "CardId": "DEFEND_DEFECT",
+          "UpgradeLevel": 0
+        },
+        {
+          "CardId": "DEFEND_DEFECT",
+          "UpgradeLevel": 0
+        },
+        {
+          "CardId": "DEFEND_DEFECT",
+          "UpgradeLevel": 0
+        },
+        {
+          "CardId": "DEFEND_DEFECT",
+          "UpgradeLevel": 0
+        },
+        {
+          "CardId": "DEFEND_DEFECT",
+          "UpgradeLevel": 0
+        },
+        {
+          "CardId": "DEFEND_DEFECT",
+          "UpgradeLevel": 0
+        }
+      ],
+      "Discard": [
+        {
+          "CardId": "BEAM_CELL",
+          "UpgradeLevel": 0
+        },
+        {
+          "CardId": "STRIKE_DEFECT",
+          "UpgradeLevel": 0
+        },
+        {
+          "CardId": "GO_FOR_THE_EYES",
+          "UpgradeLevel": 0
+        },
+        {
+          "CardId": "DEFEND_DEFECT",
+          "UpgradeLevel": 0
+        },
+        {
+          "CardId": "CLAW",
+          "UpgradeLevel": 0
+        }
+      ]
+    }
+  },
+  "Steps": [
+    {
+      "StepIndex": 0,
+      "Turn": 1,
+      "Kind": "PlayCard",
+      "SlotOrHandIdx": 0,
+      "TargetEnemySlot": 0,
+      "EntityId": "ALL_FOR_ONE",
+      "Choices": []
+    }
+  ]
+}
