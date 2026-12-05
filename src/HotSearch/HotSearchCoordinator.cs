@@ -1171,19 +1171,22 @@ internal static class HotSearchCoordinator
                     wideningCapacityLimited = false;
                     wideningMemberTimedOut = false;
                     wideningNodeLimited = false;
-                    int roundCeiling = (int)Math.Min(nodeCeiling, totalExpanded + memberNodes);
+                    int availableNodes = (int)Math.Min(nodeCeiling - totalExpanded, memberNodes);
+                    int roundCeiling = (int)(totalExpanded + availableNodes);
                     RunAdaptiveStage(4, width, roundCeiling, Stage3RolloutHorizon, HotEvalMode.Balanced,
                         "正在扩宽搜索路线", "正在扩宽评估药水路线", fullBudget, !bestPass.HasVictory, wideningProfile);
                     HotRouteKey after = bestPassKey with { Score = 0 };
                     bool improved = hasBestPass && (!hadBest || HotRouteQuality.IsBetter(in after, in before, in hotPolicy));
                     improvedAtWidth |= improved;
+                    long nextMemberNodes = Math.Min(int.MaxValue, memberNodes * 2);
+                    bool canRetry = wideningNodeLimited && Math.Min(nodeCeiling - totalExpanded, nextMemberNodes) > availableNodes;
                     bool complete = !wideningCapacityLimited && !wideningMemberTimedOut
-                        && !wideningNodeLimited && !fullBudget.IsTimeExpired
+                        && !canRetry && !fullBudget.IsTimeExpired
                         && width > completedWidth;
                     if (complete)
                         completedWidth = width;
                     plateau = rounds.Observe(complete, complete ? improvedAtWidth : improved);
-                    policy.Diagnostics.Info($"ANYTIME_ROUND width={width} complete={complete} improved={improvedAtWidth} truncated={wideningTruncations} member_timeout={wideningMemberTimedOut} capacity={wideningCapacityLimited} nodes={totalExpanded} elapsed_ms={requestClock.ElapsedMilliseconds}");
+                    policy.Diagnostics.Info($"ANYTIME_ROUND width={width} complete={complete} improved={improvedAtWidth} truncated={wideningTruncations} member_timeout={wideningMemberTimedOut} capacity={wideningCapacityLimited} nodes={totalExpanded} elapsed_ms={requestClock.ElapsedMilliseconds} available_nodes={availableNodes} round_improved={improved} won={bestPass.HasVictory} loss={bestPassKey.ProjectedBattleHpLost}");
 
                     if (MeetsAnytimeZeroLoss() || plateau || exhaustedAllowedPotionSearch || fullBudget.IsTimeExpired)
                         break;
@@ -1192,10 +1195,15 @@ internal static class HotSearchCoordinator
                         lastLimit = "capacity";
                         break;
                     }
+                    if (canRetry)
+                    {
+                        memberNodes = nextMemberNodes;
+                        continue;
+                    }
                     if (wideningNodeLimited)
                     {
-                        memberNodes = Math.Min(int.MaxValue, memberNodes * 2);
-                        continue;
+                        lastLimit = "node_limit";
+                        break;
                     }
 
                     SolverSearchProfile nextProfile = WidenChoiceLimits(wideningProfile, wideningTruncations);
@@ -1205,7 +1213,7 @@ internal static class HotSearchCoordinator
                         && width <= int.MaxValue / 128)
                     {
                         width *= 2;
-                        memberNodes = Math.Min(int.MaxValue, memberNodes * 2);
+                        memberNodes = nextMemberNodes;
                         improvedAtWidth = false;
                     }
                     else if (nextProfile == wideningProfile)
