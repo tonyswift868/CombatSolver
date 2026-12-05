@@ -916,7 +916,11 @@ pub fn on_play(
             }
             let hand: SmallVec<[CardHandle; 16]> = SmallVec::from_slice(&state.player.hand);
             card_pile::exhaust_batch(state, content, &hand)?;
-            let step = if upg { EXHAUST_TAIL_UPGRADED } else { EXHAUST_TAIL };
+            let step = if card.id == CardId::FiendFire && upg {
+                EXHAUST_TAIL_UPGRADED
+            } else {
+                EXHAUST_TAIL
+            };
             if state.pending.is_some() {
                 return Ok(CardPlayOutcome::resume_after_child_with_cards(step, hand.into_vec()));
             }
@@ -1490,7 +1494,7 @@ pub fn on_play_resume(
                 selected.len(),
                 RunRngType::CombatCardGeneration,
             );
-            let upg_level = i32::from(resume_step == EXHAUST_TAIL_UPGRADED);
+            let upg_level = i32::from(ctx.is_upgraded(state)?);
             for gen_id in generated {
                 let h = card_pile::create_card_in_combat(state, content, gen_id, upg_level)?;
                 card_pile::enter_combat(

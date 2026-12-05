@@ -1543,7 +1543,7 @@ pub fn on_play(
                 content,
                 state,
                 1,
-                upg,
+                ctx.is_upgraded(state)?,
                 PileType::Draw,
                 CardPilePosition::Random,
             )?;

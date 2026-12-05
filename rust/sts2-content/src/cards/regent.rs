@@ -1197,7 +1197,7 @@ pub fn on_play(
                 Some(ctx.card),
                 Some(*ctx),
             )?;
-            generate_distinct_colorless(content, state, 1, upg)?;
+            generate_distinct_colorless(content, state, 1, ctx.is_upgraded(state)?)?;
             Ok(CardPlayOutcome::default())
         }
         CardId::MeteorShower => {

@@ -1366,7 +1366,7 @@ pub fn on_play(
                             }
                         }
                     }
-                    let gen_upg = if upg { 1 } else { 0 };
+                    let gen_upg = i32::from(ctx.is_upgraded(state)?);
                     for picked in rolled {
                         if hooks::is_over_or_ending_checked(state, content)? {
                             break;

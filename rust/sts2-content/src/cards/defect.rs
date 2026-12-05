@@ -631,12 +631,9 @@ pub fn on_play(
                     statuses.push(h);
                 }
             }
+            let upg_level = i32::from(ctx.is_upgraded(state)?);
             for status_h in statuses {
-                if let Some(rep) = card_cmd::transform(state, content, status_h, CardId::Fuel)? {
-                    if upg {
-                        card_cmd::upgrade(state, content, rep)?;
-                    }
-                }
+                card_cmd::transform_with_upgrade(state, content, status_h, CardId::Fuel, upg_level)?;
             }
             Ok(CardPlayOutcome::default())
         }
