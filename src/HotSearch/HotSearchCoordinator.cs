@@ -416,7 +416,8 @@ internal static class HotSearchCoordinator
             bool exhaustedAllowedPotionSearch = false;
             HotSearchTruncation survivalTruncations = HotSearchTruncation.None;
             HotSearchTruncation wideningTruncations = HotSearchTruncation.None;
-            bool wideningInterrupted = false;
+            bool wideningCapacityLimited = false;
+            bool wideningMemberTimedOut = false;
             bool wideningNodeLimited = false;
             int widestMainWidth = 0;
             HotRouteIncumbent? verifiedIncumbent = null;
@@ -461,7 +462,8 @@ internal static class HotSearchCoordinator
             void ObserveWideningPass(in HotPassOutcome pass)
             {
                 wideningTruncations |= pass.Truncations;
-                wideningInterrupted |= pass.CapacityBounded || pass.BoundaryReason == SearchBoundaryReason.TimeLimit;
+                wideningCapacityLimited |= pass.CapacityBounded;
+                wideningMemberTimedOut |= pass.BoundaryReason == SearchBoundaryReason.TimeLimit;
                 wideningNodeLimited |= pass.BoundaryReason == SearchBoundaryReason.NodeLimit;
             }
 
@@ -752,7 +754,7 @@ internal static class HotSearchCoordinator
                         {
                             postBestBoundary = SearchBoundaryReason.TimeLimit;
                             if (stageNumber >= 4)
-                                wideningInterrupted = true;
+                                wideningMemberTimedOut = true;
                         }
                         else if (totalExpanded >= stageNodeCeiling && postBestBoundary != SearchBoundaryReason.TimeLimit)
                         {
@@ -1164,7 +1166,8 @@ internal static class HotSearchCoordinator
                     HotRouteKey before = bestPassKey with { Score = 0 };
                     bool hadBest = hasBestPass;
                     wideningTruncations = HotSearchTruncation.None;
-                    wideningInterrupted = false;
+                    wideningCapacityLimited = false;
+                    wideningMemberTimedOut = false;
                     wideningNodeLimited = false;
                     int roundCeiling = (int)Math.Min(nodeCeiling, totalExpanded + memberNodes);
                     RunAdaptiveStage(4, width, roundCeiling, Stage3RolloutHorizon, HotEvalMode.Balanced,
@@ -1172,16 +1175,17 @@ internal static class HotSearchCoordinator
                     HotRouteKey after = bestPassKey with { Score = 0 };
                     bool improved = hasBestPass && (!hadBest || HotRouteQuality.IsBetter(in after, in before, in hotPolicy));
                     improvedAtWidth |= improved;
-                    bool complete = !wideningInterrupted && !wideningNodeLimited && !fullBudget.IsTimeExpired
+                    bool complete = !wideningCapacityLimited && !wideningMemberTimedOut
+                        && !wideningNodeLimited && !fullBudget.IsTimeExpired
                         && width > completedWidth;
                     if (complete)
                         completedWidth = width;
                     plateau = rounds.Observe(complete, complete ? improvedAtWidth : improved);
-                    policy.Diagnostics.Info($"ANYTIME_ROUND width={width} complete={complete} improved={improvedAtWidth} truncated={wideningTruncations} nodes={totalExpanded} elapsed_ms={requestClock.ElapsedMilliseconds}");
+                    policy.Diagnostics.Info($"ANYTIME_ROUND width={width} complete={complete} improved={improvedAtWidth} truncated={wideningTruncations} member_timeout={wideningMemberTimedOut} capacity={wideningCapacityLimited} nodes={totalExpanded} elapsed_ms={requestClock.ElapsedMilliseconds}");
 
                     if (MeetsAnytimeZeroLoss() || plateau || exhaustedAllowedPotionSearch || fullBudget.IsTimeExpired)
                         break;
-                    if (wideningInterrupted)
+                    if (wideningCapacityLimited)
                     {
                         lastLimit = "capacity";
                         break;
@@ -1193,7 +1197,10 @@ internal static class HotSearchCoordinator
                     }
 
                     SolverSearchProfile nextProfile = WidenChoiceLimits(wideningProfile, wideningTruncations);
-                    if ((wideningTruncations & HotSearchTruncation.Beam) != 0 && width <= int.MaxValue / 128)
+                    // A private Phase A slice can end while the main clock still has time.
+                    // Continue widening without counting that partial width toward stagnation.
+                    if (((wideningTruncations & HotSearchTruncation.Beam) != 0 || wideningMemberTimedOut)
+                        && width <= int.MaxValue / 128)
                     {
                         width *= 2;
                         memberNodes = Math.Min(int.MaxValue, memberNodes * 2);

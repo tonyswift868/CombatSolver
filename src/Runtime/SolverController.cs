@@ -1229,8 +1229,18 @@ internal static partial class SolverController
                         {
                             token.ThrowIfCancellationRequested();
                             if (allowExactRestore && incumbentCandidates.Length == 0)
-                                return cached;
-                            incumbentCandidates = [.. incumbentCandidates, cached];
+                            {
+                                if (HotRouteIncumbentReplay.TryReplay(rootSnapshot, displayNames, battleDamage,
+                                        searchPolicy, cached, token, out HotRouteIncumbent? verified) && verified is not null)
+                                {
+                                    verified.Result.WasRestoredFromCache = true;
+                                    return verified.Result;
+                                }
+                            }
+                            else
+                            {
+                                incumbentCandidates = [.. incumbentCandidates, cached];
+                            }
                         }
                     }
                     InCombatSolverBackendState.BeginActiveHotKernel(generation, searchPolicy.MaxDegreeOfParallelism);

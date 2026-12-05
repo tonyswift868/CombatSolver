@@ -3723,7 +3723,7 @@ internal sealed class HotParallelExpander : IDisposable
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static byte DetectAutoPotionDelta(
+    internal static byte DetectAutoPotionDelta(
         in CombatHotState before,
         in CombatHotState after,
         byte explicitPotionDelta)

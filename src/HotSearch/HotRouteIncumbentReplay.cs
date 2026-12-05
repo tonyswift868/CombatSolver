@@ -429,27 +429,21 @@ internal static class HotRouteIncumbentReplay
         private void AccountStep(ref Cursor cursor, in CombatHotState before, HotAction action, byte paid)
         {
             int explicitSlot = action.Kind == HotActionKind.UsePotion ? action.SlotOrHandIdx : -1;
-            int consumed = 0;
+            byte explicitDelta = 0;
             if (explicitSlot >= 0)
             {
-                consumed++;
+                explicitDelta = 1;
                 cursor.ExplicitPotions = Increment(cursor.ExplicitPotions);
                 cursor.PaidPotions = Increment(cursor.PaidPotions, paid);
                 int cost = HotPotionPolicy.ComputePotionSpendHp(in before, in cursor.State, explicitSlot, _rules, RootCosts, in Policy);
                 cursor.PotionCost = (short)Math.Clamp(cursor.PotionCost + cost, 0, short.MaxValue);
                 if (!IsGeneratedPotion(in before, action))
-                {
                     cursor.PotionMask |= (ushort)(1 << explicitSlot);
-                    if (HotPotionPolicy.ResolvePotionId(_rules.Potions[before.Potions[explicitSlot]]) == HotCustomPotionId.Ambergris)
-                        cursor.Ambergris = Increment(cursor.Ambergris);
-                }
+                if (HotPotionPolicy.ResolvePotionId(_rules.Potions[before.Potions[explicitSlot]]) == HotCustomPotionId.Ambergris)
+                    cursor.Ambergris = Increment(cursor.Ambergris);
             }
-            for (int slot = 0; slot < before.PotionSlotCount; slot++)
-            {
-                if (slot != explicitSlot && before.Potions[slot] != 0 && cursor.State.Potions[slot] == 0)
-                    consumed++;
-            }
-            cursor.Potions = Increment(cursor.Potions, consumed);
+            byte automaticDelta = HotParallelExpander.DetectAutoPotionDelta(in before, in cursor.State, explicitDelta);
+            cursor.Potions = Increment(cursor.Potions, explicitDelta + automaticDelta);
         }
 
         private HotRouteKey Capture(in Cursor cursor, int count)
