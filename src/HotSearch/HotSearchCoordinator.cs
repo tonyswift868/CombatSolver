@@ -1179,7 +1179,9 @@ internal static class HotSearchCoordinator
                     bool improved = hasBestPass && (!hadBest || HotRouteQuality.IsBetter(in after, in before, in hotPolicy));
                     improvedAtWidth |= improved;
                     long nextMemberNodes = Math.Min(int.MaxValue, memberNodes * 2);
-                    bool canRetry = wideningNodeLimited && Math.Min(nodeCeiling - totalExpanded, nextMemberNodes) > availableNodes;
+                    bool canRestartAtWidth = !wideningNodeLimited
+                        || Math.Min(nodeCeiling - totalExpanded, nextMemberNodes) > availableNodes;
+                    bool canRetry = wideningNodeLimited && canRestartAtWidth;
                     bool complete = !wideningCapacityLimited && !wideningMemberTimedOut
                         && !canRetry && !fullBudget.IsTimeExpired
                         && width > completedWidth;
@@ -1213,7 +1215,7 @@ internal static class HotSearchCoordinator
                         memberNodes = nextMemberNodes;
                         improvedAtWidth = false;
                     }
-                    else if (nextProfile == wideningProfile)
+                    else if (!canRestartAtWidth || nextProfile == wideningProfile)
                     {
                         break;
                     }
