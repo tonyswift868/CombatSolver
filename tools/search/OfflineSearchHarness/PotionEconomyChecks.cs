@@ -145,15 +145,16 @@ internal static class PotionEconomyChecks
 
     private static void CheckBelt(MainLoopContext loop, HarnessOptions options, string backend, string id)
     {
-        if (id is not ("burst" or "keep" or "sozu" or "force" or "free" or "require"))
+        if (id is not ("burst" or "keep" or "sozu" or "force" or "free" or "require" or "burst-max" or "burst-max-keep"))
             throw new ArgumentException($"Unknown potion economy case {id}.");
         bool sozu = id is "sozu" or "force";
-        bool drink = id is "burst" or "force" or "free" or "require";
-        int price = id switch { "keep" => 100, "free" => 0, _ => 1 };
+        bool fullHealth = id is "burst-max" or "burst-max-keep";
+        bool drink = id is "burst" or "force" or "free" or "require" or "burst-max";
+        int price = id switch { "keep" or "burst-max-keep" => 100, "free" => 0, _ => 1 };
         CombatState combat = RealCombatDriver.StartCombat(loop, new CombatSetupSpec
         {
             CharacterId = "SILENT", EncounterId = "FUZZY_WURM_CRAWLER_WEAK", Seed = Seed,
-            ClearStarterDeck = true, ClearStarterRelics = true, PlayerHp = 60, PlayerMaxHp = 80,
+            ClearStarterDeck = true, ClearStarterRelics = true, PlayerHp = 60, PlayerMaxHp = fullHealth ? 60 : 80,
             Cards = [new(Alchemize), new(Strike)], Potions = [Fortifier], PotionSlotCount = 2,
             Relics = sozu ? ["SOZU"] : [],
             InitialPowers = [new("BURST_POWER", 1)],
@@ -192,13 +193,16 @@ internal static class PotionEconomyChecks
                 : thresholds.TryGetOverride(p.Id.Entry, out int value) ? value
                 : PotionValuationRegistry.DefaultCarryHp(potionId, player.Creature.MaxHp);
         });
+        int spend = drankFortifier && id != "force" ? price : 0;
         Console.WriteLine($"{backend}/{id} seed={Seed} native={outcome} hp=60->{player.Creature.CurrentHp} " +
             $"belt=[{string.Join(",", belt)}] route=[{route}] nativeCredit={credit} " +
-            $"solverCredit={result?.Snapshot.PotionInventoryCreditHp} drinks={result?.ExplicitPotionCount} " +
+            $"nativeV={credit - spend} solverCredit={result?.Snapshot.PotionInventoryCreditHp} drinks={result?.ExplicitPotionCount} " +
             $"spendCenti={result?.ComparisonQuality?.NetPotionOpportunityCostCenti}");
         Require(outcome == HotCombatOutcome.Victory && player.Creature.CurrentHp == 60, "Expected native turn-one victory at 60 HP.");
         Require(sozu ? belt[0] == (drink ? null : Fortifier) && belt[1] == null
             : belt.All(p => p != null) && (drink || belt[0] == Fortifier), "Native belt disagrees with the expected generation.");
+        if (fullHealth)
+            Require(credit - spend == (drink ? 22 : 14), $"Expected full-health net value {(drink ? 22 : 14)} HP.");
         if (result != null)
         {
             Require(result.Snapshot.AllEnemiesDead && result.Snapshot.PlayerHp == 60 && result.CombatEndedTurn == 1,
