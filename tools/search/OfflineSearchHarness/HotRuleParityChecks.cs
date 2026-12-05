@@ -25,6 +25,8 @@ internal static partial class HotRuleParityChecks
             return scenario switch
             {
                 "illusion" => CheckIllusion(loop, rustPath),
+                "ice-cream" => CheckEnergy(loop, rustPath, iceCream: true),
+                "no-ice-cream" => CheckEnergy(loop, rustPath, iceCream: false),
                 _ when scenario.StartsWith("upgrade-", StringComparison.Ordinal) => CheckUpgrade(loop, rustPath, scenario[8..]),
                 _ => throw new ArgumentException($"Unknown rule parity scenario: {scenario}"),
             } ? 0 : 1;
@@ -82,6 +84,47 @@ internal static partial class HotRuleParityChecks
             creature.Powers.SingleOrDefault(p => p.PowerId == "POWER.PIERCING_WAIL_POWER")?.Amount ?? 0,
             creature.Powers.SingleOrDefault(p => p.PowerId == "POWER.STRENGTH_POWER")?.Amount ?? 0);
         return Match($"{enemy.ModelId.Entry} (hp, roster, wail, strength)", expected, native, rust, managed);
+    }
+
+    private static bool CheckEnergy(MainLoopContext loop, string rustPath, bool iceCream)
+    {
+        var spec = new CombatSetupSpec
+        {
+            Seed = "ENERGY597", ClearStarterDeck = true, ClearStarterRelics = true,
+            Relics = iceCream ? ["ICE_CREAM"] : [],
+            Cards = [new("OUTMANEUVER"), new("BLUDGEON")],
+        };
+        Fight? fight = null;
+        try
+        {
+            var combat = ChoiceBenchRunner.StartCombatWithOpeningObserver(loop, spec, preSetup =>
+            {
+                var pcs = LocalContext.GetMe(preSetup)!.PlayerCombatState!;
+                pcs.GainEnergy(2);
+                preSetup.Enemies.Single().SetCurrentHpInternal(20);
+                fight = new(loop, preSetup, rustPath);
+                if (!Match("T1 before setup", 2, pcs.Energy, fight.Rust.LastState.Player.Energy, fight.Hot.Energy))
+                    throw new InvalidDataException("Energy fixture did not capture the same pre-reset root.");
+            });
+            if (fight is null)
+                throw new InvalidDataException("First turn setup was not observed.");
+
+            bool Energy(string label, int expected) => Match(label, expected, fight.Player.PlayerCombatState!.Energy,
+                fight.Rust.LastState.Player.Energy, fight.Hot.Energy);
+
+            fight.Step(HotAction.TurnSetup(), default);
+            bool first = Energy("T1 after reset", 3);
+            fight.Play("OUTMANEUVER");
+            bool beforeEnd = Energy("T1 unspent energy", 2);
+            fight.EndTurn();
+            bool later = Energy("T2 base + Outmaneuver + any carryover", iceCream ? 7 : 5);
+            fight.Play("BLUDGEON", combat.Enemies.Single());
+            return first & beforeEnd & later & fight.Won();
+        }
+        finally
+        {
+            fight?.Dispose();
+        }
     }
 
     private static bool Match<T>(string label, T expected, T native, T rust, T managed)
@@ -158,7 +201,9 @@ internal static partial class HotRuleParityChecks
                 _cold = beforeCold;
                 result = HotCombatEngine.Step(ref Hot, ref _cold, Rules, _scratch, action, [first]);
             }
-            _outcome = RealCombatDriver.RunRealCombatAction(_loop, Combat, native);
+            _outcome = action.Kind == HotActionKind.TurnSetup
+                ? RealCombatDriver.GetLiveOutcome(Combat)
+                : RealCombatDriver.RunRealCombatAction(_loop, Combat, native);
             Console.WriteLine($"[NATIVE] step={++_step} action={native.Card?.Id.Entry ?? action.Kind.ToString()} round={Combat.RoundNumber} outcome={_outcome} hp={Player.Creature.CurrentHp}");
             try
             {
