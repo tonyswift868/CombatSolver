@@ -39,6 +39,7 @@ internal enum HotSearchTruncation
     HandChoices = 2,
     PileChoices = 4,
     Other = 8,
+    TurnHorizon = 16,
 }
 
 internal readonly record struct HotPassOutcome(
@@ -286,6 +287,17 @@ internal static class HotSearchCoordinator
         CancellationToken cancellationToken,
         Action<SolverProgress>? progressCallback = null,
         Action<SolverResult>? onPreliminaryResult = null)
+        => Solve(root, displayNames, battleDamage, policy, cancellationToken, progressCallback, onPreliminaryResult, null);
+
+    internal static SolverResult Solve(
+        CombatRootSnapshot root,
+        SolverDisplayNames displayNames,
+        BattleDamageSnapshot battleDamage,
+        SearchPolicySnapshot policy,
+        CancellationToken cancellationToken,
+        Action<SolverProgress>? progressCallback,
+        Action<SolverResult>? onPreliminaryResult,
+        IReadOnlyList<SolverResult>? incumbentCandidates)
     {
         Stopwatch requestClock = Stopwatch.StartNew();
 
@@ -293,7 +305,10 @@ internal static class HotSearchCoordinator
         CombatHotState rootState = rootBundle.RootState;
         short[] rootPotionCosts = HotPotionPolicy.BuildRootSlotCosts(
             root, in rootState, rootBundle.Rules, policy.PotionStrategy.Thresholds);
-        HotSearchPolicy hotPolicy = new(root, battleDamage, policy, rootBundle.Rules, in rootState, rootPotionCosts);
+        SearchPolicySnapshot stopPolicy = policy.AnytimeOptions is not null
+            ? policy with { AcceptableBattleHpLoss = battleDamage.HpLostSoFar }
+            : policy;
+        HotSearchPolicy hotPolicy = new(root, battleDamage, stopPolicy, rootBundle.Rules, in rootState, rootPotionCosts);
         HotEvalLookup evalLookup = new(rootBundle.Rules);
 
         long liveSolveCeilingMs = (long)Math.Round(
@@ -310,13 +325,19 @@ internal static class HotSearchCoordinator
                 ? liveSolveCeilingMs
                 : Math.Max(1L, policy.Profile.SoftTimeBudgetMilliseconds));
 
-        bool isDefaultAdaptiveProfile = policy.AdaptiveEscalationEnabled
+        SearchWideningOptions? anytime = policy.AnytimeOptions;
+        int? fixedWidth = anytime?.FixedWidth;
+        if (anytime is not null)
+            softBudgetMs = anytime.MainBudgetMilliseconds(hotPolicy.IsBossEncounter, hotPolicy.IsEliteEncounter,
+                liveSolveCeilingMs, softBudgetMs);
+
+        bool isDefaultAdaptiveProfile = fixedWidth is null && policy.AdaptiveEscalationEnabled
             && policy.Profile.BeamWidth == SolverSearchProfile.Default.BeamWidth
             && policy.Profile.MaxExpandedNodes == SolverSearchProfile.Default.MaxExpandedNodes;
 
         int configuredBeam = ResolveInitialBeamWidth(policy.Profile.BeamWidth, in hotPolicy);
         int configuredNodes = Math.Max(1, policy.Profile.MaxExpandedNodes);
-        bool canScaleCustomAdaptive = policy.AdaptiveEscalationEnabled
+        bool canScaleCustomAdaptive = fixedWidth is null && policy.AdaptiveEscalationEnabled
             && !isDefaultAdaptiveProfile
             && configuredNodes >= 30_000;
         bool canScaleAdaptiveStages = isDefaultAdaptiveProfile || canScaleCustomAdaptive;
@@ -343,6 +364,13 @@ internal static class HotSearchCoordinator
         int maxTotalNodes = isDefaultAdaptiveProfile
             ? Math.Max(stage3NodeCeiling, Stage3bRescueNodes)
             : configuredNodes;
+
+        if (fixedWidth is { } controlWidth)
+        {
+            stage1Width = controlWidth;
+            stage1NodeCeiling = policy.ExplicitSearchMaxExpandedNodes ?? int.MaxValue;
+            maxTotalNodes = stage1NodeCeiling;
+        }
 
         HotSearchBudget fullBudget = new(requestClock, maxTotalNodes, softBudgetMs, cancellationToken);
         int dop = ResolveEffectiveDop(policy);
@@ -387,6 +415,57 @@ internal static class HotSearchCoordinator
             bool stage1PhaseALosslesslyExhausted = false;
             bool exhaustedAllowedPotionSearch = false;
             HotSearchTruncation survivalTruncations = HotSearchTruncation.None;
+            HotSearchTruncation wideningTruncations = HotSearchTruncation.None;
+            bool wideningCapacityLimited = false;
+            bool wideningMemberTimedOut = false;
+            bool wideningNodeLimited = false;
+            int widestMainWidth = 0;
+            HotRouteIncumbent? verifiedIncumbent = null;
+            int? survivalHorizon = null;
+            using CancellationTokenSource? replayDeadline = anytime is not null
+                ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken) : null;
+            replayDeadline?.CancelAfter((int)Math.Clamp(fullBudget.RemainingMilliseconds, 0, int.MaxValue));
+            CancellationToken replayToken = replayDeadline?.Token ?? cancellationToken;
+
+            if (anytime is not null && incumbentCandidates is not null)
+            {
+                foreach (SolverResult prior in incumbentCandidates)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (fullBudget.IsTimeExpired)
+                        break;
+                    if (!HotRouteIncumbentReplay.TryReplay(root, displayNames, battleDamage, policy, prior,
+                            replayToken, out HotRouteIncumbent? replayed) || replayed is null)
+                    {
+                        policy.Diagnostics.Info("ANYTIME_INCUMBENT accepted=false");
+                        continue;
+                    }
+                    policy.Diagnostics.Info($"ANYTIME_INCUMBENT accepted=true loss={replayed.Key.ProjectedBattleHpLost}");
+                    HotRouteKey replayedKey = replayed.Key;
+                    if (hasBestPass && !HotRouteQuality.IsBetter(in replayedKey, in bestPassKey, in hotPolicy))
+                        continue;
+                    verifiedIncumbent = replayed;
+                    materializedBest = replayed.Result;
+                    bestPassKey = replayedKey;
+                    bestPass = default(HotPassOutcome) with { BestNodeId = -1, BestKey = replayedKey, HasBest = true, HasVictory = true };
+                    hasBestPass = true;
+                }
+            }
+
+            bool MeetsAnytimeZeroLoss()
+                => anytime is not null && AnytimeWideningRounds.IsZeroLossWin(
+                    battleDamage.HpLostSoFar, bestPassKey.ProjectedBattleHpLost,
+                    hasBestPass && bestPass.HasVictory && bestPassKey.Survives
+                    && bestPassKey.AllStrategyTargetsSatisfied && IsCleanTheftRecovery(in bestPassKey, in hotPolicy)
+                    && HotPotionPolicy.SatisfiesHardConstraints(in bestPassKey, in hotPolicy));
+
+            void ObserveWideningPass(in HotPassOutcome pass)
+            {
+                wideningTruncations |= pass.Truncations;
+                wideningCapacityLimited |= pass.CapacityBounded;
+                wideningMemberTimedOut |= pass.BoundaryReason == SearchBoundaryReason.TimeLimit;
+                wideningNodeLimited |= pass.BoundaryReason == SearchBoundaryReason.NodeLimit;
+            }
 
             void EnsureBestMaterializedBeforeReset()
             {
@@ -422,6 +501,9 @@ internal static class HotSearchCoordinator
                         postBestBoundary = SearchBoundaryReason.NodeLimit;
                     return false;
                 }
+
+                if (!survivalOnly)
+                    widestMainWidth = Math.Max(widestMainWidth, stageWidth);
 
                 const int w640MemberNodeCap = 520_000;
                 bool paidW640Rescue = survivalOnly && stageWidth == 640
@@ -554,7 +636,9 @@ internal static class HotSearchCoordinator
                         rolloutHorizonTurns: rolloutHorizonTurns,
                         allowDeathSaveRescue: allowDeathSaveRescue,
                         preferDefeatFallback: survivalOnly,
-                        horizonDiagnostics: policy.MeasurePhasePerformance ? policy.Diagnostics : null);
+                        horizonDiagnostics: policy.MeasurePhasePerformance ? policy.Diagnostics : null,
+                        survivalHorizon: survivalOnly ? survivalHorizon : null,
+                        stopFloor: anytime is not null && bestPass.HasVictory ? bestPassKey : null);
 
                     AccumulatePassTotals(phaseA,
                         ref totalExpanded, ref totalTransitions, ref totalChoices, ref totalAllocated,
@@ -566,6 +650,8 @@ internal static class HotSearchCoordinator
                         stage1PhaseALosslesslyExhausted = phaseA.WasLosslesslyExhausted;
                     }
 
+                    if (stageNumber >= 4)
+                        ObserveWideningPass(in phaseA);
                     phaseAWasLosslesslyExhausted = phaseA.WasLosslesslyExhausted;
                     exhaustedAllowedPotionSearch |= phaseA.ExhaustedAllowedPotionSearch;
                     if (survivalOnly)
@@ -666,9 +752,17 @@ internal static class HotSearchCoordinator
                     if (smartNeedsPhaseB)
                     {
                         if (phaseBBudget.IsTimeExpired)
+                        {
                             postBestBoundary = SearchBoundaryReason.TimeLimit;
+                            if (stageNumber >= 4)
+                                wideningMemberTimedOut = true;
+                        }
                         else if (totalExpanded >= stageNodeCeiling && postBestBoundary != SearchBoundaryReason.TimeLimit)
+                        {
                             postBestBoundary = SearchBoundaryReason.NodeLimit;
+                            if (stageNumber >= 4)
+                                wideningNodeLimited = true;
+                        }
                     }
                     else if (stageNumber > 1
                         && phaseABoundaryReason is not (SearchBoundaryReason.TimeLimit or SearchBoundaryReason.NodeLimit))
@@ -743,7 +837,9 @@ internal static class HotSearchCoordinator
                         allowDeathSaveRescue: phaseBAllowDeathSaveRescue,
                         preferDefeatFallback: survivalOnly,
                         horizonDiagnostics: policy.MeasurePhasePerformance ? policy.Diagnostics : null,
-                        retainDistinctContinuations: structured);
+                        retainDistinctContinuations: structured,
+                        survivalHorizon: survivalOnly ? survivalHorizon : null,
+                        stopFloor: anytime is not null && bestPass.HasVictory ? bestPassKey : null);
 
                     resources.Retention.RelaxZeroPotionReserve = false;
                     resources.Retention.MinZeroPotionReservePercent = 0;
@@ -796,6 +892,8 @@ internal static class HotSearchCoordinator
                         }
                     }
 
+                    if (stageNumber >= 4)
+                        ObserveWideningPass(in phaseB);
                     phaseBWasLosslesslyExhausted &= phaseB.WasLosslesslyExhausted;
                 }
 
@@ -812,7 +910,7 @@ internal static class HotSearchCoordinator
                 stage1Budget = new HotSearchBudget(requestClock, stage1NodeCeiling, stage1TimeCapMs, cancellationToken);
             }
 
-            bool stage1LosslesslyExhausted = RunAdaptiveStage(
+            bool stage1LosslesslyExhausted = MeetsAnytimeZeroLoss() || RunAdaptiveStage(
                 stageNumber: 1,
                 stageWidth: stage1Width,
                 stageNodeCeiling: stage1NodeCeiling,
@@ -849,7 +947,7 @@ internal static class HotSearchCoordinator
                 && !fullBudget.IsTimeExpired
                 && totalExpanded < stage2NodeCeiling;
 
-            bool shouldEscalateToStage2 = canAttemptStage2 && !stage1EarlyExit;
+            bool shouldEscalateToStage2 = canAttemptStage2 && !stage1EarlyExit && !MeetsAnytimeZeroLoss();
 
             if (shouldEscalateToStage2)
             {
@@ -927,6 +1025,7 @@ internal static class HotSearchCoordinator
                     && (!smartMode || !HotPotionPolicy.CanAnyPaidPotionImproveOn(in bestPassKey, in hotPolicy, rootPotionCosts, in rootState, rootBundle.Rules));
 
                 bool shouldEscalateToStage3 = canScaleAdaptiveStages
+                    && !MeetsAnytimeZeroLoss()
                     && !stage2LosslesslyExhausted
                     && !stage2MeetsStopTarget
                     && !fullBudget.IsCanceled
@@ -1025,12 +1124,120 @@ internal static class HotSearchCoordinator
                 }
             }
 
+            string? mainStop = null;
+            if (anytime is not null)
+            {
+                int nodeCeiling = policy.ExplicitSearchMaxExpandedNodes ?? int.MaxValue;
+                int width = Math.Max(stage1Width, widestMainWidth);
+                int completedWidth = width;
+                width = checked(width * 2);
+                long memberNodes = maxTotalNodes;
+                SolverSearchProfile wideningProfile = policy.Profile;
+                AnytimeWideningRounds rounds = default;
+                bool improvedAtWidth = false;
+                bool plateau = false;
+                string lastLimit = "frontier";
+                SolverResult? preferredSource = null;
+                while (fixedWidth is null && !MeetsAnytimeZeroLoss() && !exhaustedAllowedPotionSearch
+                    && !fullBudget.IsTimeExpired && totalExpanded < nodeCeiling)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (SurvivalMemoryHeadroom(GC.GetGCMemoryInfo(), GC.GetTotalMemory(false)) <= 0)
+                    {
+                        lastLimit = "memory";
+                        break;
+                    }
+
+                    EnsureBestMaterializedBeforeReset();
+                    if (bestPass.HasVictory && materializedBest is { } current && !ReferenceEquals(preferredSource, current))
+                    {
+                        preferredSource = current;
+                        if (!ReferenceEquals(verifiedIncumbent?.Result, current))
+                            HotRouteIncumbentReplay.TryReplay(root, displayNames, battleDamage, policy, current,
+                                replayToken, out verifiedIncumbent);
+                        resources.Expander.PreferredActions = null;
+                        if (verifiedIncumbent is not null)
+                        {
+                            Dictionary<HotHash128, HotAction> preferred = new();
+                            foreach (HotRouteIncumbentStep step in verifiedIncumbent.Steps)
+                                preferred.TryAdd(step.ParentHash, step.Action);
+                            resources.Expander.PreferredActions = preferred;
+                        }
+                    }
+
+                    HotRouteKey before = bestPassKey with { Score = 0 };
+                    bool hadBest = hasBestPass;
+                    wideningTruncations = HotSearchTruncation.None;
+                    wideningCapacityLimited = false;
+                    wideningMemberTimedOut = false;
+                    wideningNodeLimited = false;
+                    int availableNodes = (int)Math.Min(nodeCeiling - totalExpanded, memberNodes);
+                    int roundCeiling = (int)(totalExpanded + availableNodes);
+                    RunAdaptiveStage(4, width, roundCeiling, Stage3RolloutHorizon, HotEvalMode.Balanced,
+                        "正在扩宽搜索路线", "正在扩宽评估药水路线", fullBudget, !bestPass.HasVictory, wideningProfile);
+                    HotRouteKey after = bestPassKey with { Score = 0 };
+                    bool improved = hasBestPass && (!hadBest || HotRouteQuality.IsBetter(in after, in before, in hotPolicy));
+                    improvedAtWidth |= improved;
+                    long nextMemberNodes = Math.Min(int.MaxValue, memberNodes * 2);
+                    bool canRetry = wideningNodeLimited && Math.Min(nodeCeiling - totalExpanded, nextMemberNodes) > availableNodes;
+                    bool complete = !wideningCapacityLimited && !wideningMemberTimedOut
+                        && !canRetry && !fullBudget.IsTimeExpired
+                        && width > completedWidth;
+                    if (complete)
+                        completedWidth = width;
+                    plateau = rounds.Observe(complete, complete ? improvedAtWidth : improved);
+                    policy.Diagnostics.Info($"ANYTIME_ROUND width={width} complete={complete} improved={improvedAtWidth} truncated={wideningTruncations} member_timeout={wideningMemberTimedOut} capacity={wideningCapacityLimited} nodes={totalExpanded} elapsed_ms={requestClock.ElapsedMilliseconds} available_nodes={availableNodes} round_improved={improved} won={bestPass.HasVictory} loss={bestPassKey.ProjectedBattleHpLost}");
+
+                    if (MeetsAnytimeZeroLoss() || plateau || exhaustedAllowedPotionSearch || fullBudget.IsTimeExpired)
+                        break;
+                    if (wideningCapacityLimited)
+                    {
+                        lastLimit = "capacity";
+                        break;
+                    }
+                    if (canRetry)
+                    {
+                        memberNodes = nextMemberNodes;
+                        continue;
+                    }
+                    if (wideningNodeLimited)
+                        lastLimit = "node_limit";
+
+                    SolverSearchProfile nextProfile = WidenChoiceLimits(wideningProfile, wideningTruncations);
+                    // A private Phase A slice can end while the main clock still has time.
+                    // Continue widening without counting that partial width toward stagnation.
+                    if (((wideningTruncations & HotSearchTruncation.Beam) != 0 || wideningMemberTimedOut)
+                        && width <= int.MaxValue / 128)
+                    {
+                        width *= 2;
+                        memberNodes = nextMemberNodes;
+                        improvedAtWidth = false;
+                    }
+                    else if (nextProfile == wideningProfile)
+                    {
+                        break;
+                    }
+                    wideningProfile = nextProfile;
+                }
+                resources.Expander.PreferredActions = null;
+
+                mainStop = AnytimeWideningRounds.ChooseMainStop(MeetsAnytimeZeroLoss(), plateau, fullBudget.IsTimeExpired)
+                    ?? (exhaustedAllowedPotionSearch ? "lossless_exhaustion"
+                        : totalExpanded >= nodeCeiling ? "node_limit"
+                        : fixedWidth.HasValue ? "fixed_width" : lastLimit);
+                policy.Diagnostics.Info($"ANYTIME_MAIN_STOP reason={mainStop} elapsed_ms={requestClock.ElapsedMilliseconds} deadline_ms={softBudgetMs} win={bestPass.HasVictory} nodes={totalExpanded}");
+            }
+
             int survivalNodeCeiling = policy.ExplicitSearchMaxExpandedNodes ?? int.MaxValue;
-            bool ranSurvivalSearch = !bestPass.HasVictory && !exhaustedAllowedPotionSearch
-                && totalExpanded < survivalNodeCeiling && fullBudget.RemainingMilliseconds >= 400;
+            long survivalDeadlineMs = anytime is null ? softBudgetMs : liveSolveCeilingMs;
+            bool ranSurvivalSearch = AnytimeWideningRounds.CanEnterSurvival(
+                bestPass.HasVictory, exhaustedAllowedPotionSearch, totalExpanded, survivalNodeCeiling,
+                requestClock.ElapsedMilliseconds, anytime is null ? survivalDeadlineMs - 399 : survivalDeadlineMs);
             if (ranSurvivalSearch)
             {
-                HotSearchBudget survivalBudget = new(requestClock, survivalNodeCeiling, softBudgetMs, cancellationToken);
+                HotSearchBudget survivalBudget = new(requestClock, survivalNodeCeiling, survivalDeadlineMs, cancellationToken);
+                if (anytime is not null)
+                    policy.Diagnostics.Info($"ANYTIME_SURVIVAL_START main_stop={mainStop} elapsed_ms={requestClock.ElapsedMilliseconds} nodes={totalExpanded}");
                 EnsureBestMaterializedBeforeReset();
                 resources.Dispose();
                 resources = null!;
@@ -1038,8 +1245,12 @@ internal static class HotSearchCoordinator
                 long originalCommitted = GC.GetGCMemoryInfo().TotalCommittedBytes;
                 bool memoryStopped = false;
 
-                bool CanSearchForSurvival() => !bestPass.HasVictory && !exhaustedAllowedPotionSearch
-                    && !memoryStopped && totalExpanded < survivalNodeCeiling && !survivalBudget.IsTimeExpired;
+                bool CanSearchForSurvival()
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return !bestPass.HasVictory && !exhaustedAllowedPotionSearch
+                        && !memoryStopped && totalExpanded < survivalNodeCeiling && !survivalBudget.IsTimeExpired;
+                }
 
                 bool HasRoomForSurvival(long nextBytes)
                 {
@@ -1118,7 +1329,12 @@ internal static class HotSearchCoordinator
                     if (!CanSearchForSurvival())
                         break;
 
-                    HotSearchTruncation widen = (b.Truncations | s.Truncations) & ~HotSearchTruncation.Other;
+                    HotSearchTruncation adjustable = HotSearchTruncation.Beam
+                        | HotSearchTruncation.HandChoices | HotSearchTruncation.PileChoices;
+                    if (anytime is not null)
+                        adjustable |= HotSearchTruncation.TurnHorizon;
+
+                    HotSearchTruncation widen = (b.Truncations | s.Truncations) & adjustable;
                     if (widen == HotSearchTruncation.None)
                     {
                         if (policy.MeasurePhasePerformance)
@@ -1130,13 +1346,26 @@ internal static class HotSearchCoordinator
                     if (!HasRoomForSurvival(projectedGrowth))
                         break;
 
-                    if ((widen & HotSearchTruncation.Beam) != 0)
-                        width = checked(width * 2);
-                    balanced = WidenChoiceLimits(balanced, b.Truncations);
-                    setup = WidenChoiceLimits(setup, s.Truncations);
+                    SolverSearchProfile nextBalanced = WidenChoiceLimits(balanced, b.Truncations);
+                    SolverSearchProfile nextSetup = WidenChoiceLimits(setup, s.Truncations);
+                    bool widenBeam = (widen & HotSearchTruncation.Beam) != 0 && width <= int.MaxValue / 128;
+                    bool extendHorizon = (widen & HotSearchTruncation.TurnHorizon) != 0
+                        && (survivalHorizon ?? 0) < byte.MaxValue - hotPolicy.StartTurnNumber;
+                    if (widenBeam)
+                        width *= 2;
+                    if (extendHorizon)
+                        survivalHorizon = Math.Min(byte.MaxValue - hotPolicy.StartTurnNumber,
+                            (survivalHorizon ?? (hotPolicy.IsBossEncounter ? BossExtendedMaxSearchTurns : DefaultMaxSearchTurns)) * 2);
+                    if (!widenBeam && !extendHorizon && nextBalanced == balanced && nextSetup == setup)
+                        break;
+                    balanced = nextBalanced;
+                    setup = nextSetup;
                 }
+                if (anytime is not null)
+                    policy.Diagnostics.Info($"ANYTIME_SURVIVAL_END elapsed_ms={requestClock.ElapsedMilliseconds} win={bestPass.HasVictory} lossless={exhaustedAllowedPotionSearch} hard_deadline={survivalBudget.IsTimeExpired} memory_stop={memoryStopped} nodes={totalExpanded}");
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             ValidateHardPotionConstraints(in bestPassKey, bestPass.HasBest, in hotPolicy, policy.PotionStrategy);
 
             bool reachedGlobalStopTarget = hasBestPass
@@ -1150,7 +1379,13 @@ internal static class HotSearchCoordinator
             bool overallTimeExpired = !reachedGlobalStopTarget && fullBudget.IsTimeExpired;
             bool overallNodeLimitReached = !reachedGlobalStopTarget && totalExpanded >= effectiveFinalNodeCeiling;
             SearchBoundaryReason finalBoundaryReason;
-            if (ranSurvivalSearch && !bestPass.OnlyDeathRoutes && !bestPass.BestKey.IsEventDefeat)
+            if (anytime is not null && ranSurvivalSearch)
+            {
+                finalBoundaryReason = bestPass.HasVictory ? SearchBoundaryReason.None
+                    : exhaustedAllowedPotionSearch ? ResolveEffectiveBoundaryReason(in bestPass, postBestBoundary, false, false)
+                    : SearchBoundaryReason.IncompleteSurvivalSearch;
+            }
+            else if (ranSurvivalSearch && !bestPass.OnlyDeathRoutes && !bestPass.BestKey.IsEventDefeat)
             {
                 finalBoundaryReason = !bestPass.HasVictory && bestPass.BestKey.Survives
                     ? SearchBoundaryReason.IncompleteSurvivalSearch
@@ -1345,7 +1580,9 @@ internal static class HotSearchCoordinator
         bool allowDeathSaveRescue = false,
         bool preferDefeatFallback = false,
         SearchDiagnosticsSink? horizonDiagnostics = null,
-        bool retainDistinctContinuations = false)
+        bool retainDistinctContinuations = false,
+        int? survivalHorizon = null,
+        HotRouteKey? stopFloor = null)
     {
         Stopwatch passClock = Stopwatch.StartNew();
         int gen0Start = GC.CollectionCount(0);
@@ -1507,9 +1744,8 @@ internal static class HotSearchCoordinator
         int bestSeenStrategyGoalCount = hotPolicy.HasAnyStrategyTargets ? rootSummary.StrategyGoalCount : 0;
         ushort seenRelicSatisfiedMask = hotPolicy.HasRelicTargets ? rootSummary.RelicSatisfiedMask : (ushort)0;
         int turnsWithoutProgress = 0;
-        int maxTurnsForPass = hotPolicy.IsBossEncounter
-            ? BossExtendedMaxSearchTurns
-            : DefaultMaxSearchTurns;
+        int maxTurnsForPass = survivalHorizon
+            ?? (hotPolicy.IsBossEncounter ? BossExtendedMaxSearchTurns : DefaultMaxSearchTurns);
         HorizonStopReason horizonStopReason = HorizonStopReason.None;
         bool lastTurnHitPerTurnNodeCap = false;
         bool anyTurnHitPerTurnNodeCap = false;
@@ -1580,7 +1816,8 @@ internal static class HotSearchCoordinator
                     ref hasVictory,
                     ref incumbent,
                     ref incumbentUpdates,
-                    ref stopTargetReached);
+                    ref stopTargetReached,
+                    stopFloor);
 
                 UpdateBestOngoing(nextStepCandidates, nodeArena, in hotPolicy, ref bestMidTurnOngoingId, ref bestMidTurnOngoingKey, ref hasMidTurnOngoing);
                 UpdateBestCompletedTurnOngoing(
@@ -1663,7 +1900,8 @@ internal static class HotSearchCoordinator
                                 ref hasVictory,
                                 ref incumbent,
                                 ref incumbentUpdates,
-                                ref stopTargetReached);
+                                ref stopTargetReached,
+                                stopFloor);
                         }
 
                         setupInput = shortlistBuf.AsSpan(0, shortlistCount);
@@ -1829,7 +2067,8 @@ internal static class HotSearchCoordinator
                         ref hasVictory,
                         ref incumbent,
                         ref incumbentUpdates,
-                        ref stopTargetReached);
+                        ref stopTargetReached,
+                        stopFloor);
 
                     if (stopTargetReached)
                         break;
@@ -1958,7 +2197,8 @@ internal static class HotSearchCoordinator
                             ref hasVictory,
                             ref incumbent,
                             ref incumbentUpdates,
-                            ref stopTargetReached);
+                            ref stopTargetReached,
+                            stopFloor);
                     }
                 }
 
@@ -2098,7 +2338,8 @@ internal static class HotSearchCoordinator
                             ref hasVictory,
                             ref incumbent,
                             ref incumbentUpdates,
-                            ref stopTargetReached);
+                            ref stopTargetReached,
+                            stopFloor);
                     }
 
                     if (stopTargetReached)
@@ -2195,8 +2436,9 @@ internal static class HotSearchCoordinator
                         && completedLayers >= DefaultMaxSearchTurns
                         && turnsWithoutProgress >= BossExtensionStallWindow;
                     horizonStopReason = completedLayers == maxTurnsForPass ? HorizonStopReason.TurnLimit
-                        : bossStalled ? HorizonStopReason.BossStagnation
-                        : turnsWithoutProgress >= HotSearchConstants.SetupValueHorizonTurns ? HorizonStopReason.ProgressStall
+                        : survivalHorizon is null && bossStalled ? HorizonStopReason.BossStagnation
+                        : survivalHorizon is null && turnsWithoutProgress >= HotSearchConstants.SetupValueHorizonTurns
+                            ? HorizonStopReason.ProgressStall
                         : HorizonStopReason.None;
                     if (horizonStopReason != HorizonStopReason.None)
                     {
@@ -2239,6 +2481,8 @@ internal static class HotSearchCoordinator
         }
 
         bool capacityBounded = stats.CapacityExceededDrops > 0;
+        if (horizonStopReason != HorizonStopReason.None && !hasVictory)
+            passTruncations |= HotSearchTruncation.TurnHorizon;
         if (anyTurnHitPerTurnNodeCap || horizonStopReason != HorizonStopReason.None || hitPostVictoryTurnCap
             || stopTargetReached || capacityBounded || boundaryReason != SearchBoundaryReason.None)
             passTruncations |= HotSearchTruncation.Other;
@@ -2526,7 +2770,8 @@ internal static class HotSearchCoordinator
         ref bool hasVictory,
         ref HotIncumbentBound incumbent,
         ref int incumbentUpdates,
-        ref bool stopTargetReached)
+        ref bool stopTargetReached,
+        HotRouteKey? stopFloor)
     {
         for (int i = 0; i < victories.Count; i++)
         {
@@ -2612,6 +2857,7 @@ internal static class HotSearchCoordinator
                 // In paid-potion passes (Stage 2 / SingleBeam), do NOT stop early on a 0-damage win if a
                 // heal/FruitJuice/growth potion can still strictly improve V!
                 if (HotRouteQuality.MeetsVictoryStopTarget(in key, in hotPolicy)
+                    && (stopFloor is not { } floor || HotRouteQuality.Compare(in key, in floor, in hotPolicy) <= 0)
                     && (!allowPaidOptionalPotions
                         || !HotPotionPolicy.CanAnyPaidPotionImproveOn(in key, in hotPolicy, rootPotionCosts, in rootState, rules)))
                 {

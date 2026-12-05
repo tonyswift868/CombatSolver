@@ -114,7 +114,6 @@ internal static class PlayerTurnSetupCoordinator
 {
     private sealed record InitialSearchContext(
         SolverDisplayNames DisplayNames,
-        SolverSettingsSnapshot Settings,
         BattleDamageSnapshot BattleDamage,
         SearchPolicySnapshot SearchPolicy,
         CombatRootSnapshot RootSnapshot,
@@ -617,14 +616,14 @@ internal static class PlayerTurnSetupCoordinator
                 includeTurnSetup: true,
                 theftPolicy: SolverController.ResolveTheftPolicy(combat),
                 interaction: interaction);
-            CombatRootSnapshot rootSnapshot = CombatRootSnapshot.Capture(combat, settings.PredictPotionReward);
+            CombatRootSnapshot rootSnapshot = CombatRootSnapshot.Capture(combat, settings.PredictPotionReward,
+                settings.PotionThresholds);
             initialSearch = new InitialSearchContext(
                 displayNames,
-                settings,
                 battleDamage,
                 searchPolicy,
                 rootSnapshot,
-                SolvedRouteCache.Capture(combat, rootSnapshot, searchPolicy, battleDamage));
+                SolvedRouteCache.CaptureInCombat(combat, rootSnapshot, searchPolicy, battleDamage, prepareRustCache: false).HotKernel);
         }
         catch
         {
@@ -932,12 +931,13 @@ internal static class PlayerTurnSetupCoordinator
         InitialSearchContext original = active.InitialSearch
             ?? throw new InvalidOperationException("回合开始选项重算缺少选择前搜索根。");
         SolverSettingsSnapshot settings = SolverSettings.Capture();
-        InitialSearchContext refreshed = new(
-            SolverDisplayNames.Capture(active.Combat), settings,
-            BattleDamageTracker.Observe(active.Combat),
-            SolverController.CaptureSearchPolicy(settings, active.Combat, includeTurnSetup: true,
-                theftPolicy: SolverController.ResolveTheftPolicy(active.Combat), interaction: active.Interaction),
-            original.RootSnapshot, original.RouteCache);
+        SearchPolicySnapshot policy = SolverController.CaptureSearchPolicy(settings, active.Combat, includeTurnSetup: true,
+            theftPolicy: SolverController.ResolveTheftPolicy(active.Combat), interaction: active.Interaction);
+        InitialSearchContext refreshed = original with
+        {
+            SearchPolicy = policy,
+            RouteCache = original.RouteCache.WithHotKernelPolicy(original.RootSnapshot, policy),
+        };
         await SearchPendingChoiceAsync(active, host, phaseTask, refreshed, manual: true);
     }
 
@@ -975,27 +975,33 @@ internal static class PlayerTurnSetupCoordinator
         SolverOverlay.ShowSearching(host, turn, active.DeployAfterSetup, SolverController.ReviewedWorldlinesTotal,
             context.RootSnapshot.PotionRewardOutlook);
         if (manual) Entry.Logger.Info($"[CombatSolver/Test] TURN_SETUP_MANUAL_RECALCULATE_START turn={turn} native_choice_pending=true");
-        Task<SolverResult> solveTask = Task.Run(() =>
+        (SolverCombatSession combat, Task pendingCacheWrite) = SolverController.CaptureHotKernelRouteSession();
+        Task<(SolverResult Result, (string RootIdentity, string CachePath) Identity, Action? Commit)> solveTask = Task.Run(() =>
         {
             BeforeChoiceSearchForTesting?.Invoke(searchToken);
-            if (!manual && !context.SearchPolicy.VerifyIncrementalSearch && !context.SearchPolicy.MeasurePhasePerformance
-                && context.RouteCache.Read(context.RootSnapshot.Forecast) is { } cached)
-            {
-                searchToken.ThrowIfCancellationRequested();
-                Entry.Logger.Info($"[CombatSolver/Test] ROUTE_CACHE_HIT turn={cached.StartTurnNumber} phase=setup validation=exact_root");
-                return active.Interaction.FinalizeWorkerResult(cached);
-            }
             Thread worker = Thread.CurrentThread;
             ThreadPriority priority = worker.Priority;
             worker.Priority = ThreadPriority.BelowNormal;
             try
             {
-                SolverResult result = HotSearchCoordinator.Solve(context.RootSnapshot, context.DisplayNames,
-                    context.BattleDamage, context.SearchPolicy, searchToken, active.Interaction.PublishProgress);
+                var identity = (RootIdentity: context.RouteCache.CombatRootIdentity!.Value, CachePath: context.RouteCache.Path);
+                SolverResult[] incumbents = combat.GetHotKernelIncumbents(identity.RootIdentity);
+                bool cacheEnabled = !context.SearchPolicy.VerifyIncrementalSearch && !context.SearchPolicy.MeasurePhasePerformance;
+                SolverResult? result = null;
+                if (cacheEnabled)
+                {
+                    pendingCacheWrite.WaitAsync(searchToken).GetAwaiter().GetResult();
+                    result = context.RouteCache.ReadHotKernelRoute(context.RootSnapshot, context.DisplayNames,
+                        context.BattleDamage, context.SearchPolicy, searchToken, allowExactRestore: !manual, ref incumbents);
+                }
+                result ??= HotSearchCoordinator.Solve(context.RootSnapshot, context.DisplayNames,
+                    context.BattleDamage, context.SearchPolicy, searchToken, active.Interaction.PublishProgress,
+                    onPreliminaryResult: null, incumbentCandidates: incumbents);
                 SolverResult finalized = active.Interaction.FinalizeWorkerResult(result);
                 searchToken.ThrowIfCancellationRequested();
-                if (!manual && !active.Interaction.StopRequested) context.RouteCache.StoreFirst(finalized);
-                return finalized;
+                Action? commit = cacheEnabled && !active.Interaction.StopRequested
+                    ? context.RouteCache.PrepareVerifiedWrite(finalized) : null;
+                return (finalized, identity, commit);
             }
             finally { worker.Priority = priority; }
         }, searchToken);
@@ -1007,12 +1013,14 @@ internal static class PlayerTurnSetupCoordinator
                 RefreshSearchProgress(active);
                 await host.ToSignal(host.GetTree(), SceneTree.SignalName.ProcessFrame);
             }
-            SolverResult result = await solveTask;
+            var (result, identity, commit) = await solveTask;
             if (!IsCurrentActivePlan(active) || ObservePlayerChoiceProgress(active, phaseTask)
                 || searchToken.IsCancellationRequested) return false;
             if (result.TurnSetupChoices.Count == 0)
                 throw new InvalidOperationException("原生页面已经请求选牌，但回合准备搜索没有返回计划选择。");
             SearchTakeoverRequest? completed = active.Interaction.CompleteTakeover();
+            if (completed?.StopAfterResult != true)
+                SolverController.AcceptHotKernelRoute(identity, result, commit);
             active.Result = result;
             if (manual)
             {

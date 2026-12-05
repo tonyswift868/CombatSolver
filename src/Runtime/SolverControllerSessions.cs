@@ -53,6 +53,24 @@ internal sealed class SearchProgressDisplayState(long startedAtTick)
 
 internal sealed class SolverCombatSession
 {
+    private readonly Dictionary<string, Dictionary<string, SolverResult>> _hotKernelRoutes = [];
+
+    public SolverResult[] GetHotKernelIncumbents(string rootIdentity)
+    {
+        lock (_hotKernelRoutes)
+            return _hotKernelRoutes.TryGetValue(rootIdentity, out var routes) ? routes.Values.ToArray() : [];
+    }
+
+    public void RememberHotKernelWinner(string rootIdentity, string cachePath, SolverResult result)
+    {
+        lock (_hotKernelRoutes)
+        {
+            if (!_hotKernelRoutes.TryGetValue(rootIdentity, out var routes))
+                _hotKernelRoutes.Add(rootIdentity, routes = []);
+            routes[cachePath] = result;
+        }
+    }
+
     public CombatState? State { get; set; }
     public SolverResult? LatestResult { get; set; }
     public LiveCombatStamp? LatestStamp { get; set; }
@@ -115,6 +133,8 @@ internal sealed class SolverSearchSession(
     public void SetRustKernelActive(bool active) => Interlocked.Exchange(ref _rustKernelActive, active ? 1 : 0);
     public bool DeployWhenReady { get; set; } = deployWhenReady;
     public SolverResult? PreliminaryResult { get; set; }
+    public (string RootIdentity, string CachePath)? HotKernelRouteIdentity { get; set; }
+    public Action? CommitHotKernelRouteCache { get; set; }
     public bool PlayerInputObserved { get; private set; }
     public void ObserveInput(string origin)
     {

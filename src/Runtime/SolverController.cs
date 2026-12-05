@@ -44,6 +44,7 @@ internal static partial class SolverController
     private static SolverCombatSession _combat = new();
     private static SolverSearchSession? _search;
     private static SolverDeploymentSession? _deployment;
+    private static Task _acceptedHotKernelCacheWrite = Task.CompletedTask;
     private static CombatBugReportClassificationSnapshot? _lastBugReportClassification;
     private static int _nextSearchGeneration;
     private static int _combatLifecycleGeneration;
@@ -357,6 +358,19 @@ internal static partial class SolverController
            && !CombatManager.Instance.IsOverOrEnding
            && ReferenceEquals(CombatManager.Instance.DebugOnlyGetState(), combat);
 
+    internal static (SolverCombatSession Combat, Task PendingWrite) CaptureHotKernelRouteSession()
+        => (_combat, _acceptedHotKernelCacheWrite);
+
+    internal static void AcceptHotKernelRoute((string RootIdentity, string CachePath) identity,
+        SolverResult result, Action? commit)
+    {
+        if (result.ResultScope != SolverResultScope.SearchCompletion)
+            return;
+        _combat.RememberHotKernelWinner(identity.RootIdentity, identity.CachePath, result);
+        if (commit is not null)
+            _acceptedHotKernelCacheWrite = Task.Run(commit);
+    }
+
     internal static bool RecordTurnSetupFailure(
         CombatState combat,
         int lifecycleGeneration,
@@ -474,6 +488,7 @@ internal static partial class SolverController
             AdaptiveEscalationEnabled = settings.AdaptiveEscalationEnabled,
             MaxCombatSolveSeconds = settings.MaxCombatSolveSeconds,
             ExplicitSearchMaxExpandedNodes = settings.ExplicitSearchMaxExpandedNodes,
+            AnytimeOptions = settings.WideningOptions,
         };
         CombatBugReportExporter.RecordSearchPolicy(state, policy);
         return policy;
@@ -1160,7 +1175,6 @@ internal static partial class SolverController
                 settings.Profile));
 
             setupStage = "worker_schedule";
-            SolvedRouteCache routeCache = SolvedRouteCache.Capture(state, rootSnapshot, searchPolicy, battleDamage);
             PreparedInCombatRustKernelSearch? preparedRust = PrepareInCombatRustKernel(
                 generation,
                 state,
@@ -1168,6 +1182,11 @@ internal static partial class SolverController
                 settings,
                 searchPolicy,
                 battleDamage);
+            (SolvedRouteCache hotKernelCache, SolvedRouteCache? rustCache) = SolvedRouteCache.CaptureInCombat(
+                state, rootSnapshot, searchPolicy, battleDamage, prepareRustCache: preparedRust is not null);
+            (SolverCombatSession combat, Task pendingCacheWrite) = CaptureHotKernelRouteSession();
+            bool cacheEnabled = !searchPolicy.VerifyIncrementalSearch && !searchPolicy.MeasurePhasePerformance;
+            bool allowExactRestore = reason is SearchReason.AutoTurnStart or SearchReason.Deploy or SearchReason.FullAuto;
             bool allowPreliminaryPreview = !deployWhenReady
                 && !_combat.FullAutoEnabled
                 && reason is not (SearchReason.Deploy or SearchReason.FullAuto);
@@ -1176,12 +1195,10 @@ internal static partial class SolverController
                 : null;
             Task<SolverResult> solveTask = Task.Run(() =>
             {
-                if (!searchPolicy.VerifyIncrementalSearch && !searchPolicy.MeasurePhasePerformance
-                    && reason is SearchReason.AutoTurnStart or SearchReason.Deploy or SearchReason.FullAuto
-                    && routeCache.Read(rootSnapshot.Forecast) is { } cached)
+                if (cacheEnabled && allowExactRestore && rustCache?.Read(rootSnapshot.Forecast) is { } cachedRust)
                 {
                     token.ThrowIfCancellationRequested();
-                    return cached;
+                    return cachedRust;
                 }
                 Entry.Logger.Info($"[CombatSolver/Test] SEARCH_WORKER_START generation={generation} thread={System.Environment.CurrentManagedThreadId} main_thread={NGame.IsMainThread()}");
                 Thread worker = Thread.CurrentThread;
@@ -1206,11 +1223,22 @@ internal static partial class SolverController
                         if (!search.StoppedByUser)
                             token.ThrowIfCancellationRequested();
                         if (!search.Interaction.StopRequested && !search.StoppedByUser && !finalizedRust.IsPreliminary)
-                            routeCache.StoreFirst(finalizedRust);
+                            rustCache!.StoreFirst(finalizedRust);
                         return finalizedRust;
                     }
 
                     token.ThrowIfCancellationRequested();
+                    string combatRootIdentity = hotKernelCache.CombatRootIdentity!.Value;
+                    search.HotKernelRouteIdentity = (combatRootIdentity, hotKernelCache.Path);
+                    var incumbentCandidates = combat.GetHotKernelIncumbents(combatRootIdentity);
+                    if (cacheEnabled)
+                    {
+                        // A completed generation may have handed off its accepted write to another worker.
+                        pendingCacheWrite.WaitAsync(token).GetAwaiter().GetResult();
+                        if (hotKernelCache.ReadHotKernelRoute(rootSnapshot, displayNames, battleDamage, searchPolicy,
+                                token, allowExactRestore, ref incumbentCandidates) is { } verified)
+                            return verified;
+                    }
                     InCombatSolverBackendState.BeginActiveHotKernel(generation, searchPolicy.MaxDegreeOfParallelism);
                     SolverDispatcher.Post(static () => SolverOverlay.RefreshControls());
                     SolverResult result;
@@ -1223,7 +1251,8 @@ internal static partial class SolverController
                             searchPolicy,
                             token,
                             progress => PublishSearchProgress(search, progress),
-                            onPreliminaryResult);
+                            onPreliminaryResult,
+                            incumbentCandidates);
                     }
                     catch
                     {
@@ -1234,8 +1263,8 @@ internal static partial class SolverController
                     SolverDispatcher.Post(static () => SolverOverlay.RefreshControls());
                     SolverResult finalizedResult = search.Interaction.FinalizeWorkerResult(result);
                     token.ThrowIfCancellationRequested();
-                    if (!search.Interaction.StopRequested && !finalizedResult.IsPreliminary)
-                        routeCache.StoreFirst(finalizedResult);
+                    if (cacheEnabled && !search.Interaction.StopRequested)
+                        search.CommitHotKernelRouteCache = hotKernelCache.PrepareVerifiedWrite(finalizedResult);
                     return finalizedResult;
                 }
                 finally
@@ -2197,7 +2226,8 @@ internal static partial class SolverController
             deferredSearchRelease,
             combatDeferredRelease,
             turnSetupRelease,
-            forensicCaptureRelease);
+            forensicCaptureRelease,
+            _acceptedHotKernelCacheWrite);
         LastCombatReferenceReleaseForTesting = referenceRelease;
         if (UnattendedAsyncActivityTracker.IsRequestActive)
             TaskHelper.RunSafely(UnattendedAsyncActivityTracker.Track(referenceRelease));
@@ -2676,6 +2706,8 @@ internal static partial class SolverController
             return;
         }
 
+        if (search.HotKernelRouteIdentity is { } identity)
+            AcceptHotKernelRoute(identity, result, search.CommitHotKernelRouteCache);
         _combat.LatestResult = result;
         _combat.LatestStamp = searchedStamp;
         _combat.ContinuationSource = currentTurnAdopted ? null : result;

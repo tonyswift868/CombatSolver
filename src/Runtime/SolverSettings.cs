@@ -114,6 +114,7 @@ internal sealed record SolverSettingsData
     public bool StopAtAcceptableBattleHpLoss { get; init; } = true;
     public int PerformanceMigrationVersion { get; init; }
     public int MaxCombatSolveSeconds { get; init; } = SolverSettings.DefaultMaxCombatSolveSeconds;
+    public SearchWideningOptions WideningOptions { get; init; } = new();
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public SolverPerformancePreset? PerformancePreset { get; init; }
     public int? SearchMaxDegreeOfParallelism { get; init; }
@@ -170,6 +171,7 @@ internal sealed record SolverSettingsSnapshot(
     public PotionHpThresholds PotionThresholds { get; init; } = PotionHpThresholds.Default;
     public int? ExplicitSearchMaxExpandedNodes { get; init; }
     public int MaxCombatSolveSeconds { get; init; } = SolverSettings.DefaultMaxCombatSolveSeconds;
+    public SearchWideningOptions WideningOptions { get; init; } = new();
     public bool AdaptiveEscalationEnabled { get; init; } = true;
     public bool UseRustCombatKernel { get; init; } = true;
 }
@@ -338,6 +340,7 @@ internal static class SolverSettings
             PredictPotionReward = data.PredictPotionReward,
             PotionThresholds = ResolvePotionThresholds(data),
             MaxCombatSolveSeconds = data.MaxCombatSolveSeconds,
+            WideningOptions = data.WideningOptions,
             ExplicitSearchMaxExpandedNodes = data.SearchMaxExpandedNodes,
             AdaptiveEscalationEnabled = true,
             UseRustCombatKernel = data.UseRustCombatKernel,
@@ -616,6 +619,12 @@ internal static class SolverSettings
             MinimumMaxCombatSolveSeconds,
             MaximumMaxCombatSolveSeconds,
             nameof(data.MaxCombatSolveSeconds));
+        SearchWideningOptions widening = data.WideningOptions;
+        if (widening is null || widening.FixedWidth.HasValue)
+            throw new InvalidDataException("WideningOptions must specify combat-type budgets only.");
+        ValidateRange(widening.NormalSeconds, MinimumMaxCombatSolveSeconds, MaximumMaxCombatSolveSeconds, nameof(widening.NormalSeconds));
+        ValidateRange(widening.EliteSeconds, MinimumMaxCombatSolveSeconds, MaximumMaxCombatSolveSeconds, nameof(widening.EliteSeconds));
+        ValidateRange(widening.BossSeconds, MinimumMaxCombatSolveSeconds, MaximumMaxCombatSolveSeconds, nameof(widening.BossSeconds));
         ValidateRange(data.SearchTimeLimitSeconds, 0.1d, 600d, nameof(data.SearchTimeLimitSeconds));
         ValidateRange(
             data.SearchMaxDegreeOfParallelism,

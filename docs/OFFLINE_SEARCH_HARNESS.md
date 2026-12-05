@@ -26,6 +26,7 @@ dotnet build tools\search\OfflineSearchHarness\OfflineSearchHarness.csproj -c Re
 | `--dump-high-risk-pool` | 打印高风险池三级分类（Tier 0 Excluded / Tier 1 Moderate / Tier 2 UltraHighRisk） |
 | `--verify-hot-parity [--gate A|B|C] [--dop N]` | 校验 Gate A（19 根捕获）、Gate B（多回合自洽与 `DOP=1/N` 确定性）、Gate C（微基准） |
 | `--verify-strategy-policies` | 端到端校验 11 项局外成长、成长开关、卡遗物/肉块与 `BrightestFlame` 等策略合同 |
+| `--verify-incumbent-replay <隔离输出目录>` | 559F 原型，验证 Force 插药、Disabled 删药、提前击杀目标与生成药占位，并通过无头宿主实播至结算 |
 | `--verify-r5-harness` | 校验 R5 评测的原生开局、终局状态与混沌药水结算 |
 | `--verify-generated-potions <managed\|rust> <mod-directory> [case-id]` | 校验战内生成药的省血阈值，将选中的路线回放到原生终局。Rust 模式从 `<mod-directory>/rust-kernel` 加载内核 |
 

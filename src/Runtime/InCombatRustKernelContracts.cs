@@ -438,7 +438,10 @@ internal sealed record RustKernelChoiceCardTokenDto(
     string CardId,
     int UpgradeLevel,
     int OptionOccurrence,
-    int SourceOccurrence);
+    int SourceOccurrence)
+{
+    internal string? ReplayStateKey { get; init; }
+}
 
 internal sealed record RustKernelChoiceTraceDto(
     string Timing,
@@ -459,7 +462,11 @@ internal sealed record RustKernelActionTraceDto(
     int PotionSlot,
     IReadOnlyList<RustKernelChoiceTraceDto> Choices,
     IReadOnlyList<string> FlashedRelicIds,
-    IReadOnlyList<uint> KilledEnemyCombatIds);
+    IReadOnlyList<uint> KilledEnemyCombatIds)
+{
+    internal string? ReplayCardStateKey { get; init; }
+    internal int ReplayCardStateOccurrence { get; init; }
+}
 
 internal sealed record RustKernelTurnOutcomeDto(
     int Turn,
