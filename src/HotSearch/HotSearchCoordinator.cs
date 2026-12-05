@@ -637,7 +637,8 @@ internal static class HotSearchCoordinator
                         allowDeathSaveRescue: allowDeathSaveRescue,
                         preferDefeatFallback: survivalOnly,
                         horizonDiagnostics: policy.MeasurePhasePerformance ? policy.Diagnostics : null,
-                        survivalHorizon: survivalOnly ? survivalHorizon : null);
+                        survivalHorizon: survivalOnly ? survivalHorizon : null,
+                        stopFloor: anytime is not null && bestPass.HasVictory ? bestPassKey : null);
 
                     AccumulatePassTotals(phaseA,
                         ref totalExpanded, ref totalTransitions, ref totalChoices, ref totalAllocated,
@@ -837,7 +838,8 @@ internal static class HotSearchCoordinator
                         preferDefeatFallback: survivalOnly,
                         horizonDiagnostics: policy.MeasurePhasePerformance ? policy.Diagnostics : null,
                         retainDistinctContinuations: structured,
-                        survivalHorizon: survivalOnly ? survivalHorizon : null);
+                        survivalHorizon: survivalOnly ? survivalHorizon : null,
+                        stopFloor: anytime is not null && bestPass.HasVictory ? bestPassKey : null);
 
                     resources.Retention.RelaxZeroPotionReserve = false;
                     resources.Retention.MinZeroPotionReservePercent = 0;
@@ -1574,7 +1576,8 @@ internal static class HotSearchCoordinator
         bool preferDefeatFallback = false,
         SearchDiagnosticsSink? horizonDiagnostics = null,
         bool retainDistinctContinuations = false,
-        int? survivalHorizon = null)
+        int? survivalHorizon = null,
+        HotRouteKey? stopFloor = null)
     {
         Stopwatch passClock = Stopwatch.StartNew();
         int gen0Start = GC.CollectionCount(0);
@@ -1808,7 +1811,8 @@ internal static class HotSearchCoordinator
                     ref hasVictory,
                     ref incumbent,
                     ref incumbentUpdates,
-                    ref stopTargetReached);
+                    ref stopTargetReached,
+                    stopFloor);
 
                 UpdateBestOngoing(nextStepCandidates, nodeArena, in hotPolicy, ref bestMidTurnOngoingId, ref bestMidTurnOngoingKey, ref hasMidTurnOngoing);
                 UpdateBestCompletedTurnOngoing(
@@ -1891,7 +1895,8 @@ internal static class HotSearchCoordinator
                                 ref hasVictory,
                                 ref incumbent,
                                 ref incumbentUpdates,
-                                ref stopTargetReached);
+                                ref stopTargetReached,
+                                stopFloor);
                         }
 
                         setupInput = shortlistBuf.AsSpan(0, shortlistCount);
@@ -2057,7 +2062,8 @@ internal static class HotSearchCoordinator
                         ref hasVictory,
                         ref incumbent,
                         ref incumbentUpdates,
-                        ref stopTargetReached);
+                        ref stopTargetReached,
+                        stopFloor);
 
                     if (stopTargetReached)
                         break;
@@ -2186,7 +2192,8 @@ internal static class HotSearchCoordinator
                             ref hasVictory,
                             ref incumbent,
                             ref incumbentUpdates,
-                            ref stopTargetReached);
+                            ref stopTargetReached,
+                            stopFloor);
                     }
                 }
 
@@ -2326,7 +2333,8 @@ internal static class HotSearchCoordinator
                             ref hasVictory,
                             ref incumbent,
                             ref incumbentUpdates,
-                            ref stopTargetReached);
+                            ref stopTargetReached,
+                            stopFloor);
                     }
 
                     if (stopTargetReached)
@@ -2757,7 +2765,8 @@ internal static class HotSearchCoordinator
         ref bool hasVictory,
         ref HotIncumbentBound incumbent,
         ref int incumbentUpdates,
-        ref bool stopTargetReached)
+        ref bool stopTargetReached,
+        HotRouteKey? stopFloor)
     {
         for (int i = 0; i < victories.Count; i++)
         {
@@ -2843,6 +2852,7 @@ internal static class HotSearchCoordinator
                 // In paid-potion passes (Stage 2 / SingleBeam), do NOT stop early on a 0-damage win if a
                 // heal/FruitJuice/growth potion can still strictly improve V!
                 if (HotRouteQuality.MeetsVictoryStopTarget(in key, in hotPolicy)
+                    && (stopFloor is not { } floor || HotRouteQuality.Compare(in key, in floor, in hotPolicy) <= 0)
                     && (!allowPaidOptionalPotions
                         || !HotPotionPolicy.CanAnyPaidPotionImproveOn(in key, in hotPolicy, rootPotionCosts, in rootState, rules)))
                 {
