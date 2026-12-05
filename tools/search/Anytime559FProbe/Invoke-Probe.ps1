@@ -1,5 +1,6 @@
 param(
     [Parameter(Mandatory)][string]$Trial,
+    [switch]$Candidate,
     [string]$SolverDll = 'D:/Kristina-office/pkg-9/_bench/559终合/产物/CombatSolver.dll',
     [string]$SolverSha256 = '78BF0693DB49EF0ADF7A713E0744FC19222A9DB69BE425705766E2884B0BFD33'
 )
@@ -44,7 +45,8 @@ if ((Get-FileHash -LiteralPath "$gameBin/sts2.dll").Hash -cne 'DDCEB87905B6096DE
 '<configuration><packageSources><clear /></packageSources></configuration>' | Set-Content -LiteralPath "$target/NuGet.Config"
 $permanentPath = @([Environment]::GetEnvironmentVariable('Path','User'),[Environment]::GetEnvironmentVariable('Path','Machine'))
 try {
-    & $dotnet build "$PSScriptRoot/Probe.csproj" -c Release -m:1 --disable-build-servers "-p:SolverDll=$SolverDll" "-p:GameBin=$gameBin" "-p:RitsuDll=$ritsuDll" "-p:RestoreConfigFile=$target/NuGet.Config" "-p:BaseIntermediateOutputPath=$target/obj/" -p:NuGetAudit=false -p:UseSharedCompilation=false -o "$target/bin" *> "$target/build.log"
+    $proofLane = if ($Candidate) { 'Candidate' } else { 'Terminal' }
+    & $dotnet build "$PSScriptRoot/Probe.csproj" "-p:ProofLane=$proofLane" -c Release -m:1 --disable-build-servers "-p:SolverDll=$SolverDll" "-p:GameBin=$gameBin" "-p:RitsuDll=$ritsuDll" "-p:RestoreConfigFile=$target/NuGet.Config" "-p:BaseIntermediateOutputPath=$target/obj/" -p:NuGetAudit=false -p:UseSharedCompilation=false -o "$target/bin" *> "$target/build.log"
     if ($LASTEXITCODE) { Get-Content -LiteralPath "$target/build.log"; exit $LASTEXITCODE }
     & $dotnet "$target/bin/OfflineSearchHarness.dll" 'D:/Kristina-office/尖塔教学/求解器毛病/MJ2CS1U2PWTN-F48-加药反而更差/路线文件' 'D:/Kristina-office/_next/求解器带药多掉血-1205/路线文件' "$target/cache" *> "$target/probe.jsonl"
     $code = $LASTEXITCODE

@@ -292,6 +292,7 @@ internal sealed class HotParallelExpander : IDisposable
     }
 
     public int StandPatCacheCount => _standPatCache.Count;
+    internal IReadOnlyDictionary<HotHash128, HotAction>? PreferredActions { get; set; }
 
     public void ClearStandPatCache() => _standPatCache.Clear();
 
@@ -353,7 +354,8 @@ internal sealed class HotParallelExpander : IDisposable
                     in evalLookup,
                     rootPotionCosts,
                     in config,
-                    in frozenIncumbent);
+                    in frozenIncumbent,
+                    PreferredActions);
                 _parentSliceCount[p] = ws.StagedChildCount - _parentSliceStart[p];
             }
             ws.WaveAllocatedBytes = Math.Max(0, GC.GetAllocatedBytesForCurrentThread() - allocBefore);
@@ -421,7 +423,8 @@ internal sealed class HotParallelExpander : IDisposable
                                 in lookupCopy,
                                 rootPotionCosts,
                                 in configCopy,
-                                in incumbentCopy);
+                                in incumbentCopy,
+                                PreferredActions);
                             _parentSliceCount[p] = ws.StagedChildCount - _parentSliceStart[p];
                         }
                     }
@@ -1079,7 +1082,8 @@ internal sealed class HotParallelExpander : IDisposable
         in HotEvalLookup evalLookup,
         short[] rootPotionCosts,
         in HotWaveExpansionConfig config,
-        in HotIncumbentBound frozenIncumbent)
+        in HotIncumbentBound frozenIncumbent,
+        IReadOnlyDictionary<HotHash128, HotAction>? preferredActions)
     {
         ref readonly HotSearchNode parent = ref nodeArena.GetRef(parentNodeId);
         if (parent.IsTerminal)
@@ -1112,6 +1116,17 @@ internal sealed class HotParallelExpander : IDisposable
         {
             ws.WaveCapacityExceededDrops++;
             return;
+        }
+
+        if (preferredActions is not null && preferredActions.TryGetValue(parent.Hash, out HotAction preferred))
+        {
+            Span<HotAction> actions = ws.ActionBuf.AsSpan(0, actionCount);
+            int preferredIndex = actions.IndexOf(preferred);
+            if (preferredIndex > 0)
+            {
+                actions[..preferredIndex].CopyTo(actions[1..]);
+                actions[0] = preferred;
+            }
         }
 
         // Pre-compute duplicate unprotected potion slot mask (only expand lowest-index slot of identical

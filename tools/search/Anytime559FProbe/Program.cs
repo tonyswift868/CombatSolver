@@ -65,6 +65,9 @@ static void CheckPreservation(string directory, string firstPrefix, string secon
     Require(restored.WasRestoredFromCache && restored.BestNode.ActionCount == preferred.BestNode.ActionCount,
         "missing cache provenance or changed route");
     Require(newSetting.Read(forecast) is null, "reading candidate populated new setting cache");
+#if ANYTIME_CANDIDATE
+    CacheChecks.Run(preferred, weaker, forecast, root);
+#endif
 
     Console.WriteLine(JsonSerializer.Serialize(new
     {

@@ -35,6 +35,8 @@ internal static class Program
             return HotImportRegressionChecks.Run(rawArgs.Skip(1).ToArray());
         if (rawArgs.Length >= 1 && rawArgs[0] == "--verify-potion-rewards")
             return PotionRewardChecks.Run(rawArgs[1..]);
+        if (rawArgs is ["--verify-incumbent-replay", var outputDirectory])
+            return IncumbentReplayChecks.Run(outputDirectory);
         if (rawArgs.Length >= 1 && rawArgs[0] == "--verify-strategy-policies")
             return StrategyPolicyVerifier.Run(rawArgs.Skip(1).ToArray());
         if (rawArgs.Length >= 1 && rawArgs[0] == "--verify-r5-harness")

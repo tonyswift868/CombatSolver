@@ -5,6 +5,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>OfflineSearchHarness</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <DefineConstants Condition="'$(ProofLane)' == 'Candidate'">$(DefineConstants);ANYTIME_CANDIDATE</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="CombatSolver" HintPath="$(SolverDll)" />
@@ -14,7 +16,8 @@
     <Reference Include="STS2-RitsuLib" HintPath="$(RitsuDll)" />
   </ItemGroup>
   <ItemGroup>
-    <Compile Remove="Author.cs" Condition="'$(ProofLane)' != 'Author'" />
-    <Compile Remove="Program.cs" Condition="'$(ProofLane)' == 'Author'" />
+    <Compile Include="Author.cs" Condition="'$(ProofLane)' == 'Author'" />
+    <Compile Include="Program.cs" Condition="'$(ProofLane)' != 'Author'" />
+    <Compile Include="CacheChecks.cs" Condition="'$(ProofLane)' == 'Candidate'" />
   </ItemGroup>
 </Project>
