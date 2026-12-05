@@ -609,7 +609,7 @@ pub fn on_play(
         }
         CardId::Armaments => {
             gain_block(state, content, owner, ctx, Dec::from_i32(5))?;
-            if upg {
+            if ctx.is_upgraded(state)? {
                 let hand: SmallVec<[CardHandle; 16]> = SmallVec::from_slice(&state.player.hand);
                 for h in hand {
                     card_cmd::upgrade(state, content, h)?;
@@ -1330,7 +1330,7 @@ pub fn on_play(
         CardId::TrueGrit => {
             let blk = Dec::from_i32(if upg { 9 } else { 7 });
             gain_block(state, content, owner, ctx, blk)?;
-            if upg {
+            if ctx.is_upgraded(state)? {
                 match select_from_hand(state, content, 1, 1, card.id.model_id_str(), choice_queue)? {
                     SelectResult::Selected(selected) => {
                         if let Some(&h) = selected.first() {
