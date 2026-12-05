@@ -61,6 +61,7 @@ internal static class ChoiceBenchRunner
 
     private static TurnSetupHookContext? _activeTurnSetupHook;
     private static Action<CombatState>? _observeOpeningSetup;
+    private static string? _pendingCacheDirectory;
 
     internal sealed record CardSpec(string CardId, int UpgradeLevel = 0);
 
@@ -279,6 +280,13 @@ internal static class ChoiceBenchRunner
             OutputDirectory = Path.Combine(repoRoot, ".local", "offline-harness", "choice-bench-logs"),
         };
         GameBootstrap.EnsureBootstrapped(loop, modOptions);
+        var cacheHarmony = new Harmony("OfflineSearchHarness.ChoiceBench.PendingCache");
+        if (verifyPendingCache)
+        {
+            _pendingCacheDirectory = Path.Combine(Path.GetDirectoryName(outPath)!, "pending-cache");
+            cacheHarmony.Patch(AccessTools.Method(typeof(Godot.ProjectSettings), nameof(Godot.ProjectSettings.GlobalizePath)),
+                prefix: new HarmonyMethod(typeof(ChoiceBenchRunner), nameof(RedirectPendingCachePath)) { priority = Priority.First });
+        }
 
         int gen2Before = GC.CollectionCount(2);
         using MemorySampler memory = new(TimeSpan.FromMilliseconds(150));
@@ -312,6 +320,11 @@ internal static class ChoiceBenchRunner
         }
         finally
         {
+            if (verifyPendingCache)
+            {
+                cacheHarmony.UnpatchAll(cacheHarmony.Id);
+                _pendingCacheDirectory = null;
+            }
             _activeTurnSetupHook = null;
             RealCombatDriver.CleanupActiveRun();
             BattleDamageTracker.Reset();
@@ -1033,6 +1046,14 @@ internal static class ChoiceBenchRunner
             throw new InvalidOperationException("Pending setup did not retain its fully replayed zero-loss victory.");
         Console.WriteLine("REVIEW_SETUP_CACHE same_root=True separate_exact_v3=True incumbent_replayed=True expanded=0");
         return (refreshed, replayed);
+    }
+
+    private static bool RedirectPendingCachePath(string __0, ref string __result)
+    {
+        if (__0 != "user://combat-solver-routes" || _pendingCacheDirectory is null)
+            return true;
+        __result = _pendingCacheDirectory;
+        return false;
     }
 
     private static async Task ApplyTurnSetupPreDrawFixtureAsync(
