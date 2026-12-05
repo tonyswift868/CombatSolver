@@ -33,9 +33,17 @@ internal static class PotionEconomyChecks
         };
         GameBootstrap.EnsureBootstrapped(loop, options);
         string id = args[2];
+        if (id == "centi" && backend == "managed")
+        {
+            CheckCenti();
+            return 0;
+        }
         try
         {
-            CheckBelt(loop, options, backend, id);
+            if (id is "extreme" or "fairy")
+                CheckTerminal(loop, options, backend, id);
+            else
+                CheckBelt(loop, options, backend, id);
             Console.WriteLine($"PASS {backend}/{id}");
             return 0;
         }
@@ -46,12 +54,101 @@ internal static class PotionEconomyChecks
         }
     }
 
+    private static void CheckTerminal(MainLoopContext loop, HarnessOptions options, string backend, string id)
+    {
+        const string Fairy = "FAIRY_IN_A_BOTTLE";
+        bool extreme = id == "extreme";
+        int startHp = extreme ? 22_000_060 : 1;
+        CombatState combat = RealCombatDriver.StartCombat(loop, new CombatSetupSpec
+        {
+            CharacterId = "SILENT", EncounterId = "FUZZY_WURM_CRAWLER_WEAK", Seed = Seed,
+            ClearStarterDeck = true, ClearStarterRelics = true, PlayerHp = startHp,
+            PlayerMaxHp = extreme ? startHp : 80,
+            Cards = [new(Strike)], Potions = extreme ? [] : [Fairy], PotionSlotCount = 1,
+            InitialPowers = [new("STRENGTH_POWER", extreme ? 22_000_000 : 2, OnPlayer: false, EnemyIndex: 0)],
+        });
+        Player player = LocalContext.GetMe(combat)!;
+        Creature enemy = combat.Enemies.Single(e => e.IsAlive);
+        enemy.SetCurrentHpInternal(12);
+        Require(player.Creature.CurrentHp == startHp, "Native root HP was clipped.");
+        SolverResult? result = backend == "native" ? null : Solve(options, backend, id, combat, PotionHpThresholds.Default, []);
+        int nativeReviveHp = 0;
+        player.Creature.CurrentHpChanged += (before, after) =>
+        {
+            if (before <= 0 && after > 0)
+                nativeReviveHp += after - before;
+        };
+
+        HotCombatOutcome outcome;
+        string route;
+        if (result == null)
+        {
+            RealCombatAction StrikeEnemy() => RealCombatAction.PlayCard(
+                player.PlayerCombatState!.Hand.Cards.Single(c => c.Id.Entry == Strike), enemy);
+            RunAction(loop, combat, StrikeEnemy());
+            RunAction(loop, combat, RealCombatAction.EndTurn());
+            outcome = RunAction(loop, combat, StrikeEnemy());
+            route = $"{Strike} -> EndTurn -> {Strike}";
+        }
+        else
+        {
+            (outcome, route) = Replay(loop, combat, result);
+        }
+
+        int endHp = player.Creature.CurrentHp;
+        int deathSaves = !extreme && player.PotionSlots[0] == null ? 1 : 0;
+        // Native HP and revival events are the oracle. A Fairy heal adds no route value and carries a 9x premium.
+        long rawCenti = ((long)endHp - startHp - 10L * nativeReviveHp) * 100;
+        int expectedCenti = (int)Math.Clamp(rawCenti, int.MinValue + 1L, int.MaxValue);
+        Console.WriteLine($"{backend}/{id} seed={Seed} native={outcome} hp={startHp}->{endHp} " +
+            $"route=[{route}] nativeDeathSaves={deathSaves} restored={nativeReviveHp} " +
+            $"nativeCenti={rawCenti} expectedCenti={expectedCenti} " +
+            $"solverCenti={result?.ComparisonQuality?.NetPersistentHpDeltaCenti} " +
+            $"solverRestored={result?.Snapshot.DeathSaveHpRestored} stage={result?.EscalationStage}");
+        Require(outcome == HotCombatOutcome.Victory && endHp > 0, "Expected native victory.");
+        Require(extreme ? rawCenti < int.MinValue : deathSaves == 1 && nativeReviveHp > 0,
+            "Expected a loss beyond centi-HP range or a native Fairy trigger.");
+        if (result != null)
+        {
+            Require(result.Snapshot.AllEnemiesDead && endHp == result.Snapshot.PlayerHp && result.CombatEndedTurn == 2,
+                "Solver did not predict the native turn-two victory.");
+            Require(result.Snapshot.DeathSaveUseCount == deathSaves && result.Snapshot.DeathSaveHpRestored == nativeReviveHp
+                && result.ExplicitPotionCount == 0 && result.Snapshot.PotionInventoryCreditHp == 0
+                && result.ComparisonQuality?.NetPotionOpportunityCostCenti == 0,
+                "Automatic Fairy is one death save and not a manual purchase or inventory credit.");
+            Require(result.ComparisonQuality?.NetPersistentHpDeltaCenti == expectedCenti,
+                $"Expected terminal value {expectedCenti} centi-HP.");
+        }
+    }
+
+    private static void CheckCenti()
+    {
+        int loss = HotRouteQuality.ComputeNetPersistentHpDeltaCenti(1, 0, 22_000_001, 22_000_001, 22_000_001,
+            0, 0, BossHpRelief.None, false);
+        int cancelled = HotRouteQuality.ComputeNetPersistentHpDeltaCenti(1, 0, 22_000_001, 22_000_001, 22_000_001,
+            0, 22_000_002, BossHpRelief.None, false);
+        int deathSave = HotRouteQuality.ComputeNetPersistentHpDeltaCenti(2_500_001, 0, 1, 10_000_000, 10_000_000,
+            2_500_000, 0, BossHpRelief.None, false);
+        int rounded = HotRouteQuality.RoundCentiToHp(int.MaxValue);
+        int roundedNegative = HotRouteQuality.RoundCentiToHp(int.MinValue);
+        HotRouteKey a = default(HotRouteKey) with { HasCentiPrecision = true, NetPersistentHpDeltaCenti = int.MinValue + 1 };
+        HotRouteKey b = a with { NetPersistentHpDeltaCenti = int.MaxValue };
+        int saved = HotPotionPolicy.HpSavedWholeHp(in a, in b);
+        HotSearchPolicy policy = default;
+        int cost = HotPotionPolicy.ComputeNetPotionOpportunityCostCenti(22_000_000, 1, in policy);
+        Console.WriteLine($"managed/centi loss={loss} cancelled={cancelled} deathSave={deathSave} " +
+            $"round={rounded}/{roundedNegative} saved={saved} spend={cost}");
+        Require(loss == int.MinValue + 1 && cancelled == 200 && deathSave == int.MinValue + 1
+            && rounded == 21_474_836 && roundedNegative == -21_474_836 && saved == 42_949_673 && cost == int.MaxValue,
+            "Expected wide centi-HP arithmetic with saturation only after combining the ledger.");
+    }
+
     private static void CheckBelt(MainLoopContext loop, HarnessOptions options, string backend, string id)
     {
-        if (id is not ("burst" or "keep" or "sozu" or "force" or "free"))
+        if (id is not ("burst" or "keep" or "sozu" or "force" or "free" or "require"))
             throw new ArgumentException($"Unknown potion economy case {id}.");
         bool sozu = id is "sozu" or "force";
-        bool drink = id is "burst" or "force" or "free";
+        bool drink = id is "burst" or "force" or "free" or "require";
         int price = id switch { "keep" => 100, "free" => 0, _ => 1 };
         CombatState combat = RealCombatDriver.StartCombat(loop, new CombatSetupSpec
         {
@@ -67,7 +164,8 @@ internal static class PotionEconomyChecks
         Require(player.Creature.Block == 0 && player.PotionSlots[1] == null, "Expected 0 block and a half-empty belt.");
         var thresholds = PotionHpThresholds.Default.WithOverride(Fortifier, price);
         SolverResult? result = backend == "native" ? null : Solve(options, backend, id, combat, thresholds,
-            id == "force" ? [new(0, Fortifier, SolverPotionDirective.Force)] : []);
+            id == "force" ? [new(0, Fortifier, SolverPotionDirective.Force)] : [],
+            id == "require" ? SolverPotionPolicy.RequireAtLeastOne : SolverPotionPolicy.Smart);
 
         HotCombatOutcome outcome;
         string route;
@@ -115,12 +213,12 @@ internal static class PotionEconomyChecks
 
     private static SolverResult Solve(
         HarnessOptions options, string backend, string id, CombatState combat,
-        PotionHpThresholds thresholds, PotionSlotDirective[] directives)
+        PotionHpThresholds thresholds, PotionSlotDirective[] directives, SolverPotionPolicy potionPolicy = SolverPotionPolicy.Smart)
     {
         var settings = SolverSettings.Capture() with
         {
             PredictPotionReward = false,
-            PotionPolicy = SolverPotionPolicy.Smart,
+            PotionPolicy = potionPolicy,
             PotionThresholds = thresholds,
             StopAtAcceptableBattleHpLoss = false,
         };

@@ -2,7 +2,9 @@
 
 ## 两核药水路线
 
-`--verify-potion-economy <native|managed|rust> <mod-directory> <case>` 在同一个脱机原生根验证 Burst 加炼制药水的终局。用 `burst` 对拍腾槽，用 `keep` 验证收益不足时留药，用 `sozu` 验证无法补槽，用 `force` 和 `free` 核对强制与零价用药。
+`--verify-potion-economy <native|managed|rust> <mod-directory> <case>` 在同一个脱机原生根验证 Burst 加炼制药水的终局。用 `burst` 对拍腾槽，用 `keep` 验证收益不足时留药，用 `sozu` 验证无法补槽，用 `force`、`free` 和 `require` 核对强制、零价及至少一瓶。
+
+`extreme` 和 `fairy` 用原生终局验证大额掉血及自动免死的净值。C# 的 `centi` 和 Rust 的 `cargo test --offline --locked -p sts2-search --test integration_tests potion_centi` 核对算术边界。
 
 ## Rust 战斗快照 ABI 2
 

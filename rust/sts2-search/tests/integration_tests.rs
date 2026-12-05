@@ -30,6 +30,37 @@ use sts2_types::{
     PlayerRngSet, PlayerTurnPhase, PotionId, RelicId, Rng, RoomType, RunRngSet,
 };
 
+#[test]
+fn potion_centi_terminal_saturates_after_combining_terms() {
+    use sts2_search::eval::ActEndingBossPolicy;
+
+    let loss = ActEndingBossPolicy::compute_net_persistent_hp_delta_centi(
+        1, 0, 22_000_001, 22_000_001, 22_000_001, 0, 0, BossHpRelief::None, false, 0,
+    );
+    let cancelled = ActEndingBossPolicy::compute_net_persistent_hp_delta_centi(
+        1, 0, 22_000_001, 22_000_001, 22_000_001, 0, 22_000_002, BossHpRelief::None, false, 0,
+    );
+    assert_eq!((loss, cancelled), (i32::MIN + 1, 200), "22M HP damage with and without equal credit");
+}
+
+#[test]
+fn potion_centi_rounding_preserves_sign() {
+    use sts2_search::eval::ActEndingBossPolicy;
+
+    assert_eq!(ActEndingBossPolicy::round_centi_to_hp(i32::MAX), 21_474_836);
+    assert_eq!(ActEndingBossPolicy::round_centi_to_hp(i32::MIN), -21_474_836);
+}
+
+#[test]
+fn potion_centi_death_save_never_turns_into_credit() {
+    use sts2_search::eval::ActEndingBossPolicy;
+
+    let delta = ActEndingBossPolicy::compute_net_persistent_hp_delta_centi(
+        2_500_001, 0, 1, 10_000_000, 10_000_000, 2_500_000, 0, BossHpRelief::None, false, 0,
+    );
+    assert_eq!(delta, i32::MIN + 1);
+}
+
 fn build_combat(
     character: CharacterId,
     deck_ids: &[CardId],

@@ -37,7 +37,7 @@ internal static class HotPotionPolicy
     {
         if (baseline.HasCentiPrecision && candidate.HasCentiPrecision)
         {
-            int deltaCenti = candidate.NetPersistentHpDeltaCenti - baseline.NetPersistentHpDeltaCenti;
+            long deltaCenti = (long)candidate.NetPersistentHpDeltaCenti - baseline.NetPersistentHpDeltaCenti;
             return deltaCenti > 0 ? HotRouteQuality.RoundCentiToHp(deltaCenti) : 0;
         }
         return Math.Max(0, baseline.StrategicHpDeficit - candidate.StrategicHpDeficit);
@@ -366,9 +366,12 @@ internal static class HotPotionPolicy
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int ComputeNetPotionOpportunityCostCenti(
         int optionalPaidRawHpCost, int optionalPaidCount, in HotSearchPolicy policy)
-        => policy.EncounterBossHpRelief == BossHpRelief.RunEnding
-            ? optionalPaidCount * HotSearchConstants.RunEndingPotionTieBreakCenti
-            : optionalPaidRawHpCost * HotSearchConstants.HpFixedScale;
+    {
+        long costCenti = policy.EncounterBossHpRelief == BossHpRelief.RunEnding
+            ? (long)optionalPaidCount * HotSearchConstants.RunEndingPotionTieBreakCenti
+            : (long)optionalPaidRawHpCost * HotSearchConstants.HpFixedScale;
+        return (int)Math.Clamp(costCenti, 0, int.MaxValue);
+    }
 
     /// <summary>
     /// Enforces ONLY hard constraints (forced root potion slots, Disabled, RequireAtLeastOne).
