@@ -38,6 +38,9 @@ CASES = (*CORPORA, "CDQAU33UMPJ6-baseline", "CDQAU33UMPJ6-card")
 EXPIRY = "normal-expiry"
 INCUMBENT = "incumbent-replay"
 REVIEW_SETUP = "review-setup"
+REVIEW_SETUP_CACHE = "review-setup-cache"
+REVIEW_RETRY = "review-retry"
+RETRY_ROOT = "dev-11-silent-monster"
 SAVED_NATIVE = "B-prime-saved-native"
 KNOWN_INCUMBENT = "B-prime-known-incumbent"
 KNOWN_INCUMBENT_FILE = REPRO559E / "runs/b-continued-defend/continued.rust-response.json"
@@ -261,11 +264,13 @@ def row(folder):
                 "force-original-slots", "disabled-original-step", "force-kills-prior-target", "generated-slot-does-not-satisfy-force",
             }
         return {**common, "valid": valid, "passed_checks": sorted(matches)}
-    if case == REVIEW_SETUP:
+    if case in (REVIEW_SETUP, REVIEW_SETUP_CACHE):
         proof = (folder / "stdout.log").read_text(encoding="utf-8", errors="replace")
         setup = next((line for line in proof.splitlines() if line.startswith("REVIEW_SETUP pending=True")), "")
         terminal = next((line for line in proof.splitlines() if "choice-14-turnsetup-toolbox" in line and "won=Y" in line), "")
         valid = completed and "policy=SearchWideningOptions" in setup and "ok(T1,hpLoss=0)" in terminal and "chErr=0" in terminal
+        if case == REVIEW_SETUP_CACHE:
+            valid = valid and "REVIEW_SETUP_CACHE same_root=True separate_exact_v3=True incumbent_replayed=True expanded=0" in proof
         return {**common, "valid": valid, "setup": setup, "terminal": terminal}
 
     events = jsonl(folder / "events.jsonl")
@@ -308,6 +313,12 @@ def row(folder):
                        zip(rounds, rounds[1:], widening_limits, widening_limits[1:]) if previous[1] == current[1]]
         work_confirmed = work_confirmed and native.get("won") is True and native.get("damage") == 4 \
             and all(limit > previous for previous, limit in retry_pairs)
+    if case == REVIEW_RETRY:
+        rounds = [dict(field.split("=", 1) for field in item["message"].split()[1:] if "=" in field)
+                  for item in diagnostics if item["message"].startswith("ANYTIME_ROUND ")]
+        work_confirmed = work_confirmed and native.get("won") is True and end.get("damage") == native.get("damage") and any(
+            before["width"] == after["width"] and int(after["available_nodes"]) > int(before["available_nodes"])
+            and after["round_improved"] == "True" for before, after in zip(rounds, rounds[1:]))
     if case == EXPIRY:
         if arm == "baseline":
             work_confirmed = end.get("boundary") == "TimeLimit" and not rescue
@@ -367,10 +378,12 @@ def run_cell(trial, case, arm, args):
         artifact = args.incumbent_harness.resolve(strict=True)
         command_args = ["--verify-incumbent-replay", folder]
         files = {}
-    elif case == REVIEW_SETUP:
+    elif case in (REVIEW_SETUP, REVIEW_SETUP_CACHE):
         artifact = args.incumbent_harness.resolve(strict=True)
         command_args = ["--bench-choices", "--filter", "choice-14-turnsetup-toolbox", "--profile", "Medium", "--dop", 4,
                         "--budget-ms", 30000, "--strict", "--out", folder / "choice.json", "--dump-outcomes", folder / "outcomes.json"]
+        if case == REVIEW_SETUP_CACHE:
+            command_args.append("--verify-pending-cache")
         files = {}
     elif case in FIELDS:
         root_name, mode = FIELDS[case]
@@ -390,8 +403,8 @@ def run_cell(trial, case, arm, args):
             files[route.name] = checked_hash(route, KNOWN_INCUMBENT_SHA)
             command_args[4] = "known-incumbent"
             command_args.append(route)
-    elif case in CORPORA or case == EXPIRY:
-        case_id = CORPORA["normal" if case == EXPIRY else case]
+    elif case in CORPORA or case in (EXPIRY, REVIEW_RETRY):
+        case_id = RETRY_ROOT if case == REVIEW_RETRY else CORPORA["normal" if case == EXPIRY else case]
         if case == EXPIRY:
             env["SMOKE559F_EXPIRY"] = "1"
         artifact = trial / "corpora-bin/OfflineSearchHarness.dll"
@@ -399,6 +412,9 @@ def run_cell(trial, case, arm, args):
         command_args = ["--bench-corpora", "--tier", "dev", "--filter", case_id, "--profile", "Medium", "--dop", 4,
                         "--search-mode", "Coordinator", "--potion-policy", "Smart", "--budget-ms", 30000,
                         "--stop-at-zero-loss", "--dump-outcomes", folder / "outcomes.json"]
+        if case == REVIEW_RETRY:
+            env["SMOKE559F_RETRY"] = "1"
+            command_args.extend(["--nodes", "1000"])
     else:
         artifact = trial / "cd-bin/Probe.dll"
         opening, settings, files = cd_assets(case)
@@ -464,7 +480,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("prepare", "prepare-field", "run", "summarize"))
     parser.add_argument("trial", type=Path)
-    parser.add_argument("--case", action="append", choices=(*CASES, EXPIRY, INCUMBENT, REVIEW_SETUP, *FIELDS))
+    parser.add_argument("--case", action="append", choices=(*CASES, EXPIRY, INCUMBENT, REVIEW_SETUP, REVIEW_SETUP_CACHE, REVIEW_RETRY, *FIELDS))
     parser.add_argument("--arm", action="append", choices=ARMS)
     parser.add_argument("--candidate", type=Path)
     parser.add_argument("--candidate-source")
@@ -488,7 +504,7 @@ def main():
     cases, arms = args.case or CASES, args.arm or ARMS
     if EXPIRY in cases:
         check(set(arms) <= {"baseline", "A"}, "Expiry diagnostic supports baseline and A only.")
-    if INCUMBENT in cases or REVIEW_SETUP in cases:
+    if any(case in (INCUMBENT, REVIEW_SETUP, REVIEW_SETUP_CACHE) for case in cases):
         check(arms == ["A"] and args.incumbent_harness, "Native checks require --arm A and --incumbent-harness.")
     if set(arms) - {"baseline"}:
         check(args.candidate and re.fullmatch(r"[a-f0-9]{40}", args.candidate_source or "")

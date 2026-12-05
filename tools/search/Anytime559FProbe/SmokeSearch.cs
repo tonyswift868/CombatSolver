@@ -58,6 +58,8 @@ internal static class SmokeSearch
         policy.GetProperty("AnytimeOptions", Members)?.SetValue(__3, options);
         if (Environment.GetEnvironmentVariable("SMOKE559F_EXPIRY") == "1")
             policy.GetProperty("BudgetOverrideMilliseconds", Members)!.SetValue(__3, 1);
+        if (Environment.GetEnvironmentVariable("SMOKE559F_RETRY") == "1")
+            policy.GetProperty("ExplicitSearchMaxExpandedNodes", Members)!.SetValue(__3, null);
         var property = policy.GetProperty("Diagnostics", Members)!;
         Action<string> info = message =>
         {
