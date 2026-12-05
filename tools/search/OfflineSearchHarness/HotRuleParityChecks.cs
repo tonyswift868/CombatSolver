@@ -25,6 +25,7 @@ internal static partial class HotRuleParityChecks
             return scenario switch
             {
                 "illusion" => CheckIllusion(loop, rustPath),
+                _ when scenario.StartsWith("upgrade-", StringComparison.Ordinal) => CheckUpgrade(loop, rustPath, scenario[8..]),
                 _ => throw new ArgumentException($"Unknown rule parity scenario: {scenario}"),
             } ? 0 : 1;
         }
@@ -106,6 +107,9 @@ internal static partial class HotRuleParityChecks
         public HotRules Rules { get; }
         public RustLockstepOracle Rust { get; }
         public CombatHotState Hot;
+        public List<LockstepChoicePrompt> NativePrompts { get; } = [];
+        public int ManagedPrompts { get; private set; }
+        public bool ManagedActionCompleted => _clean;
 
         public Fight(MainLoopContext loop, CombatState combat, string rustPath)
         {
@@ -127,24 +131,43 @@ internal static partial class HotRuleParityChecks
             throw new InvalidDataException($"Enemy {target.ModelId.Entry} missing from C#.");
         }
 
-        public void Play(string id, Creature? target = null)
+        public void Play(string id, Creature? target = null, bool compareUpgrade = false)
         {
             var hand = Player.PlayerCombatState!.Hand.Cards;
             int idx = hand.ToList().FindIndex(c => c.Id.Entry == id);
             if (idx < 0)
                 throw new InvalidDataException($"Native hand does not contain {id}.");
-            Step(HotAction.PlayCard(idx, target is null ? -1 : Slot(target)), RealCombatAction.PlayCard(hand[idx], target));
+            Step(HotAction.PlayCard(idx, target is null ? -1 : Slot(target)), RealCombatAction.PlayCard(hand[idx], target), compareUpgrade);
         }
 
         public void EndTurn() => Step(HotAction.EndTurn(), RealCombatAction.EndTurn());
 
-        public void Step(HotAction action, RealCombatAction native)
+        public void Step(HotAction action, RealCombatAction native, bool compareUpgrade = false)
         {
             Rust.Bind(Combat, action, native);
+            var before = Hot;
+            var beforeCold = _cold;
             HotStepResult result = HotCombatEngine.Step(ref Hot, ref _cold, Rules, _scratch, action);
+            if (compareUpgrade && result.NeedsChoice)
+            {
+                ManagedPrompts++;
+                Span<HotChoiceSelection> choices = stackalloc HotChoiceSelection[HotLimits.MaxChoicesPerAction];
+                int count = HotCombatEngine.EnumerateChoiceOptions(in Hot, _cold, Rules, _scratch, choices);
+                var first = choices[..count].ToArray().Single(c => Rules.Cards[c.CardDefId].Entry == "STRIKE_IRONCLAD");
+                Hot = before;
+                _cold = beforeCold;
+                result = HotCombatEngine.Step(ref Hot, ref _cold, Rules, _scratch, action, [first]);
+            }
             _outcome = RealCombatDriver.RunRealCombatAction(_loop, Combat, native);
             Console.WriteLine($"[NATIVE] step={++_step} action={native.Card?.Id.Entry ?? action.Kind.ToString()} round={Combat.RoundNumber} outcome={_outcome} hp={Player.Creature.CurrentHp}");
-            Rust.CompareAfter(Combat, _outcome, in Hot, [], _step, compareManaged: false);
+            try
+            {
+                Rust.CompareAfter(Combat, _outcome, in Hot, [], _step, compareManaged: false);
+            }
+            catch (InvalidDataException e) when (compareUpgrade)
+            {
+                Console.WriteLine($"[RUST CONTROL] {e.Message}");
+            }
             if (!result.Executed || result.NeedsChoice || Hot.TerminalOutcome != _outcome)
             {
                 _clean = false;

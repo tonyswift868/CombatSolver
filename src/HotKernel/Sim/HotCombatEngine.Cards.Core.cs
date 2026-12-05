@@ -513,7 +513,7 @@ internal static partial class HotCombatEngine
             // ===================== IRONCLAD =====================
             case HotCustomCardId.Armaments:
                 GainPlayedCardBlock(ref s, ref cold, rules, scratch, playOffsetInPlay, playedCard.CardDefId, baseBlk);
-                if (upgrade > 0)
+                if (GetLiveUpgradeLevel(in s, livePlayIdx, in playedCard) > 0)
                 {
                     for (int i = 0; i < s.HandCount; i++)
                         UpgradeCard(ref s, rules, i, ref cold);
@@ -849,7 +849,8 @@ internal static partial class HotCombatEngine
                             idx = FindCardIndexByUidAnyPile(in s, atkUids[k]);
                         if (idx < 0)
                             continue;
-                        TransformCardInPlace(ref s, ref cold, rules, scratch, idx, rockId, upgrade > 0);
+                        TransformCardInPlace(ref s, ref cold, rules, scratch, idx, rockId,
+                            GetLiveUpgradeLevel(in s, livePlayIdx, in playedCard) > 0);
                         if (scratch.NeedsChoice)
                             return;
                     }
@@ -934,7 +935,7 @@ internal static partial class HotCombatEngine
                         scratch,
                         rules.UnlockedCharacterCardPool,
                         handCount,
-                        upgraded: upgrade > 0,
+                        upgraded: GetLiveUpgradeLevel(in s, livePlayIdx, in playedCard) > 0,
                         zeroCostOnly: false);
                 }
                 break;
@@ -1012,7 +1013,7 @@ internal static partial class HotCombatEngine
                 GainPlayedCardBlock(ref s, ref cold, rules, scratch, playOffsetInPlay, playedCard.CardDefId, baseBlk);
                 if (!scratch.NeedsChoice && !IsOverOrEnding(in s) && s.HandCount > 0)
                 {
-                    if (upgrade > 0)
+                    if (GetLiveUpgradeLevel(in s, livePlayIdx, in playedCard) > 0)
                     {
                         if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, playedCard.CardDefId, HotCustomCardId.None, out int idx))
                             return;
@@ -1350,7 +1351,7 @@ internal static partial class HotCombatEngine
                             idx = FindCardIndexByUidAnyPile(in s, shivUids[k]);
                         if (idx < 0)
                             continue;
-                        if (upgrade > 0)
+                        if (GetLiveUpgradeLevel(in s, livePlayIdx, in playedCard) > 0)
                             UpgradeCard(ref s, rules, idx, ref cold);
                         AutoPlayCard(ref s, ref cold, rules, scratch, idx, targetEnemySlot);
                         if (scratch.NeedsChoice)
@@ -1724,7 +1725,8 @@ internal static partial class HotCombatEngine
                     }
                     if (statusCount > 0)
                     {
-                        TransformCardsBatch(ref s, ref cold, rules, scratch, statusIndices[..statusCount], fuelId, upgrade > 0);
+                        TransformCardsBatch(ref s, ref cold, rules, scratch, statusIndices[..statusCount], fuelId,
+                            GetLiveUpgradeLevel(in s, livePlayIdx, in playedCard) > 0);
                         if (scratch.NeedsChoice)
                             return;
                     }
@@ -1756,7 +1758,7 @@ internal static partial class HotCombatEngine
                 ChannelOrb(ref s, ref cold, rules, scratch, HotOrbId.Dark);
                 if (!scratch.NeedsChoice)
                 {
-                    int triggers = upgrade > 0 ? 2 : 1;
+                    int triggers = GetLiveUpgradeLevel(in s, livePlayIdx, in playedCard) > 0 ? 2 : 1;
                     int orbCount = s.OrbCount;
                     for (int o = 0; o < orbCount && o < s.OrbCount; o++)
                     {
@@ -2521,7 +2523,7 @@ internal static partial class HotCombatEngine
                             scratch,
                             rules.UnlockedCharacterCardPool,
                             genCount,
-                            upgraded: upgrade > 0,
+                            upgraded: GetLiveUpgradeLevel(in s, livePlayIdx, in playedCard) > 0,
                             zeroCostOnly: true);
                     }
                 }
@@ -3816,6 +3818,13 @@ internal static partial class HotCombatEngine
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static int GetNamedVarInt(in HotCard card, HotCardDef def, string name, int fallback)
         => (int)Math.Clamp(Math.Truncate(GetNamedVarDecimal(in card, def, name, fallback)), int.MinValue, int.MaxValue);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static byte GetLiveUpgradeLevel(in CombatHotState s, int hintIdx, in HotCard playedCard)
+    {
+        int idx = RefreshCardIdxByUid(in s, hintIdx, playedCard.CardUid);
+        return idx >= 0 ? s.Cards[idx].UpgradeLevel : playedCard.UpgradeLevel;
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int GetLiveNamedVarInt(
