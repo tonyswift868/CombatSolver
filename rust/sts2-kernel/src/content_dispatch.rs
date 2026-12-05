@@ -287,6 +287,15 @@ pub struct CardPlayContext {
     pub star_value: i32,
 }
 
+impl CardPlayContext {
+    /// Read the played instance after hooks that can change its upgrade.
+    pub fn is_upgraded(&self, state: &BattleState) -> Result<bool, KernelError> {
+        state.card(self.card).map(|card| card.upgrade_level > 0).ok_or_else(|| {
+            KernelError::InvalidState(format!("Missing played card handle {}", self.card.0))
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AttackContextInfo {
     pub attack_id: u64,

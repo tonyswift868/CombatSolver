@@ -1147,12 +1147,12 @@ pub fn on_play(
         }
         CardId::PrimalForce => {
             let hand: SmallVec<[CardHandle; 16]> = SmallVec::from_slice(&state.player.hand);
-            let upg_level = if upg { 1 } else { 0 };
             for h in hand {
                 if state.card(h).is_none() {
                     continue;
                 }
                 if content.card_resolved_type(state, h)? == CardType::Attack {
+                    let upg_level = i32::from(ctx.is_upgraded(state)?);
                     let _ = card_cmd::transform_with_upgrade(
                         state,
                         content,
