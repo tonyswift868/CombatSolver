@@ -328,7 +328,10 @@ fn play_cards_core(
 
         let target_type = content.card_resolved_target_type(state, card_handle)?;
 
-        let target = if matches!(target_type, TargetType::AnyEnemy | TargetType::AnyAlly)
+        // A supplied enemy stays the target even if an earlier autoplay killed it.
+        let target = if target_type == TargetType::AnyEnemy && fixed_target.is_some() {
+            fixed_target
+        } else if matches!(target_type, TargetType::AnyEnemy | TargetType::AnyAlly)
             || (target_type == TargetType::AnyPlayer
                 && spend_resources
                 && fixed_target.is_some())

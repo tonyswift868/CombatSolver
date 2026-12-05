@@ -163,6 +163,7 @@ fn create_shivs_in_hand(
 }
 
 const AFTER_DISCARD: u8 = 2;
+const KNIFE_TRAP_NEXT_SHIV: u8 = 3;
 const SELECT_ONE_DISCARD: u8 = 3;
 const SELECT_TWO_DISCARDS: u8 = 4;
 const AFTER_DRAW: u8 = 5;
@@ -628,7 +629,6 @@ pub fn on_play(
             Ok(CardPlayOutcome::default())
         }
         CardId::KnifeTrap => {
-            let target = require_target(ctx, "KnifeTrap")?;
             let shivs: SmallVec<[CardHandle; 8]> = state
                 .player
                 .exhaust
@@ -642,15 +642,7 @@ pub fn on_play(
                     })
                 })
                 .collect();
-            if upg {
-                for &shiv_h in &shivs {
-                    card_cmd::upgrade(state, content, shiv_h)?;
-                }
-            }
-            if !shivs.is_empty() {
-                autoplay::from_cards(state, content, &shivs, Some(target), false)?;
-            }
-            Ok(CardPlayOutcome::default())
+            replay_knife_trap_shivs(state, content, ctx, &shivs)
         }
         CardId::LeadingStrike => {
             let target = require_target(ctx, "LeadingStrike")?;
@@ -1105,6 +1097,7 @@ pub fn on_play_resume(
             create_shivs_from_played_card(state, content, owner, selected.len(), ctx.card)?;
             Ok(CardPlayOutcome::default())
         }
+        CardId::KnifeTrap => replay_knife_trap_shivs(state, content, ctx, selected),
         CardId::ShadowStep => {
             power::apply(state, content, PowerId::ShadowStepPower, owner, Dec::ONE, Some(owner), Some(ctx.card))?;
             Ok(CardPlayOutcome::default())
@@ -1124,6 +1117,31 @@ pub fn on_play_resume(
             card.id.model_id_str().to_owned(),
         )),
     }
+}
+
+fn replay_knife_trap_shivs(
+    state: &mut BattleState,
+    content: &dyn ContentDispatcher,
+    ctx: &CardPlayContext,
+    shivs: &[CardHandle],
+) -> Result<CardPlayOutcome, KernelError> {
+    let target = require_target(ctx, "KnifeTrap")?;
+    for (i, shiv) in shivs.iter().enumerate() {
+        if hooks::is_over_or_ending_checked(state, content)? {
+            break;
+        }
+        if ctx.is_upgraded(state)? {
+            card_cmd::upgrade(state, content, *shiv)?;
+        }
+        autoplay::from_cards(state, content, std::slice::from_ref(shiv), Some(target), false)?;
+        if state.pending.is_some() && i + 1 < shivs.len() {
+            return Ok(CardPlayOutcome::resume_after_child_with_cards(
+                KNIFE_TRAP_NEXT_SHIV,
+                shivs[i + 1..].to_vec(),
+            ));
+        }
+    }
+    Ok(CardPlayOutcome::default())
 }
 
 fn create_shivs_from_played_card(
