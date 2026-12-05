@@ -5487,6 +5487,7 @@ fn dispatch_hook_cold(
                             if p.amount > 0 && deck_version.is_some() {
                                 state.player.counters.show_off_rewards += p.amount;
                                 state.player.counters.show_off_growth_events += 1;
+                                state.semantic_history.record_growth(sts2_kernel::GrowthSource::ShowOff);
                             }
                         }
                         let _ = power::remove_by_handle(state, content, creature, p.handle)?;

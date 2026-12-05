@@ -1971,6 +1971,7 @@ pub enum GrowthSource {
     Goopy,
     ForbiddenGrimoire,
     MadScience,
+    ShowOff,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
@@ -1986,6 +1987,8 @@ pub struct GrowthCounters {
     pub goopy: i32,
     pub forbidden_grimoire: i32,
     pub mad_science: i32,
+    #[serde(default)]
+    pub show_off: i32,
 }
 
 impl GrowthCounters {
@@ -2001,6 +2004,7 @@ impl GrowthCounters {
             .saturating_add(self.goopy)
             .saturating_add(self.forbidden_grimoire)
             .saturating_add(self.mad_science)
+            .saturating_add(self.show_off)
     }
 
     #[inline(always)]
@@ -2014,7 +2018,8 @@ impl GrowthCounters {
             | self.the_scythe
             | self.goopy
             | self.forbidden_grimoire
-            | self.mad_science)
+            | self.mad_science
+            | self.show_off)
             == 0
     }
 
@@ -2031,6 +2036,7 @@ impl GrowthCounters {
             .saturating_add(self.goopy.saturating_mul(rewards.goopy))
             .saturating_add(self.forbidden_grimoire.saturating_mul(rewards.forbidden_grimoire))
             .saturating_add(self.mad_science.saturating_mul(rewards.mad_science))
+            .saturating_add(self.show_off.saturating_mul(rewards.show_off))
     }
 
     #[inline]
@@ -2045,6 +2051,7 @@ impl GrowthCounters {
             && self.goopy >= required.goopy
             && self.forbidden_grimoire >= required.forbidden_grimoire
             && self.mad_science >= required.mad_science
+            && self.show_off >= required.show_off
     }
 
     #[inline]
@@ -2060,6 +2067,7 @@ impl GrowthCounters {
             GrowthSource::Goopy => self.goopy,
             GrowthSource::ForbiddenGrimoire => self.forbidden_grimoire,
             GrowthSource::MadScience => self.mad_science,
+            GrowthSource::ShowOff => self.show_off,
         }
     }
 
@@ -2080,6 +2088,7 @@ impl GrowthCounters {
                 self.forbidden_grimoire = self.forbidden_grimoire.saturating_add(1)
             }
             GrowthSource::MadScience => self.mad_science = self.mad_science.saturating_add(1),
+            GrowthSource::ShowOff => self.show_off = self.show_off.saturating_add(1),
         }
     }
 }

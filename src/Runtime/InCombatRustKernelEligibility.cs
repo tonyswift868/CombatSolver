@@ -246,13 +246,12 @@ internal static class InCombatRustKernelEligibility
                 "TranspositionPruningDisabledMask is not supported by Rust combat kernel.");
         }
 
-        GrowthValues growth = searchPolicy.GrowthBudgets;
-        Dictionary<string, int>? extras = growth.Extras.ToDictionary();
-        if (growth.ShowOff != 0 || (extras is not null && extras.Values.Any(static v => v != 0)))
+        Dictionary<string, int>? extras = searchPolicy.GrowthBudgets.Extras.ToDictionary();
+        if (extras is not null && extras.Values.Any(static v => v != 0))
         {
             return RustKernelEligibilityResult.Ineligible(
                 "policy_unsupported",
-                "ShowOff or third-party GrowthBudgets are nonzero and not supported by Rust combat kernel.");
+                "Third-party GrowthBudgets are nonzero and not supported by Rust combat kernel.");
         }
 
         if (searchPolicy.TheftPolicy is not null)

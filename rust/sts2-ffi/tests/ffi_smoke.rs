@@ -642,7 +642,7 @@ fn ffi_host_v1_full_policy_v2_and_fail_closed_validation() {
         "growthBudgets": {
             "handOfGreed": 10, "theHunt": 0, "feed": 0, "royalties": 0,
             "alchemize": 0, "geneticAlgorithm": 0, "theScythe": 0,
-            "goopy": 0, "forbiddenGrimoire": 0, "madScience": 0, "showOff": 0,
+            "goopy": 0, "forbiddenGrimoire": 0, "madScience": 0, "showOff": 15,
             "thirdParty": null
         },
         "brightestFlameMaxHpLossLimit": 4,
@@ -719,9 +719,9 @@ fn ffi_host_v1_full_policy_v2_and_fail_closed_validation() {
     assert_eq!(resp_relic.outcome, "CapabilityMiss");
     assert_eq!(resp_relic.failure_code.as_deref(), Some("policy_unsupported"));
 
-    // 4. Non-zero showOff budget triggers CapabilityMiss("policy_unsupported").
+    // 4. Negative showOff budget triggers CapabilityMiss("policy_unsupported").
     let mut bad_showoff = full_policy.clone();
-    bad_showoff["growthBudgets"]["showOff"] = serde_json::json!(15);
+    bad_showoff["growthBudgets"]["showOff"] = serde_json::json!(-1);
     let resp_showoff = call_host_v1(&build_host_request_json_with_policy_override(
         live_val.clone(),
         "Smart",
