@@ -175,9 +175,11 @@ internal sealed class RustLockstepOracle : IDisposable
         _paidUses += paidUses;
     }
 
+    public RustKernelLiveStateDto LastState => _state;
+
     public void CompareAfter(
         CombatState combat, HotCombatOutcome liveOutcome, in CombatHotState hot,
-        IReadOnlyList<LockstepChoicePrompt> nativePrompts, int step)
+        IReadOnlyList<LockstepChoicePrompt> nativePrompts, int step, bool compareManaged = true)
     {
         string label = $"step {step} {_action.Kind}";
         List<IReadOnlyList<int>> choices = [];
@@ -237,6 +239,8 @@ internal sealed class RustLockstepOracle : IDisposable
                 kv => kv.Key.ToString(), kv => RngWords(kv.Value)), _state.PlayerRngs);
         }
         Console.WriteLine($"[ORACLE] {label} Rust matches native; outcome={liveOutcome}; prompts={choices.Count}");
+        if (!compareManaged)
+            return;
         Equal(label, "C# outcome", liveOutcome, hot.TerminalOutcome);
         if (liveOutcome == HotCombatOutcome.Ongoing)
         {

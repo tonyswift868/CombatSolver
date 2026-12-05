@@ -18,6 +18,8 @@ internal static class Program
 
     private static int Main(string[] rawArgs)
     {
+        if (rawArgs is ["--check-hot-rule-parity", string scenario, string rustPath])
+            return HotRuleParityChecks.Run(scenario, rustPath);
         if (rawArgs.Length is 3 or 4 && rawArgs[0] == "--shiv-read-point")
             return ShivReadPoint.Run(rawArgs[1..]);
         if (rawArgs is ["--terminal-shiv-check"])
