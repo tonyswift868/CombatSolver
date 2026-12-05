@@ -37,6 +37,8 @@ internal static class Program
             return PotionRewardChecks.Run(rawArgs[1..]);
         if (rawArgs.Length >= 1 && rawArgs[0] == "--verify-generated-potions")
             return GeneratedPotionChecks.Run(rawArgs[1..]);
+        if (rawArgs is ["--verify-potion-economy", ..])
+            return PotionEconomyChecks.Run(rawArgs[1..]);
         if (rawArgs.Length >= 1 && rawArgs[0] == "--verify-strategy-policies")
             return StrategyPolicyVerifier.Run(rawArgs.Skip(1).ToArray());
         if (rawArgs.Length >= 1 && rawArgs[0] == "--verify-r5-harness")

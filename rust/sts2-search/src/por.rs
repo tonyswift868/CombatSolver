@@ -387,7 +387,7 @@ pub fn is_provable_no_op_potion_use(
     let player_hp = pc.map_or(state.player.current_hp, |c| c.current_hp);
     let player_max_hp = pc.map_or(state.player.max_hp, |c| c.max_hp);
     let player_block = pc.map_or(state.player.block, |c| c.block);
-    match pid {
+    let no_op = match pid {
         PotionId::Fortifier => player_block <= 0,
         PotionId::BloodPotion => player_hp >= player_max_hp && !any_heal_hook,
         PotionId::DropletOfPrecognition => state.player.draw.is_empty(),
@@ -404,7 +404,14 @@ pub fn is_provable_no_op_potion_use(
         }),
         PotionId::EntropicBrew => has_sozu,
         _ => false,
-    }
+    };
+    // An otherwise useless potion can free a slot for a second Alchemize proc.
+    no_op
+        && (has_sozu
+            || !state
+                .cards
+                .iter()
+                .any(|c| !c.removed_from_state && c.id == sts2_types::CardId::Alchemize))
 }
 
 /// Short-circuit check for whether any potion slot can currently be used under this pass policy.

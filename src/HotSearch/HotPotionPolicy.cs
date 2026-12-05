@@ -314,6 +314,10 @@ internal static class HotPotionPolicy
         if (isForced || policy.HasOnPotionUsedRelic)
             return false;
 
+        // Even a potion with no immediate effect can free a slot for a second Alchemize proc.
+        if (!policy.HasSozu && policy.HasAlchemizeInDeck)
+            return false;
+
         HotCustomPotionId id = ResolvePotionId(def);
         return id switch
         {

@@ -1,5 +1,9 @@
 # CombatSolver 测试入口
 
+## 两核药水路线
+
+`--verify-potion-economy <native|managed|rust> <mod-directory> <case>` 在同一个脱机原生根验证 Burst 加炼制药水的终局。用 `burst` 对拍腾槽，用 `keep` 验证收益不足时留药，用 `sozu` 验证无法补槽，用 `force` 和 `free` 核对强制与零价用药。
+
 ## Rust 战斗快照 ABI 2
 
 `cargo test --offline --locked -p sts2-ffi --test ffi_smoke` 覆盖旧快照、显式空序列、层顺序、星费扣除及来源和成长账的精确键与恢复。固定动作对拍通过离线宿主的 `--replay-fuzz <fixture> --rust-oracle <dll>` 复核原生星费、两种免死来源和 Show Off 增长。
