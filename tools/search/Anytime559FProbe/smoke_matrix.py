@@ -38,8 +38,12 @@ CASES = (*CORPORA, "CDQAU33UMPJ6-baseline", "CDQAU33UMPJ6-card")
 EXPIRY = "normal-expiry"
 INCUMBENT = "incumbent-replay"
 SAVED_NATIVE = "B-prime-saved-native"
+KNOWN_INCUMBENT = "B-prime-known-incumbent"
+KNOWN_INCUMBENT_FILE = REPRO559E / "runs/b-continued-defend/continued.rust-response.json"
+KNOWN_INCUMBENT_SHA = "ff438da0f8b5d3f1c7e1aad6be5e8dd267aaf9493a8f7a60943ccd5bf199c36a"
 FIELDS = {"A-prime-disabled": ("A", "Disabled"), "A-prime-force": ("A", "Force"),
-          "B-prime-restricted": ("B", "Disabled"), "B-prime-expanded": ("B", "Force"), SAVED_NATIVE: ("B", "Force")}
+          "B-prime-restricted": ("B", "Disabled"), "B-prime-expanded": ("B", "Force"),
+          SAVED_NATIVE: ("B", "Force"), KNOWN_INCUMBENT: ("B", "Force")}
 ARMS = ("baseline", "A", "C")
 GIB = 1 << 30
 
@@ -174,6 +178,8 @@ def prepare_field(trial, source):
         digest, name = line.split(maxsplit=1)
         relative = Path(name)
         check(relative.parts[:2] in (("roots", "A"), ("roots", "B")) and len(relative.parts) == 3, f"Unexpected 559E asset {name}")
+        if relative == Path("roots/B/settings-b-25.json"):
+            continue
         hashes[name] = checked_hash(REPRO559E / relative, digest)
         target = asset_root / relative
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -181,6 +187,8 @@ def prepare_field(trial, source):
         checked_hash(target, digest)
     check(len(hashes) == 8, "559E manifest must pin two routes, settings and a comparison stamp for each root.")
     shutil.copyfile(manifest, asset_root / manifest.name)
+    checked_hash(KNOWN_INCUMBENT_FILE, KNOWN_INCUMBENT_SHA)
+    shutil.copyfile(KNOWN_INCUMBENT_FILE, asset_root / "B-known-incumbent.json")
     with ZipFile(trial / "source.zip") as archive:
         prefix = "tools/search/OfflineSearchHarness/"
         for member in archive.namelist():
@@ -193,6 +201,7 @@ def prepare_field(trial, source):
     stashed = trial / "field-source/Attribution559E.cs"
     shutil.copyfile(source, original)
     original_text = original.read_text(encoding="utf-8-sig")
+    original_text = replace_once(original_text, 'args[4] != "audit-cs"', 'args[4] is not ("audit-cs" or "known-incumbent")')
     # Keep the native root reconstruction from 559E and replace its experiment dispatch.
     first = original_text.index('        if (args[4] == "candidate")')
     last = original_text.index("        ModRuntime.FlushDiagnostics();", first)
@@ -200,6 +209,8 @@ def prepare_field(trial, source):
         SmokeSearch.Install(typeof(HotSearchCoordinator).Assembly);
         SolverResult? archived = isB && args[6] == "Force"
             ? SolvedRouteCache.DeserializeRoute(File.ReadAllBytes(args[0]), root.Forecast) : null;
+        if (args[4] == "known-incumbent")
+            archived = SmokeCorpora.ReadKnownIncumbent(args[7], root, names, damage, CapturePolicy(SolverPotionDirective.Disabled));
         if (args[4] == "saved-native")
         {
             if (archived?.ProjectedBattleHpLost != 15)
@@ -224,7 +235,7 @@ def prepare_field(trial, source):
     for name in ("SmokeCorpora.cs", "SmokeSearch.cs"):
         shutil.copyfile(PROBE / name, trial / "field-source" / name)
     data = {"source_559E": str(source), "source_sha256": sha(original), "runner_sha256": sha(stashed),
-            "manifest_sha256": sha(manifest), "asset_sha256": hashes}
+            "manifest_sha256": sha(manifest), "asset_sha256": hashes, "known_incumbent_sha256": KNOWN_INCUMBENT_SHA}
     (trial / "field-prepared.json").write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
@@ -274,7 +285,9 @@ def row(folder):
         return {**common, "valid": completed and not mismatch and canonical["matches"] and native.get("won") is True
                 and native.get("damage") == 15, "canonical": canonical, "native": native, "native_failure": failure}
     main_stops = [item for item in diagnostics if item["message"].startswith("ANYTIME_MAIN_STOP")]
-    deadline_ms = 1 if case == EXPIRY else 30000 if case == "boss" or case in FIELDS else 5000
+    typed_deadline_ms = 30000 if case == "boss" or case.startswith("A-prime-") else 5000
+    deadline_ms = min(typed_deadline_ms, (start.get("max_seconds") or 30) * 1000,
+                      start.get("budget_ms") or typed_deadline_ms)
     arm_confirmed = bool(widths) and len(main_stops) == (0 if arm == "baseline" else 1) \
         and (arm == "baseline" or f"deadline_ms={deadline_ms}" in main_stops[0]["message"].split()) \
         and (arm != "C" or widths[0] == 640)
@@ -287,6 +300,10 @@ def row(folder):
             ends = [item["elapsed_ms"] for item in rescue if item["message"].startswith("ANYTIME_SURVIVAL_END")]
             work_confirmed = work_confirmed and "reason=deadline" in main_stops[0]["message"].split() \
                 and len(starts) == 1 and len(ends) == 1 and main_stops[0]["elapsed_ms"] <= starts[0] <= ends[0]
+    saved_candidate = next((item["data"] for item in events if item["kind"] == "saved_candidate"), None)
+    if case == KNOWN_INCUMBENT:
+        work_confirmed = work_confirmed and arm == "A" and bool(saved_candidate) and saved_candidate["accepted"] \
+            and saved_candidate["verified_damage"] == 26 and native.get("won") is True and native.get("damage") == 26
     valid = completed and bool(native) and not mismatch and end.get("passes") == len(passes) and work_confirmed \
         and (canonical is None or canonical["matches"])
     return {**common, "valid": valid,
@@ -297,7 +314,7 @@ def row(folder):
                 "defeat" if native.get("complete") else "unresolved" if native else None),
             "boundary": end.get("boundary"), "pass_widths": widths, "pass_stop_counts": dict(Counter(p["boundary"] for p in passes)),
             "rescue_events": rescue, "main_stop_events": main_stops, "canonical": canonical,
-            "saved_candidate": next((item["data"] for item in events if item["kind"] == "saved_candidate"), None)}
+            "saved_candidate": saved_candidate}
 
 
 def run_cell(trial, case, arm, args):
@@ -346,6 +363,12 @@ def run_cell(trial, case, arm, args):
                  for path in (route1, route2, settings, root / "ComparisonRootState.txt")}
         artifact = trial / "field-bin/OfflineSearchHarness.dll"
         command_args = [route1, route2, settings, folder, "saved-native" if case == SAVED_NATIVE else "cs", "ProgressionFirst", mode]
+        if case == KNOWN_INCUMBENT:
+            check(arm == "A", "The original incumbent has a candidate-only positive control.")
+            route = trial / "field-inputs/B-known-incumbent.json"
+            files[route.name] = checked_hash(route, KNOWN_INCUMBENT_SHA)
+            command_args[4] = "known-incumbent"
+            command_args.append(route)
     elif case in CORPORA or case == EXPIRY:
         case_id = CORPORA["normal" if case == EXPIRY else case]
         if case == EXPIRY:
@@ -432,6 +455,8 @@ def main():
     parser.add_argument("--resume", action="store_true", help="Run unscheduled cells and return any preserved failed cells as failures.")
     args = parser.parse_args()
     trial = args.trial.resolve()
+    if args.mode == "summarize":
+        return int(summarize(trial, args.out or trial / "summary.json"))
     check(SCRATCH.resolve() in trial.parents, f"Trial must live under {SCRATCH}")
     if args.mode == "prepare":
         prepare(trial)
@@ -439,8 +464,6 @@ def main():
     if args.mode == "prepare-field":
         prepare_field(trial, args.field_source)
         return 0
-    if args.mode == "summarize":
-        return int(summarize(trial, args.out or trial / "summary.json"))
     cases, arms = args.case or CASES, args.arm or ARMS
     if EXPIRY in cases:
         check(set(arms) <= {"baseline", "A"}, "Expiry diagnostic supports baseline and A only.")

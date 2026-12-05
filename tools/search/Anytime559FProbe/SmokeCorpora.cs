@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Text.Json;
 using CombatSolver;
 using CombatSolver.HotKernel;
 using CombatSolver.HotSearch;
@@ -33,6 +34,18 @@ internal static class SmokeCorpora
         .GetMethod("TryReplay", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)!;
 
     private static SolverResult? ReplayedResult(object?[] args) => (SolverResult?)args[^1]?.GetType().GetProperty("Result")!.GetValue(args[^1]);
+
+    internal static SolverResult ReadKnownIncumbent(string path, CombatRootSnapshot root, SolverDisplayNames names,
+        BattleDamageSnapshot damage, SearchPolicySnapshot restrictedPolicy)
+    {
+        var trace = JsonSerializer.Deserialize<RustKernelResponseDto>(File.ReadAllText(path), RustKernelAbi.JsonOptions)?.Result
+            ?? throw new InvalidDataException("Missing actions for the known B-prime victory.");
+        if (!InCombatRustKernelResultMaterializer.TryMaterialize(root, names, damage, restrictedPolicy, trace,
+                1, TimeSpan.Zero, out SolverResult? result, out string? code, out string? detail)
+            || result is not { CombatEndedTurn: not null, ProjectedBattleHpLost: 26 })
+            throw new InvalidDataException($"Known B-prime victory no longer verifies: {code} {detail}");
+        return result;
+    }
 
     internal static void VerifyIncumbent(CombatRootSnapshot root, SolverDisplayNames names, BattleDamageSnapshot damage,
         SearchPolicySnapshot policy, SolverResult result)

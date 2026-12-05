@@ -35,7 +35,7 @@ internal static class IncumbentReplayChecks
         Verify("force-original-slots", [Block, Dexterity], result: VerifyForce);
         Verify("disabled-original-step", [Block, Dexterity], result: VerifyDisabled);
         Verify("force-kills-prior-target", [Fire], result: VerifyDeadTarget);
-        Verify("generated-slot-does-not-satisfy-force", [Block], result: VerifyGenerated, generated: true);
+        Verify("generated-slot-does-not-satisfy-force", [], result: VerifyGenerated, generated: true);
         return 0;
 
         void Verify(
@@ -55,15 +55,23 @@ internal static class IncumbentReplayChecks
                     ActIndex = 2,
                     ClearStarterDeck = true,
                     ClearStarterRelics = true,
-                    Cards = [new("STRIKE_SILENT")],
-                    PotionSlotCount = potions.Length,
+                    Cards = generated ? [new("ALCHEMIZE"), new("STRIKE_SILENT")] : [new("STRIKE_SILENT")],
+                    PotionSlotCount = generated ? 1 : potions.Length,
                     Potions = potions,
                 });
                 combat.Enemies.Single(enemy => enemy.IsAlive).SetCurrentHpInternal(1);
                 CapturedHotRoot? prebuilt = null;
+                string? generatedPotion = null;
                 if (generated)
                 {
-                    // Native capture treats carried potions as a new root. Supply in-combat provenance explicitly.
+                    var player = LocalContext.GetMe(combat)!;
+                    Require(player.GetPotionAtSlotIndex(0) is null, "Generated potion slot must start empty.");
+                    var alchemize = player.PlayerCombatState!.Hand.Cards.Single(card => card.Id.Entry == "ALCHEMIZE");
+                    Require(RealCombatDriver.RunRealCombatAction(loop, combat, RealCombatAction.PlayCard(alchemize, null))
+                        == HotCombatOutcome.Ongoing, "Native Alchemize must leave combat in progress.");
+                    generatedPotion = player.GetPotionAtSlotIndex(0)?.Id.Entry;
+                    Require(generatedPotion is not null, "Native Alchemize did not fill slot zero.");
+                    // Native capture treats carried potions as a new root. Keep the provenance just witnessed.
                     CapturedHotRoot captured = CombatRootSnapshot.CaptureHotRoot(combat);
                     CombatHotState state = captured.HotRoot.RootState;
                     state.CombatGeneratedPotionMask = 1;
@@ -83,9 +91,11 @@ internal static class IncumbentReplayChecks
                     FixedBudget = true,
                     BudgetOverrideMilliseconds = options.BudgetMilliseconds,
                 };
-                var fixture = new Fixture(root, SolverDisplayNames.Capture(combat), BattleDamageTracker.Observe(combat), policy);
+                var fixture = new Fixture(root, SolverDisplayNames.Capture(combat), BattleDamageTracker.Observe(combat), policy, generatedPotion);
                 SolverResult verified = result(fixture);
                 ExecuteNatively(loop, combat, verified);
+                if (generatedPotion is not null)
+                    Console.WriteLine($"NATIVE_ALCHEMIZE slot=0 potion={generatedPotion}");
                 Console.WriteLine($"PASS incumbent replay {label} hp_lost={verified.ProjectedBattleHpLost} actions={verified.BestNode.ActionCount} potions={verified.ExplicitPotionCount}");
             }
             finally
@@ -147,7 +157,7 @@ internal static class IncumbentReplayChecks
         Require(prior.BestNode.Actions.Any(action => action.Kind == PlanActionKind.UsePotion && action.PotionSlot == 0),
             "Fixture must establish a prior win that uses the generated potion.");
         SearchPolicySnapshot policy = fixture.PolicyWith(SolverPotionPolicy.Smart,
-            new PotionSlotDirective(0, Block, SolverPotionDirective.Force));
+            new PotionSlotDirective(0, fixture.GeneratedPotion!, SolverPotionDirective.Force));
         Require(!fixture.Replay(policy, prior, out _),
             "A generated potion satisfied an original-slot Force directive.");
         return prior;
@@ -180,7 +190,8 @@ internal static class IncumbentReplayChecks
             throw new InvalidOperationException(message);
     }
 
-    private sealed record Fixture(CombatRootSnapshot Root, SolverDisplayNames Names, BattleDamageSnapshot Damage, SearchPolicySnapshot Policy)
+    private sealed record Fixture(CombatRootSnapshot Root, SolverDisplayNames Names, BattleDamageSnapshot Damage, SearchPolicySnapshot Policy,
+        string? GeneratedPotion)
     {
         public SearchPolicySnapshot PolicyWith(SolverPotionPolicy mode, params PotionSlotDirective[] directives)
             => Policy with { PotionPolicy = mode, PotionStrategy = new PotionStrategySnapshot(mode, directives) };
