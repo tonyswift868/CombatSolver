@@ -700,7 +700,7 @@ pub fn on_play(
 
         CardId::Darkness => {
             orb::channel(state, content, OrbId::DarkOrb)?;
-            let trigger_count = if upg { 2 } else { 1 };
+            let trigger_count = if ctx.is_upgraded(state)? { 2 } else { 1 };
             let orb_count = state.player.orbs.len();
             for idx in 0..orb_count {
                 if state.player.orbs.get(idx).is_some_and(|o| o.id == OrbId::DarkOrb) {
