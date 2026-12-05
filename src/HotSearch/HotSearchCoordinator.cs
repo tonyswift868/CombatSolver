@@ -1201,10 +1201,7 @@ internal static class HotSearchCoordinator
                         continue;
                     }
                     if (wideningNodeLimited)
-                    {
                         lastLimit = "node_limit";
-                        break;
-                    }
 
                     SolverSearchProfile nextProfile = WidenChoiceLimits(wideningProfile, wideningTruncations);
                     // A private Phase A slice can end while the main clock still has time.
