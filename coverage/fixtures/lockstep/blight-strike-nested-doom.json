@@ -1,0 +1,50 @@
+{
+  "Scenario": {
+    "Tag": "blight-nested-native",
+    "Setup": {
+      "CharacterId": "NECROBINDER",
+      "EncounterId": "WATERFALL_GIANT_BOSS",
+      "Seed": "A591",
+      "ClearStarterRelics": true,
+      "InitialPowers": [
+        {
+          "PowerId": "REAPER_FORM_POWER",
+          "Amount": 1,
+          "OnPlayer": true
+        },
+        {
+          "PowerId": "SLEIGHT_OF_FLESH_POWER",
+          "Amount": 13,
+          "OnPlayer": true
+        },
+        {
+          "PowerId": "DOOM_POWER",
+          "Amount": 37,
+          "OnPlayer": false,
+          "EnemyIndex": 0
+        }
+      ]
+    },
+    "FirstEnemyHp": 150,
+    "OpeningPiles": {
+      "Hand": [
+        {
+          "CardId": "BLIGHT_STRIKE",
+          "UpgradeLevel": 1
+        }
+      ],
+      "Discard": []
+    }
+  },
+  "Steps": [
+    {
+      "StepIndex": 0,
+      "Turn": 1,
+      "Kind": "PlayCard",
+      "SlotOrHandIdx": 0,
+      "TargetEnemySlot": 0,
+      "EntityId": "BLIGHT_STRIKE",
+      "Choices": []
+    }
+  ]
+}
