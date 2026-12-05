@@ -895,7 +895,6 @@ internal sealed class NativeChoiceSurfaceLock(
 internal static class NativeChoiceSurface
 {
     private const long SurfaceTimeoutMilliseconds = 30_000;
-    private const ulong ChooseCardMinimumOpenMilliseconds = 350;
     private const ulong OtherSurfaceMinimumOpenMilliseconds = 250;
     private const ulong MultiSelectStepMilliseconds = 150;
     private static readonly FieldInfo ChooseCardOptionsField = AccessTools.Field(typeof(NChooseACardSelectionScreen), "_cards")
@@ -1041,7 +1040,7 @@ internal static class NativeChoiceSurface
                 || !ReferenceEquals(current, screen))
                 throw new NativeChoiceSurfaceMismatchException("原生三选一页面在计划提交前发生变化。");
             ulong openedAt = (ulong)ChooseCardOpenedTicksField.GetValue(screen)!;
-            if (Time.GetTicksMsec() - openedAt > ChooseCardMinimumOpenMilliseconds)
+            if (NativeChoiceGuards.HasChooseCardOpenGateElapsed(openedAt, Time.GetTicksMsec()))
                 break;
             if (System.Environment.TickCount64 - started >= SurfaceTimeoutMilliseconds)
                 throw new NativeChoiceSurfaceTimeoutException("原生三选一页面在 30 秒内仍未完成开启。");
@@ -1164,7 +1163,10 @@ internal static class NativeChoiceSurface
         }
         foreach (CardModel card in selected)
         {
-            NCardHolder holder = hand.GetCardHolder(card)
+            NCardHolder holder = await NativeChoiceGuards.FindHandHolderAsync(
+                () => ValueTask.FromResult(hand.GetCardHolder(card)),
+                async () => await host.ToSignal(host.GetTree(), SceneTree.SignalName.ProcessFrame),
+                System.Environment.TickCount64, token)
                 ?? throw new NativeChoicePlanMismatchException(
                     $"原生手牌选择没有 {card.Id.Entry} 的卡牌节点。");
             holder.EmitSignal(NCardHolder.SignalName.Pressed, holder);
