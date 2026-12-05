@@ -832,17 +832,13 @@ internal static class HotRegentNecro
                 if ((uint)targetEnemySlot < (uint)s.EnemyCount)
                 {
                     byte targetSlot = (byte)(3 + targetEnemySlot);
-                    int hpBefore = s.Enemies[targetEnemySlot].Vital.CurrentHp;
-                    int blkBefore = s.Enemies[targetEnemySlot].Vital.Block;
                     int dmg = def.GetDamage(card.UpgradeLevel, card.Var0Delta);
-                    ExecutePlayedCardSingleAttack(ref s, ref cold, rules, scratch, card.CardUid, cardDefId, targetEnemySlot, dmg, hits: 1);
-                    int unblocked = HotCombatEngine.t_lastAttackUnblockedDamage;
+                    // Doom counts this attack's damage, not HP lost to nested damage hooks.
+                    int totalDealt = ExecutePlayedCardSingleAttack(ref s, ref cold, rules, scratch,
+                        card.CardUid, cardDefId, targetEnemySlot, dmg);
                     if (scratch.NeedsChoice)
                         return PauseForChoice(in s, out result);
 
-                    int blockedUsed = Math.Max(0, blkBefore - s.Enemies[targetEnemySlot].Vital.Block);
-                    int hpLost = Math.Max(0, hpBefore - s.Enemies[targetEnemySlot].Vital.CurrentHp);
-                    int totalDealt = Math.Max(unblocked, hpLost) + blockedUsed;
                     if (totalDealt > 0 && (s.Enemies[targetEnemySlot].Vital.Flags & HotCreatureFlags.Alive) != 0)
                         HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, targetSlot, 0, HotPowerId.DoomPower, totalDealt, isCardSource: true);
                 }
@@ -2765,7 +2761,7 @@ internal static class HotRegentNecro
         return fallback;
     }
 
-    private static void ExecutePlayedCardSingleAttack(
+    private static int ExecutePlayedCardSingleAttack(
         ref CombatHotState s,
         ref HotColdSidecar? cold,
         HotRules rules,
@@ -2777,9 +2773,9 @@ internal static class HotRegentNecro
         int hits = 1)
     {
         if ((uint)targetEnemySlot >= (uint)s.EnemyCount)
-            return;
+            return 0;
         int playIdx = HotCombatEngine.FindCardIndexByUid(in s, HotPileKind.Play, cardUid);
-        HotCombatEngine.ExecuteDealerSingleTargetAttack(
+        return HotCombatEngine.ExecuteDealerSingleTargetAttack(
             ref s, ref cold, rules, scratch,
             dealerSlot: 0, cardIdx: playIdx, cardDefId: cardDefId,
             targetEnemySlot: targetEnemySlot, baseDamage: dmg, hits: hits, powered: true);

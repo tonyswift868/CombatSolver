@@ -274,10 +274,27 @@ internal static partial class HotCombatEngine
         ushort cardDefId,
         bool deferKill = false,
         bool capOnlyModifiers = false)
+        => DealDamageHit(ref s, ref cold, rules, scratch, dealerSlot, targetSlot, baseDamage,
+            isPoweredAttack, isUnblockable, cardIdx, cardDefId, deferKill, capOnlyModifiers).Unblocked;
+
+    private static HotDamageResult DealDamageHit(
+        ref CombatHotState s,
+        ref HotColdSidecar? cold,
+        HotRules rules,
+        HotExecScratch scratch,
+        byte dealerSlot,
+        byte targetSlot,
+        int baseDamage,
+        bool isPoweredAttack,
+        bool isUnblockable,
+        int cardIdx,
+        ushort cardDefId,
+        bool deferKill,
+        bool capOnlyModifiers)
     {
         t_lastHitTotalPlusOverkill = 0;
         if (!CanDealDamage(ref s, dealerSlot))
-            return 0;
+            return default;
 
         HotDamageSource source = new(dealerSlot, cardIdx, cardDefId, GetDamageCardUid(in s, cardIdx),
             isPoweredAttack, isUnblockable, capOnlyModifiers);
@@ -286,13 +303,13 @@ internal static partial class HotCombatEngine
         if (count == 0)
         {
             t_lastHitTotalPlusOverkill = 0;
-            return 0;
+            return default;
         }
 
         FinishDamageHit(ref s, ref cold, rules, scratch, in source, results[..count], deferKill);
         HotDamageResult original = results[0];
         t_lastHitTotalPlusOverkill = original.Blocked + original.Unblocked + original.Overkill;
-        return original.Unblocked;
+        return original;
     }
 
     private readonly record struct HotDamageSource(
@@ -805,7 +822,7 @@ internal static partial class HotCombatEngine
         s.ActiveHookMask = RecomputeActiveHookMask(in s, rules);
     }
 
-    internal static void ExecuteDealerSingleTargetAttack(
+    internal static int ExecuteDealerSingleTargetAttack(
         ref CombatHotState s,
         ref HotColdSidecar? cold,
         HotRules rules,
@@ -821,11 +838,11 @@ internal static partial class HotCombatEngine
         t_lastAttackUnblockedDamage = 0;
         t_lastAttackTotalPlusOverkill = 0;
         if (IsOverOrEnding(in s) || (uint)targetEnemySlot >= (uint)s.EnemyCount)
-            return;
+            return 0;
         if (dealerSlot == 0 && (s.Player.Flags & HotCreatureFlags.Alive) == 0)
-            return;
+            return 0;
         if (dealerSlot == 1 && ((s.CombatFlags & HotCombatFlags.HasOsty) == 0 || (s.Osty.Flags & HotCreatureFlags.Alive) == 0))
-            return;
+            return 0;
         if (cardDefId == 0 && cardIdx >= 0 && cardIdx < s.TotalCardCount)
             cardDefId = s.Cards[cardIdx].CardDefId;
         ushort cardUid = (uint)cardIdx < (uint)s.TotalCardCount ? s.Cards[cardIdx].CardUid : (ushort)0;
@@ -835,6 +852,7 @@ internal static partial class HotCombatEngine
         hits = ApplyModifyAttackHitCount(rules, cardDefId, hits);
         byte targetCreatureSlot = (byte)(3 + targetEnemySlot);
 
+        int totalDamage = 0;
         int totalUnblocked = 0;
         int totalPlusOverkill = 0;
         HotAttackCommandScope scope = EnterAttackCommand(scratch, dealerSlot);
@@ -855,7 +873,11 @@ internal static partial class HotCombatEngine
                 if (dealerSlot == 1 && (s.Osty.Flags & HotCreatureFlags.Alive) == 0)
                     break;
                 cardIdx = RefreshCardIdxByUid(in s, cardIdx, cardUid);
-                totalUnblocked += DealDamageInternal(ref s, ref cold, rules, scratch, dealerSlot, targetCreatureSlot, baseDamage, isPoweredAttack: powered, isUnblockable: false, cardIdx: cardIdx, cardDefId: cardDefId);
+                HotDamageResult hit = DealDamageHit(ref s, ref cold, rules, scratch, dealerSlot,
+                    targetCreatureSlot, baseDamage, powered, isUnblockable: false, cardIdx, cardDefId,
+                    deferKill: false, capOnlyModifiers: false);
+                totalDamage += hit.Blocked + hit.Unblocked;
+                totalUnblocked += hit.Unblocked;
                 totalPlusOverkill += t_lastHitTotalPlusOverkill;
             }
             scratch.AttackActive = false;
@@ -873,6 +895,7 @@ internal static partial class HotCombatEngine
         }
         t_lastAttackUnblockedDamage = totalUnblocked;
         t_lastAttackTotalPlusOverkill = totalPlusOverkill;
+        return totalDamage;
     }
 
     internal static void ExecuteDealerAllEnemiesAttack(
