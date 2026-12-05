@@ -1003,6 +1003,35 @@ fn assert_attack_waits_for_gremlin_horn(id: CardId, first_hp: i32, final_hp: i32
 }
 
 #[test]
+fn knife_trap_rereads_dampen_between_shivs_without_retargeting() {
+    let (mut state, hand, enemies) = build_combat(
+        &[CardId::KnifeTrap, CardId::Shiv, CardId::Shiv], &[], &[3, 15], 2,
+    );
+    let [trap, first, second] = hand[..] else { unreachable!() };
+    let caster = enemies[0];
+    let player = state.player.creature_handle;
+    upgrade_card(&mut state, trap);
+    for shiv in [first, second] {
+        card_pile::add_sync(&mut state, shiv, PileType::Exhaust, sts2_types::CardPilePosition::Bottom);
+    }
+    let slot = power::apply(
+        &mut state, &Sts2Content, PowerId::DampenPower, player, Dec::ONE, Some(caster), None,
+    ).unwrap().unwrap();
+    let dampen = state.creature(player).unwrap().powers[slot].handle;
+    sts2_content::powers::batch_a_m::dampen_add_caster(&mut state, player, dampen, caster);
+    assert_eq!(state.card(trap).unwrap().upgrade_level, 0);
+
+    assert_eq!(play(&mut state, trap, Some(caster), &[]), StepOutcome::Completed);
+    assert_eq!(state.creature(caster).unwrap().current_hp, 0);
+    assert_eq!(state.card(trap).unwrap().upgrade_level, 1);
+    assert_eq!(
+        (state.card(first).unwrap().upgrade_level, state.card(second).unwrap().upgrade_level,
+            state.creature(enemies[1]).unwrap().current_hp),
+        (0, 1, 15),
+    );
+}
+
+#[test]
 fn knife_trap_waits_for_shivs_iron_club_draw_before_replaying_the_next_shiv() {
     use sts2_kernel::{FieldMap, FieldValue, RelicInst};
     use sts2_types::{CardPilePosition, RelicId};
