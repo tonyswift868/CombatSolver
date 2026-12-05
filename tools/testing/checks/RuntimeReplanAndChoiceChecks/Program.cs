@@ -31,4 +31,30 @@ Task<object?> find = NativeChoiceGuards.FindHandHolderAsync<object>(
 Check("first missing holder waits for the next frame", true, !find.IsCompleted && probes == 1);
 frame.SetResult();
 Check("second lookup returns the requested holder", true, ReferenceEquals(await find, holder) && probes == 2);
+
+int frames = 0;
+object? absent = await NativeChoiceGuards.FindHandHolderAsync<object>(
+    () => ValueTask.FromResult<object?>(null),
+    () => { frames++; return Task.CompletedTask; },
+    Environment.TickCount64, CancellationToken.None);
+Check("missing at deadline does not wait another frame", true, absent == null && frames == 0);
+
+using CancellationTokenSource cancellation = new();
+TaskCompletionSource cancelFrame = new();
+int canceledProbes = 0;
+Task<object?> canceledFind = NativeChoiceGuards.FindHandHolderAsync<object>(
+    () => ValueTask.FromResult(++canceledProbes == 1 ? null : holder),
+    () => cancelFrame.Task, long.MaxValue, cancellation.Token);
+cancellation.Cancel();
+cancelFrame.SetResult();
+bool canceledBeforeLookup = false;
+try
+{
+    await canceledFind;
+}
+catch (OperationCanceledException error) when (error.CancellationToken == cancellation.Token)
+{
+    canceledBeforeLookup = canceledProbes == 1;
+}
+Check("cancellation while waiting prevents another lookup", true, canceledBeforeLookup);
 return failures == 0 ? 0 : 1;

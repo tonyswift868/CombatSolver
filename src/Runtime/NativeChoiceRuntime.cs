@@ -1162,8 +1162,7 @@ internal static class NativeChoiceSurface
         var hand = (NPlayerHand)surfaceLock.Surface;
         NativeChoiceRequest request = surfaceLock.Request;
         bool OwnsHandSelection()
-            => GodotObject.IsInstanceValid(hand)
-                && hand.IsInsideTree()
+            => IsLive(hand)
                 && hand.IsInCardSelection
                 && request.IsPending
                 && NativeChoiceGuards.OwnsPendingSelection(surfaceLock.HandCompletion, GetHandCompletion(hand));
@@ -1190,23 +1189,27 @@ internal static class NativeChoiceSurface
         // The player may have highlighted cards while the solver was observing the page.
         // Rebuild the selection through native deselection before applying the ordered plan.
         var highlighted = (List<CardModel>)AccessTools.Field(typeof(NPlayerHand), "_selectedCards").GetValue(hand)!;
-        foreach (CardModel card in highlighted.ToArray())
+        CardModel[] highlightedCards = highlighted.ToArray();
+        foreach (CardModel card in highlightedCards)
         {
             if (request.Surface == NativeChoiceSurfaceKind.HandUpgrade)
                 hand.DeselectCard(NCard.Create(card) ?? throw new InvalidOperationException("原生升级选择无法创建取消选择的卡牌节点。"));
             else
                 hand.GetNode<NSelectedHandCardContainer>("%SelectedHandCardContainer").DeselectCard(card);
         }
+        if (highlightedCards.Length != 0 && selected.Count != 0)
+            await host.ToSignal(host.GetTree(), SceneTree.SignalName.ProcessFrame);
         foreach (CardModel card in selected)
         {
             NCardHolder holder = await NativeChoiceGuards.FindHandHolderAsync(
                 async () =>
                 {
                     await WaitForOwnedHandAsync();
-                    return hand.GetCardHolder(card);
+                    return hand.GetCardHolder(card) is NHandCardHolder candidate && IsLive(candidate)
+                        ? candidate : null;
                 },
                 async () => await host.ToSignal(host.GetTree(), SceneTree.SignalName.ProcessFrame),
-                System.Environment.TickCount64, token)
+                System.Environment.TickCount64 + NativeChoiceGuards.HandCardHolderRetryMilliseconds, token)
                 ?? throw new NativeChoicePlanMismatchException(
                     $"原生手牌选择没有 {card.Id.Entry} 的卡牌节点。");
             holder.EmitSignal(NCardHolder.SignalName.Pressed, holder);
@@ -1230,6 +1233,9 @@ internal static class NativeChoiceSurface
         await WaitForOwnedHandAsync();
         confirm.EmitSignal(NClickableControl.SignalName.Released, confirm);
     }
+
+    private static bool IsLive(Node node)
+        => GodotObject.IsInstanceValid(node) && !node.IsQueuedForDeletion() && node.IsInsideTree();
 
     private static async Task WaitForConfirmationAsync(
         NGame host,
