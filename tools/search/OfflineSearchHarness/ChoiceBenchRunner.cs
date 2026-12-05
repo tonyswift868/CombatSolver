@@ -61,6 +61,7 @@ internal static class ChoiceBenchRunner
 
     private static TurnSetupHookContext? _activeTurnSetupHook;
     private static Action<CombatState>? _observeOpeningSetup;
+    private static string? _pendingCacheDirectory;
 
     internal sealed record CardSpec(string CardId, int UpgradeLevel = 0);
 
@@ -92,9 +93,10 @@ internal static class ChoiceBenchRunner
         public string[] ForbiddenChosenCardIds { get; init; } = [];
     }
 
-    private sealed class TurnSetupHookContext(ChoiceCaseSpec caseSpec)
+    private sealed class TurnSetupHookContext(ChoiceCaseSpec caseSpec, bool verifyPendingCache)
     {
         public ChoiceCaseSpec Case { get; } = caseSpec;
+        public bool VerifyPendingCache { get; } = verifyPendingCache;
         public bool Intercepted { get; set; }
         public SolverResult? SolvedResult { get; set; }
         public CombatRootSnapshot? RootSnapshot { get; set; }
@@ -187,6 +189,7 @@ internal static class ChoiceBenchRunner
         int dop = 8;
         int budgetMs = 15_000;
         bool strict = false;
+        bool verifyPendingCache = false;
         List<string> filters = [];
         string repoRoot = ResolveRepoRoot();
         string outPath = Path.Combine(repoRoot, ".local", "offline-harness", "choice-bench.json");
@@ -228,6 +231,9 @@ internal static class ChoiceBenchRunner
                     break;
                 case "--strict":
                     strict = true;
+                    break;
+                case "--verify-pending-cache":
+                    verifyPendingCache = true;
                     break;
                 default:
                     throw new ArgumentException($"--bench-choices 未知选项：{key}");
@@ -274,6 +280,13 @@ internal static class ChoiceBenchRunner
             OutputDirectory = Path.Combine(repoRoot, ".local", "offline-harness", "choice-bench-logs"),
         };
         GameBootstrap.EnsureBootstrapped(loop, modOptions);
+        var cacheHarmony = new Harmony("OfflineSearchHarness.ChoiceBench.PendingCache");
+        if (verifyPendingCache)
+        {
+            _pendingCacheDirectory = Path.Combine(Path.GetDirectoryName(outPath)!, "pending-cache");
+            cacheHarmony.Patch(AccessTools.Method(typeof(Godot.ProjectSettings), nameof(Godot.ProjectSettings.GlobalizePath)),
+                prefix: new HarmonyMethod(typeof(ChoiceBenchRunner), nameof(RedirectPendingCachePath)) { priority = Priority.First });
+        }
 
         int gen2Before = GC.CollectionCount(2);
         using MemorySampler memory = new(TimeSpan.FromMilliseconds(150));
@@ -287,7 +300,7 @@ internal static class ChoiceBenchRunner
             for (int i = 0; i < selectedCases.Count; i++)
             {
                 ChoiceCaseSpec caseSpec = selectedCases[i];
-                (FightOutcomeRecord outcome, ChoiceCaseReport report) = RunSingleCase(loop, caseSpec, solveTimesMs);
+                (FightOutcomeRecord outcome, ChoiceCaseReport report) = RunSingleCase(loop, caseSpec, solveTimesMs, verifyPendingCache);
                 fightOutcomes.Add(outcome);
                 caseReports.Add(report);
 
@@ -307,6 +320,11 @@ internal static class ChoiceBenchRunner
         }
         finally
         {
+            if (verifyPendingCache)
+            {
+                cacheHarmony.UnpatchAll(cacheHarmony.Id);
+                _pendingCacheDirectory = null;
+            }
             _activeTurnSetupHook = null;
             RealCombatDriver.CleanupActiveRun();
             BattleDamageTracker.Reset();
@@ -381,7 +399,8 @@ internal static class ChoiceBenchRunner
     private static (FightOutcomeRecord Outcome, ChoiceCaseReport Report) RunSingleCase(
         MainLoopContext loop,
         ChoiceCaseSpec caseSpec,
-        List<double> solveTimesMs)
+        List<double> solveTimesMs,
+        bool verifyPendingCache)
     {
         int currentTurn = 0;
         int startHp = caseSpec.PlayerHp;
@@ -436,7 +455,7 @@ internal static class ChoiceBenchRunner
 
             if (caseSpec.IncludeTurnSetup)
             {
-                turnSetupHook = new TurnSetupHookContext(caseSpec);
+                turnSetupHook = new TurnSetupHookContext(caseSpec, verifyPendingCache);
                 _activeTurnSetupHook = turnSetupHook;
                 turnSetupHarmony = new Harmony(TurnSetupHarmonyId);
                 turnSetupHarmony.Patch(
@@ -955,10 +974,14 @@ internal static class ChoiceBenchRunner
             SearchPolicySnapshot policy = SolverController.CaptureSearchPolicy(
                 settings, combat, includeTurnSetup: true,
                 theftPolicy: SolverController.ResolveTheftPolicy(combat));
+            Console.WriteLine($"REVIEW_SETUP pending={HotCombatEngine.HasPendingTurnSetup(root.HotRoot.RootState)} " +
+                $"settings={settings.WideningOptions} policy={policy.AnytimeOptions?.ToString() ?? "absent"}");
 
             Stopwatch sw = Stopwatch.StartNew();
             SolverResult solved = HotSearchCoordinator.Solve(
                 root, names, damage, policy, CancellationToken.None, null);
+            if (hook.VerifyPendingCache)
+                (policy, solved) = VerifyPendingCache(combat, root, names, damage, settings, policy, solved);
             sw.Stop();
 
             hook.SolvedResult = solved;
@@ -992,6 +1015,45 @@ internal static class ChoiceBenchRunner
             hook.Error = ex;
             throw;
         }
+    }
+
+    private static (SearchPolicySnapshot Policy, SolverResult Result) VerifyPendingCache(CombatState combat,
+        CombatRootSnapshot root, SolverDisplayNames names, BattleDamageSnapshot damage, SolverSettingsSnapshot settings,
+        SearchPolicySnapshot policy, SolverResult initial)
+    {
+        SolvedRouteCache first = SolvedRouteCache.CaptureInCombat(combat, root, policy, damage, prepareRustCache: false).HotKernel;
+        string rootIdentity = first.CombatRootIdentity!.Value;
+        SolverController.AcceptHotKernelRoute((rootIdentity, first.Path), initial, first.PrepareVerifiedWrite(initial));
+        (SolverCombatSession session, Task pendingWrite) = SolverController.CaptureHotKernelRouteSession();
+        pendingWrite.GetAwaiter().GetResult();
+
+        var changed = settings with { WideningOptions = settings.WideningOptions with { NormalSeconds = 6 } };
+        SearchPolicySnapshot refreshed = SolverController.CaptureSearchPolicy(changed, combat, includeTurnSetup: true, policy.TheftPolicy);
+        SolvedRouteCache next = first.WithHotKernelPolicy(root, refreshed);
+        SolverResult[] winners = session.GetHotKernelIncumbents(next.CombatRootIdentity!.Value);
+        if (next.CombatRootIdentity.Value != rootIdentity || first.Path == next.Path
+            || Path.GetFileName(Path.GetDirectoryName(next.Path)) != "v3"
+            || refreshed.AnytimeOptions?.NormalSeconds != 6 || winners is not [var winner]
+            || !ReferenceEquals(initial, winner) || !File.Exists(first.Path) || File.Exists(next.Path)
+            || next.ReadHotKernelRoute(root, names, damage, refreshed, CancellationToken.None, allowExactRestore: false, ref winners) != null
+            || winners.Length != 1)
+            throw new InvalidOperationException("Pending setup changed root, crossed exact cache keys, or lost its accepted incumbent.");
+
+        SolverResult replayed = HotSearchCoordinator.Solve(root, names, damage, refreshed, CancellationToken.None,
+            null, null, winners);
+        if (replayed.TotalExpandedNodes != 0 || replayed.CombatEndedTurn != initial.CombatEndedTurn
+            || replayed.ProjectedBattleHpLost != 0 || replayed.TurnSetupChoices.Count == 0)
+            throw new InvalidOperationException("Pending setup did not retain its fully replayed zero-loss victory.");
+        Console.WriteLine("REVIEW_SETUP_CACHE same_root=True separate_exact_v3=True incumbent_replayed=True expanded=0");
+        return (refreshed, replayed);
+    }
+
+    private static bool RedirectPendingCachePath(string __0, ref string __result)
+    {
+        if (__0 != "user://combat-solver-routes" || _pendingCacheDirectory is null)
+            return true;
+        __result = _pendingCacheDirectory;
+        return false;
     }
 
     private static async Task ApplyTurnSetupPreDrawFixtureAsync(

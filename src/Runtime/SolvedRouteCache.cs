@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using CombatSolver.HotKernel;
+using CombatSolver.HotSearch;
 using Godot;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Entities.Multiplayer;
@@ -18,6 +19,7 @@ internal sealed class SolvedRouteCache
 {
     private const int MaximumEntries = 64;
     private const int IdentityVersion = 2;
+    private const int HotKernelIdentityVersion = 3;
     private readonly Lazy<string> _path;
 
     internal SolvedRouteCache(string path)
@@ -31,12 +33,20 @@ internal sealed class SolvedRouteCache
     }
 
     public string Path => _path.Value;
+    public Lazy<string>? CombatRootIdentity { get; private init; }
+    private CacheRoot? HotKernelRoot { get; init; }
 
     private sealed record ModIdentity(
         string? Id,
         string? Version,
         ModLoadState state,
         Guid[] Assemblies);
+
+    // Preserve the native state present before a turn-start choice opens.
+    private sealed record CacheRoot(
+        Guid Solver, Guid Game, ModIdentity[] Mods, string Seed, int Act, int Floor,
+        int Ascension, HotCombatRulesSnapshot Rules, string? Encounter, string[] Modifiers,
+        byte[] Native, string StateText, BattleDamageSnapshot Damage);
 
     private sealed record CacheIdentityPayload(
         int Schema,
@@ -80,6 +90,15 @@ internal sealed class SolvedRouteCache
         int TranspositionEntryLimit,
         int MaxDegreeOfParallelism,
         bool DetailedDiagnostics);
+
+    private sealed record HotKernelIdentityPayload(
+        int Schema,
+        string Kernel,
+        CacheIdentityPayload Configuration,
+        SearchWideningOptions? Widening,
+        PotionRewardOutlook PotionReward,
+        bool VerifyIncrementalSearch,
+        bool MeasurePhasePerformance);
 
     internal static void WarmUpSerializer()
     {
@@ -134,6 +153,70 @@ internal sealed class SolvedRouteCache
         CombatRootSnapshot root,
         SearchPolicySnapshot policy,
         BattleDamageSnapshot damage)
+        => Capture(CaptureIdentity(CaptureRoot(state, root, damage), policy), CacheDirectory(IdentityVersion));
+
+    internal static (SolvedRouteCache HotKernel, SolvedRouteCache? Rust) CaptureInCombat(
+        CombatState state,
+        CombatRootSnapshot root,
+        SearchPolicySnapshot policy,
+        BattleDamageSnapshot damage,
+        bool prepareRustCache)
+    {
+        CacheRoot capturedRoot = CaptureRoot(state, root, damage);
+        SolvedRouteCache hotKernel = CreateHotKernelCache(capturedRoot, root.PotionRewardOutlook, policy);
+        return (hotKernel, prepareRustCache ? Capture(CaptureIdentity(capturedRoot, policy), CacheDirectory(IdentityVersion)) : null);
+    }
+
+    internal SolvedRouteCache WithHotKernelPolicy(CombatRootSnapshot root, SearchPolicySnapshot policy)
+        => CreateHotKernelCache(HotKernelRoot ?? throw new InvalidOperationException("Missing captured combat cache root."),
+            root.PotionRewardOutlook, policy);
+
+    private static SolvedRouteCache CreateHotKernelCache(
+        CacheRoot root,
+        PotionRewardOutlook potionReward,
+        SearchPolicySnapshot policy)
+    {
+        string directory = CacheDirectory(HotKernelIdentityVersion);
+        CacheIdentityPayload capture = CaptureIdentity(root, policy);
+        HotKernelIdentityPayload configuration = new(
+            HotKernelIdentityVersion, "CSharpHotKernel", capture, policy.AnytimeOptions,
+            potionReward, policy.VerifyIncrementalSearch, policy.MeasurePhasePerformance);
+        return new SolvedRouteCache(() => System.IO.Path.Combine(directory, Digest(configuration) + ".json"))
+        {
+            HotKernelRoot = root,
+            CombatRootIdentity = new(() => Digest(new
+            {
+                Schema = HotKernelIdentityVersion,
+                capture.Solver,
+                capture.Game,
+                capture.Mods,
+                capture.Seed,
+                capture.CurrentActIndex,
+                capture.TotalFloor,
+                capture.AscensionLevel,
+                capture.Rules,
+                capture.Encounter,
+                capture.Modifiers,
+                capture.Native,
+                capture.StateText,
+                capture.damage,
+            })),
+        };
+    }
+
+    private static string CacheDirectory(int version) => System.IO.Path.Combine(
+        ProjectSettings.GlobalizePath("user://combat-solver-routes"), $"v{version}");
+
+    private static string Digest<T>(T payload) => Convert.ToHexString(
+        SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(payload)));
+
+    private static SolvedRouteCache Capture(CacheIdentityPayload payload, string cacheDirectory)
+        => new(() => System.IO.Path.Combine(cacheDirectory, Digest(payload) + ".json"));
+
+    private static CacheRoot CaptureRoot(
+        CombatState state,
+        CombatRootSnapshot root,
+        BattleDamageSnapshot damage)
     {
         PacketWriter writer = new() { WarnOnGrow = false };
         NetFullCombatState native = NetFullCombatState.FromRun(state.RunState, justFinishedAction: null);
@@ -147,10 +230,7 @@ internal sealed class SolvedRouteCache
 
         // Freeze all live-state and Godot-API fields on the main thread, then defer
         // JSON serialization + SHA256 hashing until Path is first read on the worker thread.
-        string cacheDirectory = System.IO.Path.Combine(
-            ProjectSettings.GlobalizePath("user://combat-solver-routes"), $"v{IdentityVersion}");
-        CacheIdentityPayload payload = new(
-            Schema: IdentityVersion,
+        return new CacheRoot(
             Solver: typeof(SolvedRouteCache).Module.ModuleVersionId,
             Game: typeof(CombatState).Module.ModuleVersionId,
             Mods: ModManager.Mods.Select(mod => new ModIdentity(
@@ -159,15 +239,33 @@ internal sealed class SolvedRouteCache
                 mod.state,
                 mod.assemblies.Select(assembly => assembly.ManifestModule.ModuleVersionId).ToArray())).ToArray(),
             Seed: state.RunState.Rng.StringSeed,
-            CurrentActIndex: state.RunState.CurrentActIndex,
-            TotalFloor: state.RunState.TotalFloor,
-            AscensionLevel: state.RunState.AscensionLevel,
+            Act: state.RunState.CurrentActIndex,
+            Floor: state.RunState.TotalFloor,
+            Ascension: state.RunState.AscensionLevel,
             Rules: root.Rules,
             Encounter: state.Encounter?.Id.Entry,
             Modifiers: state.Modifiers.Select(modifier => modifier.Id.Entry).ToArray(),
             Native: writer.Buffer.AsSpan(0, writer.BytePosition).ToArray(),
             StateText: root.ContinuationStamp.StateText,
-            damage: damage,
+            Damage: damage);
+    }
+
+    private static CacheIdentityPayload CaptureIdentity(CacheRoot root, SearchPolicySnapshot policy)
+        => new(
+            Schema: IdentityVersion,
+            Solver: root.Solver,
+            Game: root.Game,
+            Mods: root.Mods,
+            Seed: root.Seed,
+            CurrentActIndex: root.Act,
+            TotalFloor: root.Floor,
+            AscensionLevel: root.Ascension,
+            Rules: root.Rules,
+            Encounter: root.Encounter,
+            Modifiers: root.Modifiers,
+            Native: root.Native,
+            StateText: root.StateText,
+            damage: root.Damage,
             Profile: policy.Profile,
             PotionPolicy: policy.PotionPolicy,
             Directives: policy.PotionStrategy.Directives,
@@ -196,12 +294,25 @@ internal sealed class SolvedRouteCache
             MaxDegreeOfParallelism: policy.MaxDegreeOfParallelism,
             DetailedDiagnostics: policy.DetailedDiagnostics);
 
-        return new SolvedRouteCache(() =>
+    internal SolverResult? ReadHotKernelRoute(CombatRootSnapshot root, SolverDisplayNames names,
+        BattleDamageSnapshot damage, SearchPolicySnapshot policy, CancellationToken token,
+        bool allowExactRestore, ref SolverResult[] incumbents)
+    {
+        if (Read(root.Forecast) is not { } cached)
+            return null;
+
+        token.ThrowIfCancellationRequested();
+        if (!allowExactRestore || incumbents.Length != 0)
         {
-            byte[] identity = JsonSerializer.SerializeToUtf8Bytes(payload);
-            string key = Convert.ToHexString(SHA256.HashData(identity));
-            return System.IO.Path.Combine(cacheDirectory, key + ".json");
-        });
+            incumbents = [.. incumbents, cached];
+            return null;
+        }
+        if (!HotRouteIncumbentReplay.TryReplay(root, names, damage, policy, cached, token, out HotRouteIncumbent? verified)
+            || verified is null)
+            return null;
+
+        verified.Result.WasRestoredFromCache = true;
+        return verified.Result;
     }
 
     // 缓存是可选功能：读不出来按未命中处理，坏文件改名留作诊断，搜索照常进行。
@@ -250,22 +361,33 @@ internal sealed class SolvedRouteCache
 
     // 写入或清理失败只损失这条缓存，已经算出的路线照常交付。
     public void StoreFirst(SolverResult result)
-        => AncillaryWork.Run("STORE_FAILED", () => StoreFirstCore(result), Log);
+        => AncillaryWork.Run("STORE_FAILED", () =>
+        {
+            if (!result.WasRestoredFromCache
+                && result.ResultScope != SolverResultScope.CurrentTurnAdoption
+                && !File.Exists(Path))
+                StoreCore(SerializeRoute(result), overwrite: false);
+        }, Log);
 
-    private void StoreFirstCore(SolverResult result)
+    // Prepare on the search worker. The live controller commits only after accepting that generation.
+    internal Action? PrepareVerifiedWrite(SolverResult result)
     {
-        if (result.WasRestoredFromCache
-            || result.ResultScope == SolverResultScope.CurrentTurnAdoption
-            || File.Exists(Path))
-            return;
+        if (result.WasRestoredFromCache || result.IsPreliminary
+            || result.ResultScope != SolverResultScope.SearchCompletion)
+            return null;
+        byte[]? bytes = AncillaryWork.Try("SERIALIZE_FAILED", () => SerializeRoute(result), Log);
+        return bytes is null ? null : () => AncillaryWork.Run("STORE_FAILED", () => StoreCore(bytes, overwrite: true), Log);
+    }
+
+    private void StoreCore(byte[] bytes, bool overwrite)
+    {
         string directory = System.IO.Path.GetDirectoryName(Path)!;
         Directory.CreateDirectory(directory);
-        byte[] bytes = SerializeRoute(result);
-        string temporary = Path + ".tmp";
+        string temporary = Path + $".{Guid.NewGuid():N}.tmp";
         try
         {
             File.WriteAllBytes(temporary, bytes);
-            File.Move(temporary, Path);
+            File.Move(temporary, Path, overwrite);
         }
         finally
         {

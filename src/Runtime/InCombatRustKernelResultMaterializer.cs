@@ -367,7 +367,7 @@ internal static class InCombatRustKernelResultMaterializer
         return true;
     }
 
-    private static bool TryResolveHotAction(
+    internal static bool TryResolveHotAction(
         in CombatHotState state,
         HotColdSidecar? cold,
         HotRules rules,
@@ -393,7 +393,13 @@ internal static class InCombatRustKernelResultMaterializer
                     string entry = rules.Cards[card.CardDefId].Entry;
                     if (!string.Equals(entry, trace.CardId, StringComparison.Ordinal))
                         continue;
-                    if (seenSameEntry == trace.CardOccurrence)
+                    if (trace.ReplayCardStateKey is { Length: > 0 } stateKey
+                        && !string.Equals(HotContinuationStamp.FormatChoiceCardKey(in card, cold, rules), stateKey, StringComparison.Ordinal))
+                        continue;
+                    int expectedOccurrence = string.IsNullOrEmpty(trace.ReplayCardStateKey)
+                        ? trace.CardOccurrence
+                        : trace.ReplayCardStateOccurrence;
+                    if (seenSameEntry == expectedOccurrence)
                     {
                         matchedHandIdx = handIdx;
                         break;
@@ -492,7 +498,7 @@ internal static class InCombatRustKernelResultMaterializer
         }
     }
 
-    private static bool TryResolveStepChoices(
+    internal static bool TryResolveStepChoices(
         in CombatHotState stateBefore,
         HotColdSidecar? coldBefore,
         HotRules rules,
@@ -606,7 +612,7 @@ internal static class InCombatRustKernelResultMaterializer
             }
 
             RustKernelChoiceCardTokenDto token = current.Cards[cardInPromptIdx];
-            if (!TryMatchChoiceToken(in probeState, rules, probeScratch, pendingKind, token, out HotChoiceSelection matched, out string? matchError))
+            if (!TryMatchChoiceToken(in probeState, probeCold, rules, probeScratch, pendingKind, token, out HotChoiceSelection matched, out string? matchError))
             {
                 if (startingGroup && TryPickForcedPileChoice(in probeState, rules, probeScratch, out HotChoiceSelection implicitChoice))
                 {
@@ -769,6 +775,7 @@ internal static class InCombatRustKernelResultMaterializer
 
     private static bool TryMatchChoiceToken(
         in CombatHotState probeState,
+        HotColdSidecar? probeCold,
         HotRules rules,
         HotExecScratch probeScratch,
         HotChoiceKind pendingKind,
@@ -847,6 +854,9 @@ internal static class InCombatRustKernelResultMaterializer
             {
                 if (token.SourceOccurrence >= 0 && sourceOcc == token.SourceOccurrence && isAllowed)
                 {
+                    if (token.ReplayStateKey is { Length: > 0 } stateKey
+                        && !string.Equals(HotContinuationStamp.FormatChoiceCardKey(in card, probeCold, rules), stateKey, StringComparison.Ordinal))
+                        break;
                     selection = new HotChoiceSelection(pendingKind, card.CardUid, card.CardDefId);
                     error = null;
                     return true;

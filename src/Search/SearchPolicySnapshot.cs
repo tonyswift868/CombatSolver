@@ -18,6 +18,7 @@ internal sealed record SearchPolicySnapshot(
     SearchDiagnosticsSink Diagnostics)
 {
     public bool PredictPotionReward { get; init; }
+    internal SearchWideningOptions? AnytimeOptions { get; init; }
     public bool Act3BossStrategy { get; init; }
 
     internal static bool IsAct3BossEncounter(int actIndex, string? encounterId)
