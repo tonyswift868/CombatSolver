@@ -1128,11 +1128,6 @@ impl PotionUsePolicy {
         root: &RootEvalBaseline,
     ) -> bool {
         let remaining_paid_mask = root.paid_optional_slot_mask & !used_potion_slot_mask;
-        if !root.has_sozu
-            && (root.has_alchemize_in_deck || remaining_paid_mask & root.paid_entropic_brew_slot_mask != 0)
-        {
-            return true;
-        }
         if root.paid_optional_potion_count == 0 || remaining_paid_mask == 0 {
             return false;
         }
@@ -1153,6 +1148,9 @@ impl PotionUsePolicy {
             1,
             root,
         );
+        let Some(max_generated_potion_carry_hp) = root.max_generated_potion_carry_hp else {
+            return true; // No known generation pool from which to bound the carry value.
+        };
 
         let has_remaining_heal = (remaining_paid_mask & root.paid_heal_potion_slot_mask) != 0;
         let has_remaining_fruit_juice = (remaining_paid_mask & root.paid_fruit_juice_slot_mask) != 0;
@@ -1182,7 +1180,8 @@ impl PotionUsePolicy {
             };
 
         let mut max_possible_gain_centi = (max_raw_hp_gain as i64) * (hp_scale as i64)
-            + i64::from(root.base_replacement_credit_centi);
+            + i64::from(root.base_replacement_credit_centi)
+            + max_generated_potion_carry_hp * i64::from(weights::HP_FIXED_SCALE);
 
         let max_hp_loss = (root.initial_player_max_hp - end_max_hp).max(0);
         if max_hp_loss > 0 && root.boss_hp_relief != BossHpRelief::RunEnding {
@@ -2082,6 +2081,7 @@ pub struct RootEvalBaseline {
     pub(crate) root_reward_marginal_hp: i32,
     pub base_replacement_credit_centi: i32,
     pub max_terminal_potion_credit_hp: i32,
+    pub max_generated_potion_carry_hp: Option<i64>,
     pub root_slot_costs: [i16; 16],
     pub potion_override_mask: u16,
     pub(crate) potion_hp_threshold_overrides: BTreeMap<PotionId, i32>,
@@ -2146,6 +2146,7 @@ impl Default for RootEvalBaseline {
             root_reward_marginal_hp: 0,
             base_replacement_credit_centi: 0,
             max_terminal_potion_credit_hp: 0,
+            max_generated_potion_carry_hp: Some(0),
             root_slot_costs: [-1; 16],
             potion_override_mask: 0,
             potion_hp_threshold_overrides: BTreeMap::new(),
@@ -2325,6 +2326,22 @@ fn detect_any_heal_or_unknown_generation(
     false
 }
 
+fn may_generate_unknown(state: &BattleState, content: &dyn ContentDispatcher) -> bool {
+    // Random combat effects are an upper bound on possible generation, not a promise to procure.
+    state.cards.iter().any(|c| {
+        !c.removed_from_state
+            && c.pile != PileType::Deck
+            && state.fast_card_meta(content, c.id).is_ok_and(|m| m.flags.contains(CardStaticFlags::USES_RNG))
+    }) || state.creatures.iter().flat_map(|cr| &cr.powers).any(|p| {
+        state.fast_power_meta(content, p.id).is_ok_and(|m| m.flags.contains(PowerStaticFlags::USES_RNG))
+    }) || state.player.relics.iter().any(|r| {
+        !r.is_melted
+            && content.relic_meta(r.id).is_ok_and(|m| m.flags.contains(RelicStaticFlags::USES_RNG))
+    }) || state.player.potion_slots.iter().flatten().any(|&id| {
+        content.potion_meta(id).is_ok_and(|m| m.uses_rng)
+    })
+}
+
 impl RootEvalBaseline {
     pub(crate) fn terminal_hp_tiebreak(
         &self, won: bool, player_hp: i32, max_hp: i32, net_persistent_hp_delta_centi: i32,
@@ -2495,6 +2512,26 @@ impl RootEvalBaseline {
         }
         let has_any_heal_or_unknown_generation =
             detect_any_heal_or_unknown_generation(state, content);
+        // Unknown generation may refill every slot, including one emptied by a paid use.
+        let max_generated_potion_carry_hp = if has_sozu
+            || state.player.potion_slots.is_empty()
+            || encounter_boss_hp_relief == BossHpRelief::RunEnding
+            || !may_generate_unknown(state, content)
+        {
+            Some(0)
+        } else {
+            state
+                .static_ctx
+                .potion_generation_pool
+                .iter()
+                .map(|&id| {
+                    PotionValuationRegistry::carry_hp_with_overrides(
+                        id, initial_player_max_hp, &policy.potion_hp_threshold_overrides,
+                    )
+                })
+                .max()
+                .map(|carry| state.player.potion_slots.len() as i64 * i64::from(carry))
+        };
         let active_relic_targets = RelicCounterPolicy::capture_targets(
             state,
             policy.relic_strategy_enabled,
@@ -2600,6 +2637,7 @@ impl RootEvalBaseline {
             ),
             base_replacement_credit_centi,
             max_terminal_potion_credit_hp,
+            max_generated_potion_carry_hp,
             root_slot_costs,
             potion_override_mask,
             potion_hp_threshold_overrides: policy.potion_hp_threshold_overrides.clone(),

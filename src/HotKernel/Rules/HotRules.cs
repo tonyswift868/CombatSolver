@@ -57,6 +57,7 @@ internal sealed class HotRules
     // Encounter & search pruning metadata
     public HotDominionId Dominion { get; init; }
     public bool HasAnyHealOrUnknownGeneration { get; init; }
+    public bool HasUnknownGeneration { get; init; }
     public bool HasRenewablePotionShapedRock { get; init; }
     public bool IsFurCoatActiveInCurrentRoom { get; init; }
     public bool IsBossEncounter { get; init; }

@@ -2599,6 +2599,45 @@ fn can_any_paid_potion_improve_on_sound_bounds() {
 }
 
 #[test]
+fn paid_admission_at_full_hp_counts_generated_potion_credit() {
+    let mut state = build_combat(
+        CharacterId::Silent,
+        &[CardId::Alchemize, CardId::StrikeSilent],
+        &[],
+        &[PotionId::Fortifier],
+        &[(MonsterId::FuzzyWurmCrawler, 6)],
+        RoomType::Monster,
+        "PAID_INVENTORY_BOUND",
+    );
+    state.player.potion_slots.truncate(2);
+    Arc::make_mut(&mut state.static_ctx).potion_generation_pool = vec![PotionId::LiquidBronze];
+    let full_hp = state.player.max_hp;
+    for (carry, expected) in [(4, false), (5, true)] {
+        let root = RootEvalBaseline::from_state_with_policy(
+            &state,
+            &Sts2Content,
+            &SearchPolicy {
+                potion_policy: SolverPotionPolicy::Smart,
+                ignore_long_term_rewards: true,
+                potion_hp_threshold_overrides: [(PotionId::Fortifier, 9), (PotionId::LiquidBronze, carry)].into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(root.max_generated_potion_carry_hp, Some(i64::from(carry) * 2));
+        assert_eq!(
+            PotionUsePolicy::can_any_paid_potion_improve_on(
+                true, true, 0, full_hp, full_hp, 0, 0, false, false, &root,
+            ),
+            expected,
+            "only the potential potions in the two slots can offset the paid use",
+        );
+        assert!(!PotionUsePolicy::can_any_paid_potion_improve_on(
+            true, true, 0, full_hp, full_hp, root.paid_optional_slot_mask, 0, false, false, &root,
+        ));
+    }
+}
+
+#[test]
 fn frozen_incumbent_bound_prunes_strictly_worse_and_preserves_v_tie_higher_hp() {
     use sts2_search::pruning::{ClosureCertificate, FrozenIncumbentBound};
 

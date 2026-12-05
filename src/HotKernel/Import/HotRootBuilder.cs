@@ -787,41 +787,43 @@ internal static partial class HotRootBuilder
         }
 
         // Compute conservative 2-bit certified HP incumbent flag across active combat entities
-        bool hasAnyHealOrUnknown = false;
-        for (int i = 0; i < totalCards && !hasAnyHealOrUnknown; i++)
+        bool canHeal = false;
+        bool canGenerate = false;
+        for (int i = 0; i < totalCards && !(canHeal && canGenerate); i++)
         {
             HotCardDef cd = ctx.Cards[hot.Cards[i].CardDefId];
-            if (cd.CanHealPlayer || cd.CanGenerateUnknown)
-                hasAnyHealOrUnknown = true;
+            canHeal |= cd.CanHealPlayer;
+            canGenerate |= cd.CanGenerateUnknown;
         }
-        for (int i = 0; i < hot.PowerCount && !hasAnyHealOrUnknown; i++)
+        for (int i = 0; i < hot.PowerCount && !(canHeal && canGenerate); i++)
         {
             if (hot.Powers[i].OwnerSlot != 0 || hot.Powers[i].Amount == 0)
                 continue;
             HotPowerDef pd = ctx.Powers[hot.Powers[i].PowerDefId];
-            if (pd.CanHealPlayer || PowerCanGenerateUnknownInCombat(pd.PowerId))
-                hasAnyHealOrUnknown = true;
+            canHeal |= pd.CanHealPlayer;
+            canGenerate |= PowerCanGenerateUnknownInCombat(pd.PowerId);
         }
         bool turn1SetupPending = hot.PlayerTurnNumber == 0
             || (hot.PlayerTurnNumber == 1 && (hot.CombatFlags & HotCombatFlags.PendingTurnSetup) != 0);
-        for (int i = 0; i < activeRelics.Count && !hasAnyHealOrUnknown; i++)
+        for (int i = 0; i < activeRelics.Count && !(canHeal && canGenerate); i++)
         {
             HotActiveRelic ar = activeRelics[i];
             HotRelicDef rd = ctx.Relics[ar.RelicDefId];
             if ((rd.CanHealPlayer || rd.CanGenerateUnknown)
                 && RelicCanHealOrGenerateRemainingInCombat(in hot, in ar, rd, turn1SetupPending))
             {
-                hasAnyHealOrUnknown = true;
+                canHeal |= rd.CanHealPlayer;
+                canGenerate |= rd.CanGenerateUnknown;
             }
         }
-        for (int s = 0; s < hot.PotionSlotCount && !hasAnyHealOrUnknown; s++)
+        for (int s = 0; s < hot.PotionSlotCount && !(canHeal && canGenerate); s++)
         {
             ushort pId = hot.Potions[s];
             if (pId != 0)
             {
                 HotPotionDef pt = ctx.Potions[pId];
-                if (pt.CanHealPlayer || pt.CanGenerateUnknown)
-                    hasAnyHealOrUnknown = true;
+                canHeal |= pt.CanHealPlayer;
+                canGenerate |= pt.CanGenerateUnknown;
             }
         }
 
@@ -868,7 +870,8 @@ internal static partial class HotRootBuilder
             UnlockedPotionPool = pools.UnlockedPotions,
             UnlockedCharacterPoolsByDomain = pools.UnlockedCharPoolsByDomain,
             Dominion = HotMonsterCatalog.FindDominionByEntry(rulesSnapshot.DominionId),
-            HasAnyHealOrUnknownGeneration = hasAnyHealOrUnknown,
+            HasAnyHealOrUnknownGeneration = canHeal || canGenerate,
+            HasUnknownGeneration = canGenerate,
             HasRenewablePotionShapedRock = hasRenewablePotionShapedRock,
             IsFurCoatActiveInCurrentRoom = isFurCoatActiveInCurrentRoom,
             IsBossEncounter = isBoss,

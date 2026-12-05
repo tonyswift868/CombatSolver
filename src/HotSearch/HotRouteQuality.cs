@@ -99,6 +99,7 @@ internal readonly struct HotSearchPolicy
     public readonly int MinPaidOptionalRawHpCost;
     public readonly bool BeltFullAtRoot;
     public readonly int[] PotionCarryHp;
+    public readonly long? MaxGeneratedPotionCarryHp;
     public readonly ushort[] ForcedRootPotionDefs;
     public readonly short[] ForcedRootPotionCarryHp;
     public readonly short[] RootPotionCosts;
@@ -314,6 +315,15 @@ internal readonly struct HotSearchPolicy
         for (int i = 1; i < rules.Potions.Length; i++)
             PotionCarryHp[i] = HotPotionPolicy.ComputePotionDefCost(
                 rules.Potions[i], HasRenewablePotionShapedRock, InitialPlayerMaxHp, PotionThresholds);
+        // Unknown generation may refill every slot, including one emptied by a paid use.
+        MaxGeneratedPotionCarryHp = 0;
+        if (!HasSozu && slotCount > 0 && rules.HasUnknownGeneration && EncounterBossHpRelief != BossHpRelief.RunEnding)
+        {
+            int maxCarryHp = 0;
+            foreach (ushort defId in rules.UnlockedPotionPool)
+                maxCarryHp = Math.Max(maxCarryHp, PotionCarryHp[defId]);
+            MaxGeneratedPotionCarryHp = rules.UnlockedPotionPool.Length == 0 ? null : (long)slotCount * maxCarryHp;
+        }
         ForcedRootPotionDefs = [];
         ForcedRootPotionCarryHp = [];
         int forcedCost = 0;
