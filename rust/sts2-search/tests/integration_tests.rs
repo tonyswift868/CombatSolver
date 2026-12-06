@@ -1387,6 +1387,8 @@ fn stop_at_acceptable_hp_loss_and_split_beam_quotas_and_choice_caps() {
         acceptable_battle_hp_loss: 0,
         stop_at_acceptable_battle_hp_loss: true,
         use_beam_width_portfolio: false,
+        // No potions and no generating cards: tell the search, as the C# host would.
+        has_unknown_generation: Some(false),
         ..Default::default()
     };
     let stop_false = SearchPolicy {
