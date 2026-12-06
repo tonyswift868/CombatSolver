@@ -71,7 +71,8 @@ internal static class OfflineRustSearch
             IsNonFinalAct3Boss: root.EncounterRoomType == RoomType.Boss
                 && meta.ActIndex >= 2 && root.BossHpRelief == BossHpRelief.None,
             InitialBrightestFlameMaxHpSpent: root.InitialBrightestFlameMaxHpSpent,
-            HasMurderousModifier: meta.HasMurderousModifier);
+            HasMurderousModifier: meta.HasMurderousModifier,
+            HasUnknownGeneration: root.HotRoot.Rules.HasUnknownGeneration);
         string? evidence = Environment.GetEnvironmentVariable("AB_EVIDENCE");
         if (evidence is not null)
             File.WriteAllText(Path.Combine(evidence, id + ".rust-request.json"),

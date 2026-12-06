@@ -30,6 +30,37 @@ use sts2_types::{
     PlayerRngSet, PlayerTurnPhase, PotionId, RelicId, Rng, RoomType, RunRngSet,
 };
 
+#[test]
+fn potion_centi_terminal_saturates_after_combining_terms() {
+    use sts2_search::eval::ActEndingBossPolicy;
+
+    let loss = ActEndingBossPolicy::compute_net_persistent_hp_delta_centi(
+        1, 0, 22_000_001, 22_000_001, 22_000_001, 0, 0, BossHpRelief::None, false, 0,
+    );
+    let cancelled = ActEndingBossPolicy::compute_net_persistent_hp_delta_centi(
+        1, 0, 22_000_001, 22_000_001, 22_000_001, 0, 22_000_002, BossHpRelief::None, false, 0,
+    );
+    assert_eq!((loss, cancelled), (i32::MIN + 1, 200), "22M HP damage with and without equal credit");
+}
+
+#[test]
+fn potion_centi_rounding_preserves_sign() {
+    use sts2_search::eval::ActEndingBossPolicy;
+
+    assert_eq!(ActEndingBossPolicy::round_centi_to_hp(i32::MAX), 21_474_836);
+    assert_eq!(ActEndingBossPolicy::round_centi_to_hp(i32::MIN), -21_474_836);
+}
+
+#[test]
+fn potion_centi_death_save_never_turns_into_credit() {
+    use sts2_search::eval::ActEndingBossPolicy;
+
+    let delta = ActEndingBossPolicy::compute_net_persistent_hp_delta_centi(
+        2_500_001, 0, 1, 10_000_000, 10_000_000, 2_500_000, 0, BossHpRelief::None, false, 0,
+    );
+    assert_eq!(delta, i32::MIN + 1);
+}
+
 fn build_combat(
     character: CharacterId,
     deck_ids: &[CardId],
@@ -2484,6 +2515,7 @@ fn can_any_paid_potion_improve_on_sound_bounds() {
         &Sts2Content,
         &SearchPolicy {
             potion_policy: SolverPotionPolicy::Smart,
+            has_unknown_generation: Some(false),
             ..Default::default()
         },
     );
@@ -2532,6 +2564,7 @@ fn can_any_paid_potion_improve_on_sound_bounds() {
         &Sts2Content,
         &SearchPolicy {
             potion_policy: SolverPotionPolicy::Smart,
+            has_unknown_generation: Some(false),
             ..Default::default()
         },
     );
@@ -2565,6 +2598,46 @@ fn can_any_paid_potion_improve_on_sound_bounds() {
         ),
         "an additional 1 HP of damage avoidance brings Fruit Juice to its 16 HP price"
     );
+}
+
+#[test]
+fn paid_admission_at_full_hp_counts_generated_potion_credit() {
+    let mut state = build_combat(
+        CharacterId::Silent,
+        &[CardId::Alchemize, CardId::StrikeSilent],
+        &[],
+        &[PotionId::Fortifier],
+        &[(MonsterId::FuzzyWurmCrawler, 6)],
+        RoomType::Monster,
+        "PAID_INVENTORY_BOUND",
+    );
+    state.player.potion_slots.truncate(2);
+    Arc::make_mut(&mut state.static_ctx).potion_generation_pool = vec![PotionId::LiquidBronze];
+    let full_hp = state.player.max_hp;
+    for (carry, expected) in [(4, false), (5, true)] {
+        let root = RootEvalBaseline::from_state_with_policy(
+            &state,
+            &Sts2Content,
+            &SearchPolicy {
+                potion_policy: SolverPotionPolicy::Smart,
+                ignore_long_term_rewards: true,
+                has_unknown_generation: Some(true),
+                potion_hp_threshold_overrides: [(PotionId::Fortifier, 9), (PotionId::LiquidBronze, carry)].into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(root.max_generated_potion_carry_hp, Some(i64::from(carry) * 2));
+        assert_eq!(
+            PotionUsePolicy::can_any_paid_potion_improve_on(
+                true, true, 0, full_hp, full_hp, 0, 0, false, false, &root,
+            ),
+            expected,
+            "only the potential potions in the two slots can offset the paid use",
+        );
+        assert!(!PotionUsePolicy::can_any_paid_potion_improve_on(
+            true, true, 0, full_hp, full_hp, root.paid_optional_slot_mask, 0, false, false, &root,
+        ));
+    }
 }
 
 #[test]
@@ -3791,3 +3864,35 @@ fn consumed_nightmare_template_keeps_lineage_without_a_live_cost_record() {
 }
 
 mod continuation_review;
+
+#[test]
+fn review_599_random_target_does_not_admit_paid_stock_pass() {
+    use sts2_kernel::snapshot::{LiveStateJson, import_live_state};
+    let request: serde_json::Value =
+        serde_json::from_str(include_str!("review-599-native-normal.json")).unwrap();
+    let dto: LiveStateJson = serde_json::from_value(request["liveState"].clone()).unwrap();
+    let state = import_live_state(&dto, &Sts2Content).unwrap();
+    let captured_generation = request["hasUnknownGeneration"].as_bool().unwrap();
+    let mut policy = SearchPolicy {
+        potion_policy: SolverPotionPolicy::Smart,
+        potion_hp_threshold_overrides: [(PotionId::BlockPotion, 12), (PotionId::FirePotion, 22)].into(),
+        has_unknown_generation: Some(captured_generation),
+        ..Default::default()
+    };
+    let root = RootEvalBaseline::from_state_with_policy(&state, &Sts2Content, &policy);
+    assert!(state.cards.iter().any(|card| card.id == CardId::RipAndTear));
+    let admit = PotionUsePolicy::can_any_paid_potion_improve_on(
+        true, true, 0, 60, 60, 0, 0, false, false, &root,
+    );
+    println!("ADMISSION rust/bench-normal maxStock={:?} minPrice={} admit={admit}",
+        root.max_generated_potion_carry_hp, root.min_paid_potion_cost);
+    assert!(!admit, "Random enemy targeting does not refill the belt; full-HP potion-free win cannot improve on potion stock.");
+    policy.has_unknown_generation = None;
+    let legacy = RootEvalBaseline::from_state_with_policy(&state, &Sts2Content, &policy);
+    let admit_unknown = PotionUsePolicy::can_any_paid_potion_improve_on(
+        true, true, 0, 60, 60, 0, 0, false, false, &legacy,
+    );
+    println!("ADMISSION rust/legacy-without-generation maxStock={:?} admit={admit_unknown}",
+        legacy.max_generated_potion_carry_hp);
+    assert!(admit_unknown, "An older request did not rule out generation.");
+}

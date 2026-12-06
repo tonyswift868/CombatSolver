@@ -99,6 +99,7 @@ internal readonly struct HotSearchPolicy
     public readonly int MinPaidOptionalRawHpCost;
     public readonly bool BeltFullAtRoot;
     public readonly int[] PotionCarryHp;
+    public readonly long? MaxGeneratedPotionCarryHp;
     public readonly ushort[] ForcedRootPotionDefs;
     public readonly short[] ForcedRootPotionCarryHp;
     public readonly short[] RootPotionCosts;
@@ -314,6 +315,15 @@ internal readonly struct HotSearchPolicy
         for (int i = 1; i < rules.Potions.Length; i++)
             PotionCarryHp[i] = HotPotionPolicy.ComputePotionDefCost(
                 rules.Potions[i], HasRenewablePotionShapedRock, InitialPlayerMaxHp, PotionThresholds);
+        // Unknown generation may refill every slot, including one emptied by a paid use.
+        MaxGeneratedPotionCarryHp = 0;
+        if (!HasSozu && slotCount > 0 && rules.HasUnknownGeneration && EncounterBossHpRelief != BossHpRelief.RunEnding)
+        {
+            int maxCarryHp = 0;
+            foreach (ushort defId in rules.UnlockedPotionPool)
+                maxCarryHp = Math.Max(maxCarryHp, PotionCarryHp[defId]);
+            MaxGeneratedPotionCarryHp = rules.UnlockedPotionPool.Length == 0 ? null : (long)slotCount * maxCarryHp;
+        }
         ForcedRootPotionDefs = [];
         ForcedRootPotionCarryHp = [];
         int forcedCost = 0;
@@ -695,14 +705,12 @@ internal static class HotRouteQuality
         };
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static int RoundCentiToHp(int centi)
-        => centi >= 0
-            ? (centi + 50) / HotSearchConstants.HpFixedScale
-            : -((-centi + 50) / HotSearchConstants.HpFixedScale);
+    public static int RoundCentiToHp(long centi)
+        => (int)((centi + (centi >= 0 ? 50 : -50)) / HotSearchConstants.HpFixedScale);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static int DeathSavePremium(int deathSaveHpRestored)
-        => Math.Max(0, deathSaveHpRestored)
+    private static long DeathSavePremium(int deathSaveHpRestored)
+        => (long)Math.Max(0, deathSaveHpRestored)
             * HotSearchConstants.DeathSavePremiumPercent
             / 100;
 
@@ -729,27 +737,29 @@ internal static class HotRouteQuality
     {
         int hpScale = PersistentHpScale(bossHpRelief);
         int deathSaveHp = Math.Max(0, deathSaveHpRestored);
-        int rawHpDelta = (endPlayerHp + postCombatMonotoneHeal - deathSaveHp) - initialPlayerHp;
+        long rawHpDelta = (long)endPlayerHp + postCombatMonotoneHeal - deathSaveHp - initialPlayerHp;
 
-        int maxHpGain = Math.Max(0, endPlayerMaxHp - initialPlayerMaxHp);
-        int nonFeedMaxHpGain = Math.Max(0, maxHpGain - Math.Max(0, feedMaxHpExcluded));
-        int maxHpLoss = Math.Max(0, initialPlayerMaxHp - endPlayerMaxHp);
+        long maxHpGain = Math.Max(0, (long)endPlayerMaxHp - initialPlayerMaxHp);
+        long nonFeedMaxHpGain = Math.Max(0, maxHpGain - Math.Max(0, feedMaxHpExcluded));
+        long maxHpLoss = Math.Max(0, (long)initialPlayerMaxHp - endPlayerMaxHp);
 
-        int maxHpGainCreditCenti = (bossHpRelief != BossHpRelief.RunEnding && !ignoreLongTermRewards)
+        long maxHpGainCreditCenti = (bossHpRelief != BossHpRelief.RunEnding && !ignoreLongTermRewards)
             ? nonFeedMaxHpGain * HotSearchConstants.MaxHpGainWeightCenti
             : 0;
-        int maxHpLossPenaltyCenti = bossHpRelief != BossHpRelief.RunEnding
+        long maxHpLossPenaltyCenti = bossHpRelief != BossHpRelief.RunEnding
             ? maxHpLoss * HotSearchConstants.MaxHpLossWeightCenti
             : 0;
-        int deathSavePenaltyCenti = DeathSavePremium(deathSaveHp) * HotSearchConstants.HpFixedScale;
+        long deathSavePenaltyCenti = DeathSavePremium(deathSaveHp) * HotSearchConstants.HpFixedScale;
 
-        int totalStrategicCredit = growthHpCredit + relicHpCredit + relicHealingHpCredit + potionInventoryCreditHp;
+        long totalStrategicCredit = (long)growthHpCredit + relicHpCredit + relicHealingHpCredit + potionInventoryCreditHp;
 
-        return rawHpDelta * hpScale
+        long totalCenti = rawHpDelta * hpScale
             + maxHpGainCreditCenti
             - maxHpLossPenaltyCenti
             + totalStrategicCredit * HotSearchConstants.HpFixedScale
             - deathSavePenaltyCenti;
+        // Clamp after offsets cancel, and leave room to negate the result for the deficit.
+        return (int)Math.Clamp(totalCenti, int.MinValue + 1L, int.MaxValue);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

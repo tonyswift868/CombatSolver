@@ -432,7 +432,8 @@ internal sealed record RustKernelRequestDto(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? PotionRewardReplacementHpCredit = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? IsNonFinalAct3Boss = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? InitialBrightestFlameMaxHpSpent = null,
-    bool HasMurderousModifier = false);
+    bool HasMurderousModifier = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? HasUnknownGeneration = null);
 
 internal sealed record RustKernelChoiceCardTokenDto(
     string CardId,

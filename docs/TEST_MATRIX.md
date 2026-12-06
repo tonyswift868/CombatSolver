@@ -1,5 +1,15 @@
 # CombatSolver 测试入口
 
+## 两核药水路线
+
+`--verify-potion-economy <native|managed|rust> <mod-directory> <case>` 在同一个脱机原生根验证 Burst 加炼制药水的终局。用 `burst` 对拍腾槽，用 `keep` 验证收益不足时留药，用 `sozu` 验证无法补槽，用 `force`、`free` 和 `require` 核对强制、零价及至少一瓶。
+
+`burst-max` 在满血根要求两核腾槽并净得 22 HP。`burst-max-keep` 验证原生留药路线和高价时的两核留药结果，净得 14 HP。
+
+`rust growth-single` 验证空腰带单束仍带走 Clarity，并在原生净得 10 HP。`bench-normal` 和 `bench-boss` 使用纯随机选敌的满血胜线核对付费准入及节点数。
+
+`extreme` 和 `fairy` 用原生终局验证大额掉血及自动免死的净值。C# 的 `centi` 和 Rust 的 `cargo test --offline --locked -p sts2-search --test integration_tests potion_centi` 核对算术边界。
+
 ## Rust 战斗快照 ABI 2
 
 `cargo test --offline --locked -p sts2-ffi --test ffi_smoke` 覆盖旧快照、显式空序列、层顺序、星费扣除及来源和成长账的精确键与恢复。固定动作对拍通过离线宿主的 `--replay-fuzz <fixture> --rust-oracle <dll>` 复核原生星费、两种免死来源和 Show Off 增长。

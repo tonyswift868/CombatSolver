@@ -729,11 +729,7 @@ impl ActEndingBossPolicy {
 
     #[inline]
     pub const fn round_centi_to_hp(centi: i32) -> i32 {
-        if centi >= 0 {
-            (centi + 50) / weights::HP_FIXED_SCALE
-        } else {
-            -((-centi + 50) / weights::HP_FIXED_SCALE)
-        }
+        ((centi as i64 + if centi >= 0 { 50 } else { -50 }) / weights::HP_FIXED_SCALE as i64) as i32
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -750,34 +746,31 @@ impl ActEndingBossPolicy {
         ignore_long_term_rewards: bool,
         feed_max_hp_excluded: i32,
     ) -> i32 {
-        let hp_scale = Self::persistent_hp_scale(boss_hp_relief);
-        let death_save_hp = death_save_hp_restored.max(0);
-        let raw_hp_delta =
-            (end_player_hp + post_combat_monotone_heal - death_save_hp) - initial_player_hp;
-        let max_hp_gain = (end_player_max_hp - initial_player_max_hp).max(0);
-        let non_feed_max_hp_gain = (max_hp_gain - feed_max_hp_excluded.max(0)).max(0);
-        let max_hp_loss = (initial_player_max_hp - end_player_max_hp).max(0);
+        let hp_scale = i64::from(Self::persistent_hp_scale(boss_hp_relief));
+        let death_save_hp = i64::from(death_save_hp_restored.max(0));
+        let raw_hp_delta = i64::from(end_player_hp) + i64::from(post_combat_monotone_heal)
+            - death_save_hp - i64::from(initial_player_hp);
+        let max_hp_delta = i64::from(end_player_max_hp) - i64::from(initial_player_max_hp);
+        let non_feed_max_hp_gain = (max_hp_delta - i64::from(feed_max_hp_excluded.max(0))).max(0);
+        let max_hp_loss = (-max_hp_delta).max(0);
 
         let max_hp_gain_credit_centi =
             if boss_hp_relief != BossHpRelief::RunEnding && !ignore_long_term_rewards {
-                non_feed_max_hp_gain.saturating_mul(weights::MAX_HP_GAIN_WEIGHT_CENTI)
+                non_feed_max_hp_gain * i64::from(weights::MAX_HP_GAIN_WEIGHT_CENTI)
             } else {
                 0
             };
         let max_hp_loss_penalty_centi = if boss_hp_relief != BossHpRelief::RunEnding {
-            max_hp_loss.saturating_mul(weights::MAX_HP_LOSS_WEIGHT_CENTI)
+            max_hp_loss * i64::from(weights::MAX_HP_LOSS_WEIGHT_CENTI)
         } else {
             0
         };
-        let death_save_penalty_centi =
-            Self::death_save_premium(death_save_hp).saturating_mul(weights::HP_FIXED_SCALE);
-
-        raw_hp_delta
-            .saturating_mul(hp_scale)
-            .saturating_add(max_hp_gain_credit_centi)
-            .saturating_sub(max_hp_loss_penalty_centi)
-            .saturating_add(growth_hp_credit.saturating_mul(weights::HP_FIXED_SCALE))
-            .saturating_sub(death_save_penalty_centi)
+        let hp_fixed_scale = i64::from(weights::HP_FIXED_SCALE);
+        let total_centi = raw_hp_delta * hp_scale + max_hp_gain_credit_centi - max_hp_loss_penalty_centi
+            + i64::from(growth_hp_credit) * hp_fixed_scale
+            - Self::death_save_premium_wide(death_save_hp_restored) * hp_fixed_scale;
+        // Clamp after offsets cancel, and leave room to negate the result for the deficit.
+        total_centi.clamp(i64::from(i32::MIN) + 1, i64::from(i32::MAX)) as i32
     }
 
     #[inline]
@@ -806,14 +799,19 @@ impl ActEndingBossPolicy {
     }
 
     #[inline]
+    fn death_save_premium_wide(death_save_hp_restored: i32) -> i64 {
+        i64::from(death_save_hp_restored.max(0)) * i64::from(weights::DEATH_SAVE_PREMIUM_PERCENT) / 100
+    }
+
+    #[inline]
     pub fn death_save_premium(death_save_hp_restored: i32) -> i32 {
-        death_save_hp_restored.max(0) * weights::DEATH_SAVE_PREMIUM_PERCENT / 100
+        Self::death_save_premium_wide(death_save_hp_restored).min(i64::from(i32::MAX)) as i32
     }
 
     #[inline]
     pub fn death_save_beam_cost(death_save_hp_restored: i32) -> i32 {
         let r = death_save_hp_restored.max(0);
-        r + Self::death_save_premium(r)
+        r.saturating_add(Self::death_save_premium(r))
     }
 
     #[inline]
@@ -1130,11 +1128,6 @@ impl PotionUsePolicy {
         root: &RootEvalBaseline,
     ) -> bool {
         let remaining_paid_mask = root.paid_optional_slot_mask & !used_potion_slot_mask;
-        if !root.has_sozu
-            && (root.has_alchemize_in_deck || remaining_paid_mask & root.paid_entropic_brew_slot_mask != 0)
-        {
-            return true;
-        }
         if root.paid_optional_potion_count == 0 || remaining_paid_mask == 0 {
             return false;
         }
@@ -1155,6 +1148,9 @@ impl PotionUsePolicy {
             1,
             root,
         );
+        let Some(max_generated_potion_carry_hp) = root.max_generated_potion_carry_hp else {
+            return true; // No known generation pool from which to bound the carry value.
+        };
 
         let has_remaining_heal = (remaining_paid_mask & root.paid_heal_potion_slot_mask) != 0;
         let has_remaining_fruit_juice = (remaining_paid_mask & root.paid_fruit_juice_slot_mask) != 0;
@@ -1184,7 +1180,8 @@ impl PotionUsePolicy {
             };
 
         let mut max_possible_gain_centi = (max_raw_hp_gain as i64) * (hp_scale as i64)
-            + i64::from(root.base_replacement_credit_centi);
+            + i64::from(root.base_replacement_credit_centi)
+            + max_generated_potion_carry_hp * i64::from(weights::HP_FIXED_SCALE);
 
         let max_hp_loss = (root.initial_player_max_hp - end_max_hp).max(0);
         if max_hp_loss > 0 && root.boss_hp_relief != BossHpRelief::RunEnding {
@@ -2084,6 +2081,7 @@ pub struct RootEvalBaseline {
     pub(crate) root_reward_marginal_hp: i32,
     pub base_replacement_credit_centi: i32,
     pub max_terminal_potion_credit_hp: i32,
+    pub max_generated_potion_carry_hp: Option<i64>,
     pub root_slot_costs: [i16; 16],
     pub potion_override_mask: u16,
     pub(crate) potion_hp_threshold_overrides: BTreeMap<PotionId, i32>,
@@ -2148,6 +2146,7 @@ impl Default for RootEvalBaseline {
             root_reward_marginal_hp: 0,
             base_replacement_credit_centi: 0,
             max_terminal_potion_credit_hp: 0,
+            max_generated_potion_carry_hp: Some(0),
             root_slot_costs: [-1; 16],
             potion_override_mask: 0,
             potion_hp_threshold_overrides: BTreeMap::new(),
@@ -2328,6 +2327,10 @@ fn detect_any_heal_or_unknown_generation(
 }
 
 impl RootEvalBaseline {
+    pub(crate) fn has_generated_inventory_upside(&self) -> bool {
+        self.max_generated_potion_carry_hp.is_none_or(|hp| hp > 0)
+    }
+
     pub(crate) fn terminal_hp_tiebreak(
         &self, won: bool, player_hp: i32, max_hp: i32, net_persistent_hp_delta_centi: i32,
     ) -> i32 {
@@ -2497,6 +2500,26 @@ impl RootEvalBaseline {
         }
         let has_any_heal_or_unknown_generation =
             detect_any_heal_or_unknown_generation(state, content);
+        // Unknown generation may refill every slot, including one emptied by a paid use.
+        let max_generated_potion_carry_hp = if has_sozu
+            || state.player.potion_slots.is_empty()
+            || encounter_boss_hp_relief == BossHpRelief::RunEnding
+            || policy.has_unknown_generation == Some(false)
+        {
+            Some(0)
+        } else {
+            state
+                .static_ctx
+                .potion_generation_pool
+                .iter()
+                .map(|&id| {
+                    PotionValuationRegistry::carry_hp_with_overrides(
+                        id, initial_player_max_hp, &policy.potion_hp_threshold_overrides,
+                    )
+                })
+                .max()
+                .map(|carry| state.player.potion_slots.len() as i64 * i64::from(carry))
+        };
         let active_relic_targets = RelicCounterPolicy::capture_targets(
             state,
             policy.relic_strategy_enabled,
@@ -2602,6 +2625,7 @@ impl RootEvalBaseline {
             ),
             base_replacement_credit_centi,
             max_terminal_potion_credit_hp,
+            max_generated_potion_carry_hp,
             root_slot_costs,
             potion_override_mask,
             potion_hp_threshold_overrides: policy.potion_hp_threshold_overrides.clone(),

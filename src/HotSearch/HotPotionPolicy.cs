@@ -37,7 +37,7 @@ internal static class HotPotionPolicy
     {
         if (baseline.HasCentiPrecision && candidate.HasCentiPrecision)
         {
-            int deltaCenti = candidate.NetPersistentHpDeltaCenti - baseline.NetPersistentHpDeltaCenti;
+            long deltaCenti = (long)candidate.NetPersistentHpDeltaCenti - baseline.NetPersistentHpDeltaCenti;
             return deltaCenti > 0 ? HotRouteQuality.RoundCentiToHp(deltaCenti) : 0;
         }
         return Math.Max(0, baseline.StrategicHpDeficit - candidate.StrategicHpDeficit);
@@ -314,6 +314,10 @@ internal static class HotPotionPolicy
         if (isForced || policy.HasOnPotionUsedRelic)
             return false;
 
+        // Even a potion with no immediate effect can free a slot for a second Alchemize proc.
+        if (!policy.HasSozu && policy.HasAlchemizeInDeck)
+            return false;
+
         HotCustomPotionId id = ResolvePotionId(def);
         return id switch
         {
@@ -362,9 +366,12 @@ internal static class HotPotionPolicy
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int ComputeNetPotionOpportunityCostCenti(
         int optionalPaidRawHpCost, int optionalPaidCount, in HotSearchPolicy policy)
-        => policy.EncounterBossHpRelief == BossHpRelief.RunEnding
-            ? optionalPaidCount * HotSearchConstants.RunEndingPotionTieBreakCenti
-            : optionalPaidRawHpCost * HotSearchConstants.HpFixedScale;
+    {
+        long costCenti = policy.EncounterBossHpRelief == BossHpRelief.RunEnding
+            ? (long)optionalPaidCount * HotSearchConstants.RunEndingPotionTieBreakCenti
+            : (long)optionalPaidRawHpCost * HotSearchConstants.HpFixedScale;
+        return (int)Math.Clamp(costCenti, 0, int.MaxValue);
+    }
 
     /// <summary>
     /// Enforces ONLY hard constraints (forced root potion slots, Disabled, RequireAtLeastOne).
@@ -444,7 +451,7 @@ internal static class HotPotionPolicy
     /// Sound upper-bound check: returns <c>true</c> if any allowed paid optional root potion could
     /// theoretically produce <c>PersistentHpGain &gt;= MinNetOptionalPotionCost</c> relative to
     /// <paramref name="key"/> (accounting for blocked damage, bounded remaining heal-potion capacity,
-    /// unrealized Growth/Relic targets, Alchemize full-belt refills, and FruitJuice permanent +MaxHp gain).
+    /// unrealized Growth/Relic targets, generated potion carry value, and FruitJuice permanent +MaxHp gain).
     /// </summary>
     public static bool CanAnyPaidPotionImproveOn(
         in HotRouteKey key,
@@ -506,6 +513,9 @@ internal static class HotPotionPolicy
 
         int minNetCostCenti = Math.Max(0, ComputeNetPotionOpportunityCostCenti(minRemainingRawCost, 1, in policy)
             - policy.BaseReplacementCreditCenti);
+
+        if (policy.MaxGeneratedPotionCarryHp is not long maxGeneratedPotionCarryHp)
+            return true; // No known generation pool from which to bound the carry value.
 
         bool hasRemainingHeal = (remainingPaidMask & policy.PaidHealPotionSlotMask) != 0;
         bool hasRemainingFruitJuice = (remainingPaidMask & policy.PaidFruitJuiceSlotMask) != 0;
@@ -624,7 +634,8 @@ internal static class HotPotionPolicy
             maxRawHpGain = Math.Max(0, bestReachableEndHp - endPostHealHp);
         }
 
-        long maxPossibleGainCenti = (long)maxRawHpGain * hpScale;
+        long maxPossibleGainCenti = (long)maxRawHpGain * hpScale
+            + maxGeneratedPotionCarryHp * HotSearchConstants.HpFixedScale;
 
         int maxHpLoss = Math.Max(0, policy.InitialPlayerMaxHp - endMaxHp);
         if (maxHpLoss > 0 && policy.StrategicBossHpRelief != BossHpRelief.RunEnding)

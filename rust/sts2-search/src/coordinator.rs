@@ -5175,7 +5175,6 @@ fn run_beam_pass_with_resources_inner(
     let keep_width = |layer, tracker: &FinalPlanTracker| {
         layer <= 2 && keep_early_beam_width(tracker.best_hard.as_ref(), &root_baseline)
     };
-    let check_theft = policy.theft_policy == SolverTheftPolicy::PreserveResources;
 
     #[inline]
     fn push_worker_candidate_node(
@@ -5317,7 +5316,6 @@ fn run_beam_pass_with_resources_inner(
         incumbent_table: &PrimaryIncumbentTable,
         incumbent: &mut FrozenIncumbentBound,
         allow_paid_optional_potions: bool,
-        check_theft: bool,
         options: &PassSearchOptions,
         arena: &mut NodeArena,
         turn_arena: &mut MainStateArena,
@@ -5422,19 +5420,7 @@ fn run_beam_pass_with_resources_inner(
                         optional_paid_potion_count,
                         explicit_potion_count,
                     )
-                    && (!options.allow_paid_optional_potions
-                        || !PotionUsePolicy::can_any_paid_potion_improve_on(
-                            true,
-                            true,
-                            cand.fast_eval.death_save_use_count as i32,
-                            cand.fast_eval.player_hp as i32,
-                            cand.fast_eval.player_max_hp as i32,
-                            cand.used_potion_slot_mask,
-                            cand.fast_eval.outstanding_stolen as i32,
-                            cand.fast_eval.forfeits_gold(),
-                            check_theft,
-                            root_baseline,
-                        ))
+                    && !root_baseline.has_generated_inventory_upside()
                 {
                     *hp_target_reached = true;
                 }
@@ -5636,7 +5622,6 @@ fn run_beam_pass_with_resources_inner(
                                     incumbent_table,
                                     incumbent,
                                     options.allow_paid_optional_potions,
-                                    check_theft,
                                     &options,
                                     arena,
                                     turn_arena,
@@ -5704,7 +5689,6 @@ fn run_beam_pass_with_resources_inner(
                                 incumbent_table,
                                 incumbent,
                                 options.allow_paid_optional_potions,
-                                check_theft,
                                 &options,
                                 arena,
                                 turn_arena,
@@ -5779,7 +5763,6 @@ fn run_beam_pass_with_resources_inner(
                                 incumbent_table,
                                 incumbent,
                                 options.allow_paid_optional_potions,
-                                check_theft,
                                 &options,
                                 arena,
                                 turn_arena,
@@ -5823,7 +5806,6 @@ fn run_beam_pass_with_resources_inner(
                             incumbent_table,
                             incumbent,
                             options.allow_paid_optional_potions,
-                            check_theft,
                             &options,
                             arena,
                             turn_arena,
@@ -6942,19 +6924,7 @@ fn run_beam_pass_with_resources_inner(
                         policy,
                         arena,
                         final_nid,
-                    ) && (!options.allow_paid_optional_potions
-                        || !PotionUsePolicy::can_any_paid_potion_improve_on(
-                            true,
-                            true,
-                            pv.final_fast.death_save_use_count,
-                            pv.final_fast.player_hp,
-                            pv.final_fast.player_max_hp,
-                            pnode.used_potion_slot_mask,
-                            pv.final_fast.outstanding_stolen,
-                            pv.final_fast.forfeits_gold,
-                            check_theft,
-                            &root_baseline,
-                        ))
+                    ) && !root_baseline.has_generated_inventory_upside()
                     {
                         hp_target_reached = true;
                     }
