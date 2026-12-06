@@ -25,6 +25,7 @@ internal static partial class HotRuleParityChecks
             return scenario switch
             {
                 "illusion" => CheckIllusion(loop, rustPath),
+                "after-play-cost" => CheckAfterPlayCost(loop, rustPath),
                 "ice-cream" => CheckEnergy(loop, rustPath, iceCream: true),
                 "no-ice-cream" => CheckEnergy(loop, rustPath, iceCream: false),
                 _ when scenario.StartsWith("upgrade-", StringComparison.Ordinal) => CheckUpgrade(loop, rustPath, scenario[8..]),
