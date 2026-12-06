@@ -946,6 +946,86 @@ fn havoc_and_cascade_resume_autoplay_prefetch_after_stratagem() {
 }
 
 #[test]
+fn block_skills_finish_gremlin_horn_shuffle_before_using_the_new_hand() {
+    use sts2_kernel::{RelicInst, commands::power};
+    use sts2_types::{RelicId, RunRngType};
+
+    let content = Sts2Content;
+    for (id, block) in [(CardId::Armaments, 5), (CardId::TrueGrit, 7)] {
+        let (mut state, enemy) = build_ironclad_battle(
+            &[(id, 1), (CardId::StrikeIronclad, 0), (CardId::PommelStrike, 0)],
+            &[],
+            &[(CardId::DefendIronclad, 0), (CardId::Whirlwind, 0)],
+            20,
+        );
+        let mut other = state.creature(enemy).unwrap().clone();
+        other.handle = CreatureHandle(state.next_creature_handle);
+        other.combat_id = Some(state.next_creature_id);
+        other.slot_name = Some("slot_1".into());
+        state.next_creature_handle += 1;
+        state.next_creature_id += 1;
+        state.enemy_handles.push(other.handle);
+        state.spawned_enemy_handles.push(other.handle);
+        state.push_creature(other);
+
+        let caster = *state.run_rngs.get_mut(RunRngType::CombatTargets).clone()
+            .next_item(&state.enemy_handles).unwrap();
+        state.creature_mut(caster).unwrap().current_hp = 1;
+        state.player.relics.push(RelicInst {
+            id: RelicId::GremlinHorn,
+            is_wax: false,
+            is_melted: false,
+            stack_count: 1,
+            floor_added_to_deck: Some(1),
+            private_fields: Default::default(),
+        });
+        state.invalidate_hook_cache();
+        let player = state.player.creature_handle;
+        let strike = state.player.hand[1];
+        let shuffled = state.player.discard.clone();
+        let slot = power::apply(&mut state, &content, PowerId::DampenPower, player,
+            Dec::ONE, Some(caster), None).unwrap().unwrap();
+        let dampen = state.creature(player).unwrap().powers[slot].handle;
+        sts2_content::powers::batch_a_m::dampen_add_caster(&mut state, player, dampen, caster);
+        power::apply(&mut state, &content, PowerId::JuggernautPower, player,
+            Dec::from_i32(3), Some(player), None).unwrap();
+        power::apply(&mut state, &content, PowerId::StratagemPower, player,
+            Dec::ONE, Some(player), None).unwrap();
+
+        let StepOutcome::NeedsChoice(shuffle) = play_hand_idx(&mut state, 0, None) else {
+            panic!("{id:?} must wait for the shuffle choice");
+        };
+        assert_eq!(shuffle.source_id, "POWER.STRATAGEM_POWER", "{id:?}");
+        assert_eq!(shuffle.candidates.len(), shuffled.len());
+        assert!(shuffled.iter().all(|h| shuffle.candidates.contains(h)));
+        assert_eq!(state.player.block, block);
+        let tail = CombatEngine::resume_choice(&mut state, &content, &[0]).unwrap();
+        assert_eq!(state.player.block, block);
+
+        if id == CardId::Armaments {
+            assert_eq!(tail, StepOutcome::Completed);
+            assert_eq!(state.player.hand.len(), 4);
+            for &h in &state.player.hand {
+                let card = state.card(h).unwrap();
+                assert_eq!(card.upgrade_level, 1, "Armaments should upgrade {:?}", card.id);
+            }
+        } else {
+            let StepOutcome::NeedsChoice(exhaust) = tail else {
+                panic!("True Grit must offer its own choice after the draw");
+            };
+            assert_eq!(exhaust.source_id, "CARD.TRUE_GRIT");
+            assert_eq!(exhaust.candidates.as_slice(), state.player.hand.as_slice());
+            assert_eq!(exhaust.candidates.len(), 4);
+            let idx = exhaust.candidates.iter().position(|&h| h == strike).unwrap();
+            assert_eq!(CombatEngine::resume_choice(&mut state, &content, &[idx]).unwrap(),
+                StepOutcome::Completed);
+            assert_eq!(state.player.exhaust.as_slice(), &[strike]);
+            assert_eq!(state.player.block, block);
+        }
+    }
+}
+
+#[test]
 fn pillage_continues_from_the_card_drawn_after_stratagem() {
     use sts2_kernel::commands::power;
 

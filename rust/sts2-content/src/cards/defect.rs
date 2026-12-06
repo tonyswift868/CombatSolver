@@ -631,12 +631,9 @@ pub fn on_play(
                     statuses.push(h);
                 }
             }
+            let upg_level = i32::from(ctx.is_upgraded(state)?);
             for status_h in statuses {
-                if let Some(rep) = card_cmd::transform(state, content, status_h, CardId::Fuel)? {
-                    if upg {
-                        card_cmd::upgrade(state, content, rep)?;
-                    }
-                }
+                card_cmd::transform_with_upgrade(state, content, status_h, CardId::Fuel, upg_level)?;
             }
             Ok(CardPlayOutcome::default())
         }
@@ -703,7 +700,7 @@ pub fn on_play(
 
         CardId::Darkness => {
             orb::channel(state, content, OrbId::DarkOrb)?;
-            let trigger_count = if upg { 2 } else { 1 };
+            let trigger_count = if ctx.is_upgraded(state)? { 2 } else { 1 };
             let orb_count = state.player.orbs.len();
             for idx in 0..orb_count {
                 if state.player.orbs.get(idx).is_some_and(|o| o.id == OrbId::DarkOrb) {
