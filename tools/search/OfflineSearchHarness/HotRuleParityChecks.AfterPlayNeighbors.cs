@@ -33,11 +33,12 @@ internal static partial class HotRuleParityChecks
         oracle.Start(combat, trackAccounting: false);
         oracle.Bind(combat, play, native);
         var prompts = new List<LockstepChoicePrompt>();
-        var selector = PrepareAfterPlayChoices(root, play, [Pick616("FLICK_FLACK")], prompts, out var hot, out _);
+        var selector = PrepareAfterPlayChoices(root, play, [Pick616("FLICK_FLACK")], prompts, out var hot, out var cold);
         HotCombatOutcome outcome;
         using (RunManager.Instance.CardSelectorStack.PushSelector(player, selector))
             outcome = RealCombatDriver.RunRealCombatAction(loop, combat, native, externalErrorProbe: () => selector.LastError);
         oracle.CompareAfter(combat, outcome, in hot, prompts, 1);
+        AssertManagedBoundary616(combat, in hot, cold, root.Rules);
         var pcs = player.PlayerCombatState!;
         bool equal = prompts is [{ Selection.Count: 1 }] && pcs.Hand.Cards.Single().Id.Entry == "NEUTRALIZE"
             && pcs.DrawPile.Cards.Count == 2 && pcs.DiscardPile.Cards.Contains(sly)
@@ -88,7 +89,7 @@ internal static partial class HotRuleParityChecks
         var prompt = prompts.Single();
         if (prompt.Max != 999999999 || prompt.Min != 0 || prompt.Options.Count != 5)
             throw new InvalidDataException("Unexpected native Gambling Chip selection bounds or hand.");
-        AssertManagedOpening616(combat, in hot, cold, rules!);
+        AssertManagedBoundary616(combat, in hot, cold, rules!);
         var pcs = LocalContext.GetMe(combat)!.PlayerCombatState!;
         bool playedSly = combat.Enemies.Single().CurrentHp < hp;
         bool equal = prompts.Count == 1 && prompts[0].Selection.Count == picks.Length
@@ -124,7 +125,7 @@ internal static partial class HotRuleParityChecks
         string selectedId = prompt.Options[prompt.Selection.Single()].Id.Entry;
         ReplayAfterPlayChoices(root!, HotAction.TurnSetup(), [new(HotChoiceKind.GeneratedCard, selectedId, 0, "", 0)],
             out var hot, out var cold, out _, out _);
-        AssertManagedOpening616(combat, in hot, cold, root!.Rules);
+        AssertManagedBoundary616(combat, in hot, cold, root!.Rules);
         var generated = LocalContext.GetMe(combat)!.PlayerCombatState!.Hand.Cards.Single(card => card.DeckVersion is null);
         var managed = hot.Cards[hot.HandCount - 1];
         bool equal = prompts is [{ Selection.Count: 1 }] && generated.Id.Entry == selectedId
@@ -171,6 +172,57 @@ internal static partial class HotRuleParityChecks
         return equal;
     }
 
+    private static bool CheckAfterPlayPending(MainLoopContext loop, bool exhaust)
+    {
+        var combat = RealCombatDriver.StartCombat(loop, new CombatSetupSpec
+        {
+            CharacterId = "SILENT", Seed = "GKDUQN5PSEYK", ClearStarterRelics = true,
+            Relics = exhaust ? [] : ["UNCEASING_TOP"],
+            InitialPowers = exhaust ? [new("STRATAGEM_POWER", 1), new("DARK_EMBRACE_POWER", 1)]
+                : [new("STRATAGEM_POWER", 1)],
+        });
+        var player = LocalContext.GetMe(combat)!;
+        loop.RunUntilCompleted(ChoiceBenchRunner.ReplaceCombatPilesAsync(combat, player, [new("DEFEND_SILENT")],
+            [], [new("BACKFLIP"), new("NEUTRALIZE")], []), Timeout, "Prepare post-play choice");
+        var played = player.PlayerCombatState!.Hand.Cards.Single();
+        if (exhaust)
+            CardCmd.ApplyKeyword(played, CardKeyword.Exhaust);
+        played.SetToFreeThisTurn();
+
+        var root = HotRootBuilder.BuildFromLive(combat);
+        var probe = root.RootState;
+        HotParallelExpander.AssignDeterministicCardUids(ref probe);
+        var uid = probe.Cards[0].CardUid;
+        var coldProbe = root.RootCold;
+        HotExecScratch scratch = new();
+        var action = HotAction.PlayCard(0, -1);
+        var pending = HotCombatEngine.Step(ref probe, ref coldProbe, root.Rules, scratch, action);
+        var atPrompt = HotCombatEngine.FindCardIndexByUidAnyPile(in probe, uid);
+        string pendingKey = atPrompt < 0 ? "" : HotContinuationStamp.FormatChoiceCardKey(in probe.Cards[atPrompt], coldProbe, root.Rules);
+        if (!pending.NeedsChoice || scratch.PendingChoiceKind != HotChoiceKind.DrawPile
+            || !pendingKey.Contains("|energy=False:0|", StringComparison.Ordinal))
+        {
+            Console.WriteLine($"[DIFF] Pending Stratagem must see the played card still free: {pending}, {pendingKey}");
+            return false;
+        }
+        Console.WriteLine($"[PASS] Pending Stratagem still has played UID {uid} at cost 0 (exhaust={exhaust}).");
+
+        var native = RealCombatAction.PlayCard(played, null);
+        var prompts = new List<LockstepChoicePrompt>();
+        var selector = PrepareAfterPlayChoices(root, action,
+            [new(HotChoiceKind.DrawPile, "NEUTRALIZE", 0, "", -1)], prompts, out var hot, out var cold);
+        using (RunManager.Instance.CardSelectorStack.PushSelector(player, selector))
+            RealCombatDriver.RunRealCombatAction(loop, combat, native, externalErrorProbe: () => selector.LastError);
+        AssertManagedBoundary616(combat, in hot, cold, root.Rules);
+        int after = HotCombatEngine.FindCardIndexByUidAnyPile(in hot, uid);
+        string nativeKey = HotImportSupport.FormatLiveChoiceCardKey(played);
+        bool restored = prompts is [{ Selection.Count: 1 }] && after >= 0
+            && nativeKey.Contains("|energy=False:1|", StringComparison.Ordinal)
+            && nativeKey == HotContinuationStamp.FormatChoiceCardKey(in hot.Cards[after], cold, root.Rules);
+        Console.WriteLine($"[{(restored ? "PASS" : "DIFF")}] Resolving the Stratagem choice expires the same UID's cost (exhaust={exhaust}).");
+        return restored;
+    }
+
     private static CombatState Start616Fight(MainLoopContext loop) => RealCombatDriver.StartCombat(loop, new CombatSetupSpec
     {
         CharacterId = "SILENT", Seed = "GKDUQN5PSEYK", ClearStarterRelics = true,
@@ -199,7 +251,7 @@ internal static partial class HotRuleParityChecks
             throw new InvalidDataException($"Expected {picks.Length} choices including confirmation, resolved {resolved.Length}.");
     }
 
-    private static void AssertManagedOpening616(CombatState combat, in CombatHotState hot, HotColdSidecar? cold, HotRules rules)
+    private static void AssertManagedBoundary616(CombatState combat, in CombatHotState hot, HotColdSidecar? cold, HotRules rules)
     {
         var simulated = new ContinuationStamp(HotContinuationStamp.CaptureFromHot(in hot, cold, rules));
         var native = new ContinuationStamp(HotContinuationStamp.StripModStampSections(ContinuationStamp.CaptureLive(combat).StateText));
