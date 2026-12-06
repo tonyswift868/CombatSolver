@@ -3964,7 +3964,7 @@ pub fn pack_state(state: &BattleState, out: &mut Vec<u8>) {
             w.var_i32_unchecked(sh.prior_exhaust_count);
         }
     } else {
-        w.ensure(60);
+        w.ensure(64);
         unsafe {
             w.u8_unchecked(1);
             w.i32_unchecked(gr.hand_of_greed);
@@ -3977,6 +3977,7 @@ pub fn pack_state(state: &BattleState, out: &mut Vec<u8>) {
             w.i32_unchecked(gr.goopy);
             w.i32_unchecked(gr.forbidden_grimoire);
             w.i32_unchecked(gr.mad_science);
+            w.i32_unchecked(gr.show_off);
             w.i32_unchecked(sh.brightest_flame_max_hp_spent);
             w.var_i32_unchecked(sh.prior_player_unblocked_hits);
             w.var_i32_unchecked(sh.prior_player_damaged_turn);
@@ -5795,7 +5796,7 @@ fn unpack_state_inner(
             sh.brightest_flame_max_hp_spent = 0;
         }
         1 => {
-            let graw = r.take(44)?;
+            let graw = r.take(48)?;
             sh.growth_rewards.hand_of_greed = slice_i32(graw, 0);
             sh.growth_rewards.the_hunt = slice_i32(graw, 4);
             sh.growth_rewards.feed = slice_i32(graw, 8);
@@ -5806,7 +5807,8 @@ fn unpack_state_inner(
             sh.growth_rewards.goopy = slice_i32(graw, 28);
             sh.growth_rewards.forbidden_grimoire = slice_i32(graw, 32);
             sh.growth_rewards.mad_science = slice_i32(graw, 36);
-            sh.brightest_flame_max_hp_spent = slice_i32(graw, 40);
+            sh.growth_rewards.show_off = slice_i32(graw, 40);
+            sh.brightest_flame_max_hp_spent = slice_i32(graw, 44);
         }
         _ => return Err(()),
     }
@@ -6390,7 +6392,8 @@ pub fn pack_canonical_key(state: &BattleState, out: &mut Vec<u8>) {
         | (u16::from(gr.the_scythe != 0) << 6)
         | (u16::from(gr.goopy != 0) << 7)
         | (u16::from(gr.forbidden_grimoire != 0) << 8)
-        | (u16::from(gr.mad_science != 0) << 9);
+        | (u16::from(gr.mad_science != 0) << 9)
+        | (u16::from(gr.show_off != 0) << 10);
     w.u16(g_mask);
     if g_mask != 0 {
         if (g_mask & (1 << 0)) != 0 { w.i32(gr.hand_of_greed); }
@@ -6403,6 +6406,7 @@ pub fn pack_canonical_key(state: &BattleState, out: &mut Vec<u8>) {
         if (g_mask & (1 << 7)) != 0 { w.i32(gr.goopy); }
         if (g_mask & (1 << 8)) != 0 { w.i32(gr.forbidden_grimoire); }
         if (g_mask & (1 << 9)) != 0 { w.i32(gr.mad_science); }
+        if (g_mask & (1 << 10)) != 0 { w.i32(gr.show_off); }
     }
     w.i32(state.semantic_history.brightest_flame_max_hp_spent);
     w.i32(state.semantic_history.prior_player_unblocked_hits);
@@ -7199,7 +7203,8 @@ pub fn hash_canonical_key(state: &BattleState) -> crate::hash::StateHash {
             | (u16::from(gr.the_scythe != 0) << 6)
             | (u16::from(gr.goopy != 0) << 7)
             | (u16::from(gr.forbidden_grimoire != 0) << 8)
-            | (u16::from(gr.mad_science != 0) << 9);
+            | (u16::from(gr.mad_science != 0) << 9)
+            | (u16::from(gr.show_off != 0) << 10);
         h.mix_u64(
             (g_mask as u64)
                 | ((state.semantic_history.brightest_flame_max_hp_spent as u32 as u64) << 32),
@@ -7214,6 +7219,7 @@ pub fn hash_canonical_key(state: &BattleState) -> crate::hash::StateHash {
         if (g_mask & (1 << 7)) != 0 { h.mix_i32(gr.goopy); }
         if (g_mask & (1 << 8)) != 0 { h.mix_i32(gr.forbidden_grimoire); }
         if (g_mask & (1 << 9)) != 0 { h.mix_i32(gr.mad_science); }
+        if (g_mask & (1 << 10)) != 0 { h.mix_i32(gr.show_off); }
     }
 
     let sh = &state.semantic_history;
@@ -7563,6 +7569,28 @@ mod tests {
             unpack_state(&b1, &s1.static_ctx, &mut out).unwrap();
             assert_eq!(out, s1);
         }
+    }
+
+    #[test]
+    fn show_off_growth_survives_packing_and_changes_state_identity() {
+        let mut state = empty_scratch_state(dummy_ctx());
+        state.semantic_history.growth_rewards.feed = 1;
+        state.semantic_history.brightest_flame_max_hp_spent = 2;
+        let without_growth = hash_canonical_key(&state);
+        let mut previous_key = Vec::new();
+        pack_canonical_key(&state, &mut previous_key);
+
+        state.semantic_history.record_growth(sts2_kernel::GrowthSource::ShowOff);
+        let mut packed = Vec::new();
+        pack_state(&state, &mut packed);
+        let mut restored = empty_scratch_state(state.static_ctx.clone());
+        unsafe { unpack_state(&packed, &state.static_ctx, &mut restored) }.unwrap();
+        assert_eq!(restored.semantic_history.growth_rewards, state.semantic_history.growth_rewards);
+        assert_eq!(restored.semantic_history.brightest_flame_max_hp_spent, 2);
+        assert_ne!(hash_canonical_key(&restored), without_growth);
+        let mut key = Vec::new();
+        pack_canonical_key(&restored, &mut key);
+        assert_ne!(key, previous_key);
     }
 
     #[test]

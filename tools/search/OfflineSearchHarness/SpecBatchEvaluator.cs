@@ -773,7 +773,8 @@ internal static class SpecBatchEvaluator
         SolverPotionPolicy potionPolicy = SolverPotionPolicy.Smart,
         int budgetMs = 10_000,
         int dop = 1,
-        int maxTurns = 15)
+        int maxTurns = 15,
+        bool useRust = false)
     {
         EvalSpecInput input = new()
         {
@@ -787,7 +788,7 @@ internal static class SpecBatchEvaluator
             profile, defaultBeam: null, defaultNodes: null,
             potionPolicy, budgetMs, dop, maxTurns,
             emitPostState: emitPostState,
-            includePerTurn: false);
+            includePerTurn: false, useRust: useRust);
         return JsonSerializer.Serialize(record, WriteJsonLineOptions);
     }
 
@@ -805,7 +806,8 @@ internal static class SpecBatchEvaluator
         int maxTurns,
         bool emitPostState = false,
         bool includePerTurn = true,
-        string? resultType = null)
+        string? resultType = null,
+        bool useRust = false)
     {
         string effectiveProfile = input.Profile ?? defaultProfile;
         int? effectiveBeam = input.Beam ?? defaultBeam;
@@ -944,7 +946,7 @@ internal static class SpecBatchEvaluator
                 out bool turn1Exhausted, out bool allSolvesExhausted,
                 out bool onlyDeathRoutes, out int? deathTurn,
                 activePotionsUsed,
-                preEntryBoundary);
+                preEntryBoundary, useRust: useRust);
 
             EvalPostCombatState? postCombatState = emitPostState
                 ? CapturePostCombatState(
@@ -1335,7 +1337,8 @@ internal static class SpecBatchEvaluator
         out bool lastOnlyDeathRoutesFound,
         out int? lastDeathTurn,
         List<(int Slot, string PotionId)>? activePotionsUsed = null,
-        PreEntryCombatBoundary? preEntryBoundary = null)
+        PreEntryCombatBoundary? preEntryBoundary = null,
+        bool useRust = false)
     {
         Player player = LocalContext.GetMe(combat)!;
         int rootHp = player.Creature.CurrentHp;
@@ -1899,8 +1902,9 @@ internal static class SpecBatchEvaluator
                     }
 
                     Stopwatch sw = Stopwatch.StartNew();
-                    SolverResult solved = HotSearchCoordinator.Solve(
-                        root, names, damage, policy, CancellationToken.None, null);
+                    SolverResult solved = useRust
+                        ? OfflineRustSearch.Run($"{fightId}-{currentTurn}-{fightSolveCount}", combat, root, names, damage, settings, policy)
+                        : HotSearchCoordinator.Solve(root, names, damage, policy, CancellationToken.None, null);
                     sw.Stop();
 
                     fightSolveMs += sw.Elapsed.TotalMilliseconds;

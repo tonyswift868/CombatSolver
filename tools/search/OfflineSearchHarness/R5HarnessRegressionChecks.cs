@@ -28,20 +28,25 @@ namespace OfflineSearchHarness;
 /// 6. R1-Q4 + A.4 full 4-tuple resolved_deck (EnchantmentAmount) + MAD_SCIENCE 9-variant explicit & synthetic;
 /// 7. R1-Q4 + A.4 GOOPY post-combat EnchantmentAmount writeback & ImprovementPower post-combat upgrade writeback.
 /// </summary>
-internal static class R5HarnessRegressionChecks
+internal sealed class R5HarnessRegressionChecks(bool useRust)
 {
     private sealed record CheckOutcome(string Name, bool Passed, long ElapsedMs, string? Error);
 
     public static int Run(string[] args)
     {
-        if (args.Length > 0)
+        bool useRust = args is ["--rust", _, ..];
+        string? modDirectory = useRust ? Path.GetFullPath(args[1]) : null;
+        string[] selection = useRust ? args[2..] : args;
+        bool onlyGrowth = selection is ["--case8"];
+        if (!onlyGrowth && selection.Length != 0)
         {
-            Console.Error.WriteLine($"--verify-r5-harness 不接受额外参数：{string.Join(" ", args)}");
+            Console.Error.WriteLine("用法：--verify-r5-harness [--rust <mod-directory>] [--case8]");
             return 2;
         }
 
         Stopwatch totalSw = Stopwatch.StartNew();
-        Console.WriteLine("=== --verify-r5-harness ===");
+        Console.WriteLine($"=== --verify-r5-harness ({(useRust ? "Rust" : "C#")}) ===");
+        var checks = new R5HarnessRegressionChecks(useRust);
 
         HarnessLog.TraceInit = false;
         HarnessLog.VerboseGameLog = false;
@@ -64,37 +69,44 @@ internal static class R5HarnessRegressionChecks
         };
 
         List<CheckOutcome> outcomes = [];
+        void RunCase(string name, Action body)
+        {
+            if (!onlyGrowth || name.StartsWith("8/", StringComparison.Ordinal))
+                RunCheck(outcomes, name, body);
+        }
+
         try
         {
+            InCombatRustKernelBridge.ModDirectoryOverrideForTesting = modDirectory;
             GameBootstrap.EnsureBootstrapped(loop, modOptions);
 
-            RunCheck(outcomes, "1/RoyalPoisonOpeningHpAndGrossLoss",
-                () => VerifyRoyalPoisonOpeningHpAndGrossLoss(loop, workspaceDir, logDir));
-            RunCheck(outcomes, "2/RoyalPoisonPlusBathTowelOpeningGrossLoss",
-                () => VerifyRoyalPoisonPlusBathTowelOpeningGrossLoss(loop, workspaceDir, logDir));
-            RunCheck(outcomes, "3/EggsAndFresnelLensDeckRestoreAndSoulsPowerMiragePlus",
-                () => VerifyDeckRestoreBeforeAcquisitionRelics(loop, workspaceDir, logDir));
-            RunCheck(outcomes, "4/PumpkinCandleDefaultFiveAndExplicitZeroPrecedence",
+            RunCase("1/RoyalPoisonOpeningHpAndGrossLoss",
+                () => checks.VerifyRoyalPoisonOpeningHpAndGrossLoss(loop, workspaceDir, logDir));
+            RunCase("2/RoyalPoisonPlusBathTowelOpeningGrossLoss",
+                () => checks.VerifyRoyalPoisonPlusBathTowelOpeningGrossLoss(loop, workspaceDir, logDir));
+            RunCase("3/EggsAndFresnelLensDeckRestoreAndSoulsPowerMiragePlus",
+                () => checks.VerifyDeckRestoreBeforeAcquisitionRelics(loop, workspaceDir, logDir));
+            RunCase("4/PumpkinCandleDefaultFiveAndExplicitZeroPrecedence",
                 () => VerifyPumpkinCandleDefaultsAndExplicitZero(loop));
-            RunCheck(outcomes, "5/DelicateFrondPreEntryBeltAndExactPotionSlotCount",
-                () => VerifyDelicateFrondPreEntryBeltAndCapacity(loop, workspaceDir, logDir));
-            RunCheck(outcomes, "6/ResolvedDeckFourTupleAndMadScienceNineVariants",
-                () => VerifyResolvedDeckFourTupleAndMadScienceVariants(loop, workspaceDir, logDir));
-            RunCheck(outcomes, "7/GoopyAndImprovementPostCombatDeckMutationWriteback",
-                () => VerifyGoopyAndImprovementWriteback(loop, workspaceDir, logDir));
-            RunCheck(outcomes, "8/CrossCombatCardGrowthPersistenceTwoCopies",
-                () => VerifyCrossCombatCardGrowthPersistence(loop, workspaceDir, logDir));
-            RunCheck(outcomes, "9/DreadBossNoDominionLeakAct1AndAct2",
+            RunCase("5/DelicateFrondPreEntryBeltAndExactPotionSlotCount",
+                () => checks.VerifyDelicateFrondPreEntryBeltAndCapacity(loop, workspaceDir, logDir));
+            RunCase("6/ResolvedDeckFourTupleAndMadScienceNineVariants",
+                () => checks.VerifyResolvedDeckFourTupleAndMadScienceVariants(loop, workspaceDir, logDir));
+            RunCase("7/GoopyAndImprovementPostCombatDeckMutationWriteback",
+                () => checks.VerifyGoopyAndImprovementWriteback(loop, workspaceDir, logDir));
+            RunCase("8/CrossCombatCardGrowthPersistenceTwoCopies",
+                () => checks.VerifyCrossCombatCardGrowthPersistence(loop, workspaceDir, logDir));
+            RunCase("9/DreadBossNoDominionLeakAct1AndAct2",
                 () => VerifyDreadBossNoDominionLeak(loop));
-            RunCheck(outcomes, "10/DreadKnowledgeDemonDominionSlothAtRoot",
+            RunCase("10/DreadKnowledgeDemonDominionSlothAtRoot",
                 () => VerifyKnowledgeDemonDominionSlothAtRoot(loop));
 
-            RunCheck(outcomes, "11/MixedRelicsKeepAcquisitionOrder",
+            RunCase("11/MixedRelicsKeepAcquisitionOrder",
                 () => VerifyMixedRelicOrder(loop));
-            RunCheck(outcomes, "12/ExplicitPotionSlotCountBoundsBelt",
+            RunCase("12/ExplicitPotionSlotCountBoundsBelt",
                 () => VerifyExplicitPotionSlotCount(loop));
-            RunCheck(outcomes, "13/EntropicBrewVictoryLedger",
-                () => VerifyEntropicBrewVictoryLedger(loop, workspaceDir, logDir));
+            RunCase("13/EntropicBrewVictoryLedger",
+                () => checks.VerifyEntropicBrewVictoryLedger(loop, workspaceDir, logDir));
             int passed = outcomes.Count(static o => o.Passed);
             int failed = outcomes.Count - passed;
             Console.WriteLine();
@@ -111,6 +123,7 @@ internal static class R5HarnessRegressionChecks
         }
         finally
         {
+            InCombatRustKernelBridge.ModDirectoryOverrideForTesting = null;
             RealCombatDriver.CleanupActiveRun();
             BattleDamageTracker.Reset();
             ModRuntime.Session?.Dispose();
@@ -118,7 +131,7 @@ internal static class R5HarnessRegressionChecks
         }
     }
 
-    private static void VerifyEntropicBrewVictoryLedger(MainLoopContext loop, string workspaceDir, string logDir)
+    private void VerifyEntropicBrewVictoryLedger(MainLoopContext loop, string workspaceDir, string logDir)
     {
         CombatSetupSpec spec = new()
         {
@@ -136,7 +149,7 @@ internal static class R5HarnessRegressionChecks
 
         string json = SpecBatchEvaluator.EvaluateSetupForVerification(
             loop, "r5_entropic_brew_ledger", spec, workspaceDir, logDir,
-            potionPolicy: SolverPotionPolicy.RequireAtLeastOne, budgetMs: 2500, maxTurns: 4);
+            potionPolicy: SolverPotionPolicy.RequireAtLeastOne, budgetMs: 2500, maxTurns: 4, useRust: useRust);
         using JsonDocument doc = JsonDocument.Parse(json);
         JsonElement outcome = doc.RootElement.GetProperty("outcome");
         JsonElement postCombat = doc.RootElement.GetProperty("post_combat_state");
@@ -216,7 +229,7 @@ internal static class R5HarnessRegressionChecks
     // 1. ROYAL_POISON at full HP (77/77): pre_entry_hp=77, root_hp=73,
     //    opening_gross_hp_loss=4, hp_loss=4, gross_hp_loss=4 on 0-combat-dmg win
     // =========================================================================
-    private static void VerifyRoyalPoisonOpeningHpAndGrossLoss(MainLoopContext loop, string workspaceDir, string logDir)
+    private void VerifyRoyalPoisonOpeningHpAndGrossLoss(MainLoopContext loop, string workspaceDir, string logDir)
     {
         CombatSetupSpec spec = new()
         {
@@ -237,7 +250,7 @@ internal static class R5HarnessRegressionChecks
         };
 
         string json = SpecBatchEvaluator.EvaluateSetupForVerification(
-            loop, "r5_royal_poison", spec, workspaceDir, logDir, emitPostState: true);
+            loop, "r5_royal_poison", spec, workspaceDir, logDir, emitPostState: true, useRust: useRust);
         using JsonDocument doc = JsonDocument.Parse(json);
         JsonElement outcome = doc.RootElement.GetProperty("outcome");
 
@@ -258,7 +271,7 @@ internal static class R5HarnessRegressionChecks
     // 2. ROYAL_POISON + BATH_TOWEL at full HP (77/77):
     //    -4 then +4 => root_hp=77, hp_loss=0, opening_gross_hp_loss=4, gross_hp_loss=4
     // =========================================================================
-    private static void VerifyRoyalPoisonPlusBathTowelOpeningGrossLoss(MainLoopContext loop, string workspaceDir, string logDir)
+    private void VerifyRoyalPoisonPlusBathTowelOpeningGrossLoss(MainLoopContext loop, string workspaceDir, string logDir)
     {
         CombatSetupSpec spec = new()
         {
@@ -279,7 +292,7 @@ internal static class R5HarnessRegressionChecks
         };
 
         string json = SpecBatchEvaluator.EvaluateSetupForVerification(
-            loop, "r5_royal_poison_towel", spec, workspaceDir, logDir, emitPostState: true);
+            loop, "r5_royal_poison_towel", spec, workspaceDir, logDir, emitPostState: true, useRust: useRust);
         using JsonDocument doc = JsonDocument.Parse(json);
         JsonElement outcome = doc.RootElement.GetProperty("outcome");
 
@@ -298,7 +311,7 @@ internal static class R5HarnessRegressionChecks
     // 3. TOXIC_EGG / MOLTEN_EGG / FROZEN_EGG / FRESNEL_LENS must NOT mutate
     //    pre-existing deck cards; SOULS_POWER on Mirage+ must reconstruct cleanly
     // =========================================================================
-    private static void VerifyDeckRestoreBeforeAcquisitionRelics(MainLoopContext loop, string workspaceDir, string logDir)
+    private void VerifyDeckRestoreBeforeAcquisitionRelics(MainLoopContext loop, string workspaceDir, string logDir)
     {
         CombatSetupSpec spec = new()
         {
@@ -327,7 +340,7 @@ internal static class R5HarnessRegressionChecks
         };
 
         string json = SpecBatchEvaluator.EvaluateSetupForVerification(
-            loop, "r5_deck_restore", spec, workspaceDir, logDir, emitPostState: false);
+            loop, "r5_deck_restore", spec, workspaceDir, logDir, emitPostState: false, useRust: useRust);
         using JsonDocument doc = JsonDocument.Parse(json);
         JsonElement outcome = doc.RootElement.GetProperty("outcome");
         Check(outcome.GetProperty("hard_errors").GetInt32() == 0, $"Unexpected hard_error: {json}");
@@ -431,7 +444,7 @@ internal static class R5HarnessRegressionChecks
     // =========================================================================
     // 5. DELICATE_FROND pre-entry slot-preserving belt + exact PotionSlotCount
     // =========================================================================
-    private static void VerifyDelicateFrondPreEntryBeltAndCapacity(MainLoopContext loop, string workspaceDir, string logDir)
+    private void VerifyDelicateFrondPreEntryBeltAndCapacity(MainLoopContext loop, string workspaceDir, string logDir)
     {
         // Ascension 0 starts with 3 slots; explicitly requesting PotionSlotCount=2 must shrink to 2,
         // pre_entry_potions must be [null, null], and resolved_potions must have 2 potions filled by DelicateFrond.
@@ -457,7 +470,7 @@ internal static class R5HarnessRegressionChecks
 
         string json = SpecBatchEvaluator.EvaluateSetupForVerification(
             loop, "r5_delicate_frond", spec, workspaceDir, logDir,
-            emitPostState: true, potionPolicy: SolverPotionPolicy.Disabled);
+            emitPostState: true, potionPolicy: SolverPotionPolicy.Disabled, useRust: useRust);
         using JsonDocument doc = JsonDocument.Parse(json);
         JsonElement root = doc.RootElement;
         JsonElement outcome = root.GetProperty("outcome");
@@ -483,7 +496,7 @@ internal static class R5HarnessRegressionChecks
     // 6. Full 4-tuple resolved_deck (EnchantmentAmount=3) + MAD_SCIENCE explicit
     //    Skill+Chaos & Power+Improvement + synthetic 9-variant reachability
     // =========================================================================
-    private static void VerifyResolvedDeckFourTupleAndMadScienceVariants(MainLoopContext loop, string workspaceDir, string logDir)
+    private void VerifyResolvedDeckFourTupleAndMadScienceVariants(MainLoopContext loop, string workspaceDir, string logDir)
     {
         CombatSetupSpec spec = new()
         {
@@ -523,7 +536,7 @@ internal static class R5HarnessRegressionChecks
         };
 
         string json = SpecBatchEvaluator.EvaluateSetupForVerification(
-            loop, "r5_resolved_tuple", spec, workspaceDir, logDir, emitPostState: false);
+            loop, "r5_resolved_tuple", spec, workspaceDir, logDir, emitPostState: false, useRust: useRust);
         using JsonDocument doc = JsonDocument.Parse(json);
         Check(doc.RootElement.GetProperty("outcome").GetProperty("hard_errors").GetInt32() == 0,
             $"Unexpected hard_error: {json}");
@@ -578,7 +591,7 @@ internal static class R5HarnessRegressionChecks
     // =========================================================================
     // 7. GOOPY EnchantmentAmount increment & ImprovementPower upgrade writeback
     // =========================================================================
-    private static void VerifyGoopyAndImprovementWriteback(MainLoopContext loop, string workspaceDir, string logDir)
+    private void VerifyGoopyAndImprovementWriteback(MainLoopContext loop, string workspaceDir, string logDir)
     {
         // 7A: GOOPY post-combat EnchantmentAmount writeback (2 -> 3)
         // FuzzyWurmCrawler has 55-57 HP and attacks for 4 on Turn 1.
@@ -607,7 +620,7 @@ internal static class R5HarnessRegressionChecks
             };
 
             string json = SpecBatchEvaluator.EvaluateSetupForVerification(
-                loop, "r5_goopy_writeback", goopySpec, workspaceDir, logDir, emitPostState: true);
+                loop, "r5_goopy_writeback", goopySpec, workspaceDir, logDir, emitPostState: true, useRust: useRust);
             using JsonDocument doc = JsonDocument.Parse(json);
             JsonElement outcome = doc.RootElement.GetProperty("outcome");
             Check(outcome.GetProperty("hard_errors").GetInt32() == 0 && outcome.GetProperty("won").GetBoolean(),
@@ -667,7 +680,7 @@ internal static class R5HarnessRegressionChecks
             };
 
             string json = SpecBatchEvaluator.EvaluateSetupForVerification(
-                loop, "r5_improvement_writeback", imprSpec, workspaceDir, logDir, emitPostState: true);
+                loop, "r5_improvement_writeback", imprSpec, workspaceDir, logDir, emitPostState: true, useRust: useRust);
             using JsonDocument doc = JsonDocument.Parse(json);
             JsonElement outcome = doc.RootElement.GetProperty("outcome");
             Check(outcome.GetProperty("hard_errors").GetInt32() == 0 && outcome.GetProperty("won").GetBoolean(),
@@ -694,7 +707,7 @@ internal static class R5HarnessRegressionChecks
     // =========================================================================
     // 8. Cross-combat card growth persistence with 2 copies (GA, Scythe, ShowOff)
     // =========================================================================
-    private static void VerifyCrossCombatCardGrowthPersistence(MainLoopContext loop, string workspaceDir, string logDir)
+    private void VerifyCrossCombatCardGrowthPersistence(MainLoopContext loop, string workspaceDir, string logDir)
     {
         // Deck = [4x BACKSTAB+ (Innate, 0E, 15 dmg), <copyA @ idx 4>, <copyB @ idx 5>].
         // Turn 1 draws the 4 Innate BACKSTAB+ plus exactly 1 of the 2 unupgraded copies; the sibling copy stays
@@ -740,7 +753,7 @@ internal static class R5HarnessRegressionChecks
             expectedFight2Increased: 4);
     }
 
-    private static void VerifyTwoFightGrowthCase(
+    private void VerifyTwoFightGrowthCase(
         MainLoopContext loop,
         string workspaceDir,
         string logDir,
@@ -796,6 +809,8 @@ internal static class R5HarnessRegressionChecks
                 JsonElement ints = mut.GetProperty("ints");
                 hits.Add((idx, ints.GetProperty(curKey).GetInt32(), ints.GetProperty(incKey).GetInt32()));
             }
+            Console.WriteLine($"[native] {label} won={outcome.GetProperty("won")} end_hp={outcome.GetProperty("end_hp")} "
+                + $"deck_mutations={mutations.GetRawText()}");
             Check(hits.Count == 1,
                 $"{label}: expected exactly 1 {expectedCardId} deck_mutation (leaving sibling copy untouched), got {hits.Count}: {mutations.GetRawText()}");
             return hits[0];
@@ -820,7 +835,7 @@ internal static class R5HarnessRegressionChecks
             Cards = BuildDeck(cardId, grownIndex: null, dynamicVarKey, 0),
         };
         string json1 = SpecBatchEvaluator.EvaluateSetupForVerification(
-            loop, $"r5_growth_{caseTag}_f1", fight1Spec, workspaceDir, logDir, emitPostState: true);
+            loop, $"r5_growth_{caseTag}_f1", fight1Spec, workspaceDir, logDir, emitPostState: true, useRust: useRust);
         var (playedIdx, f1Cur, f1Inc) = ExtractSingleGrowthMutation(
             json1, cardId, currentScalarKey, increasedScalarKey, $"8/{caseTag}/Fight1");
         Check(playedIdx is 4 or 5, $"8/{caseTag}/Fight1: unexpected deck_index={playedIdx}.");
@@ -842,7 +857,7 @@ internal static class R5HarnessRegressionChecks
             Cards = BuildDeck(cardId, grownIndex: playedIdx, dynamicVarKey, f1Cur),
         };
         string json2 = SpecBatchEvaluator.EvaluateSetupForVerification(
-            loop, $"r5_growth_{caseTag}_f2", fight2Spec, workspaceDir, logDir, emitPostState: true);
+            loop, $"r5_growth_{caseTag}_f2", fight2Spec, workspaceDir, logDir, emitPostState: true, useRust: useRust);
         var (playedIdx2, f2Cur, f2Inc) = ExtractSingleGrowthMutation(
             json2, cardId, currentScalarKey, increasedScalarKey, $"8/{caseTag}/Fight2");
         Check(playedIdx2 == playedIdx,

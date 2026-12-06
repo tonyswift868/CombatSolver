@@ -546,12 +546,6 @@ fn map_policy(
             ));
         }
     }
-    if gb.show_off != 0 {
-        return Err((
-            "policy.growthBudgets.showOff",
-            "ShowOff growth budget is not supported".to_owned(),
-        ));
-    }
     if let Some(tp) = &gb.third_party {
         if tp.values().any(|&v| v != 0) {
             return Err((
@@ -571,6 +565,7 @@ fn map_policy(
         goopy: gb.goopy,
         forbidden_grimoire: gb.forbidden_grimoire,
         mad_science: gb.mad_science,
+        show_off: gb.show_off,
     };
 
     if let Some(limit) = p.brightest_flame_max_hp_loss_limit {
