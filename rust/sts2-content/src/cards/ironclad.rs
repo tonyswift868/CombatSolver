@@ -607,29 +607,13 @@ pub fn on_play(
             hooks::after_card_generated_for_combat(state, content, clone_h, Some(owner))?;
             Ok(CardPlayOutcome::default())
         }
-        CardId::Armaments => {
-            gain_block(state, content, owner, ctx, Dec::from_i32(5))?;
-            if ctx.is_upgraded(state)? {
-                let hand: SmallVec<[CardHandle; 16]> = SmallVec::from_slice(&state.player.hand);
-                for h in hand {
-                    card_cmd::upgrade(state, content, h)?;
-                }
-                return Ok(CardPlayOutcome::default());
+        CardId::Armaments | CardId::TrueGrit => {
+            let blk = if card.id == CardId::Armaments { 5 } else if upg { 9 } else { 7 };
+            gain_block(state, content, owner, ctx, Dec::from_i32(blk))?;
+            if state.pending.is_some() {
+                return Ok(CardPlayOutcome::resume_after_child(BLOCK_SKILL_AFTER_BLOCK));
             }
-            match select_from_hand_for_upgrade(
-                state,
-                content,
-                card.id.model_id_str(),
-                choice_queue,
-            )? {
-                SelectResult::Selected(selected) => {
-                    if let Some(&h) = selected.first() {
-                        card_cmd::upgrade(state, content, h)?;
-                    }
-                    Ok(CardPlayOutcome::default())
-                }
-                SelectResult::NeedsChoice(req) => Ok(CardPlayOutcome::with_choice(req, 1)),
-            }
+            finish_block_skill(content, state, ctx, card.id, choice_queue)
         }
         CardId::AshenStrike => {
             let target = require_target(ctx, card.id)?;
@@ -1331,31 +1315,6 @@ pub fn on_play(
             apply_power(state, content, PowerId::VulnerablePower, target, vuln, owner, ctx.card)?;
             Ok(CardPlayOutcome::default())
         }
-        CardId::TrueGrit => {
-            let blk = Dec::from_i32(if upg { 9 } else { 7 });
-            gain_block(state, content, owner, ctx, blk)?;
-            if ctx.is_upgraded(state)? {
-                match select_from_hand(state, content, 1, 1, card.id.model_id_str(), choice_queue)? {
-                    SelectResult::Selected(selected) => {
-                        if let Some(&h) = selected.first() {
-                            card_pile::exhaust(state, content, h, false)?;
-                        }
-                        Ok(CardPlayOutcome::default())
-                    }
-                    SelectResult::NeedsChoice(req) => Ok(CardPlayOutcome::with_choice(req, 1)),
-                }
-            } else {
-                let chosen = state
-                    .run_rngs
-                    .get_mut(RunRngType::CombatCardSelection)
-                    .next_item(&state.player.hand)
-                    .copied();
-                if let Some(h) = chosen {
-                    card_pile::exhaust(state, content, h, false)?;
-                }
-                Ok(CardPlayOutcome::default())
-            }
-        }
         CardId::TwinStrike => {
             let target = require_target(ctx, card.id)?;
             let dmg = Dec::from_i32(if upg { 7 } else { 5 });
@@ -1402,6 +1361,56 @@ pub fn on_play(
 const EXHAUST_TAIL: u8 = 2;
 const EXHAUST_TAIL_UPGRADED: u8 = 3;
 const PILLAGE_AFTER_DRAW: u8 = 1;
+const BLOCK_SKILL_PICK: u8 = 1;
+const BLOCK_SKILL_AFTER_BLOCK: u8 = 6;
+
+fn finish_block_skill(
+    content: &dyn ContentDispatcher,
+    state: &mut BattleState,
+    ctx: &CardPlayContext,
+    id: CardId,
+    choice_queue: &mut SmallVec<[Vec<usize>; 2]>,
+) -> Result<CardPlayOutcome, KernelError> {
+    let upgraded = ctx.is_upgraded(state)?;
+    let selection = if id == CardId::Armaments {
+        if upgraded {
+            let hand: SmallVec<[CardHandle; 16]> = SmallVec::from_slice(&state.player.hand);
+            for h in hand {
+                card_cmd::upgrade(state, content, h)?;
+            }
+            return Ok(CardPlayOutcome::default());
+        }
+        select_from_hand_for_upgrade(state, content, id.model_id_str(), choice_queue)?
+    } else if upgraded {
+        select_from_hand(state, content, 1, 1, id.model_id_str(), choice_queue)?
+    } else {
+        let chosen = state.run_rngs.get_mut(RunRngType::CombatCardSelection)
+            .next_item(&state.player.hand).copied();
+        return apply_block_skill_pick(content, state, id, chosen);
+    };
+    match selection {
+        SelectResult::Selected(selected) => {
+            apply_block_skill_pick(content, state, id, selected.first().copied())
+        }
+        SelectResult::NeedsChoice(req) => Ok(CardPlayOutcome::with_choice(req, BLOCK_SKILL_PICK)),
+    }
+}
+
+fn apply_block_skill_pick(
+    content: &dyn ContentDispatcher,
+    state: &mut BattleState,
+    id: CardId,
+    chosen: Option<CardHandle>,
+) -> Result<CardPlayOutcome, KernelError> {
+    if let Some(h) = chosen {
+        if id == CardId::Armaments {
+            card_cmd::upgrade(state, content, h)?;
+        } else {
+            card_pile::exhaust(state, content, h, false)?;
+        }
+    }
+    Ok(CardPlayOutcome::default())
+}
 
 fn pillage_draw_loop(
     content: &dyn ContentDispatcher,
@@ -1511,11 +1520,12 @@ pub fn on_play_resume(
             Ok(CardPlayOutcome::default())
         }
         CardId::SecondWind => second_wind(content, state, ctx, selected, resume_step),
-        CardId::Armaments => {
-            if let Some(&h) = selected.first() {
-                card_cmd::upgrade(state, content, h)?;
+        CardId::Armaments | CardId::TrueGrit => {
+            if resume_step == BLOCK_SKILL_AFTER_BLOCK {
+                finish_block_skill(content, state, ctx, card.id, &mut SmallVec::new())
+            } else {
+                apply_block_skill_pick(content, state, card.id, selected.first().copied())
             }
-            Ok(CardPlayOutcome::default())
         }
         CardId::Brand => {
             if let Some(&h) = selected.first() {
@@ -1536,12 +1546,6 @@ pub fn on_play_resume(
         CardId::Headbutt => {
             if let Some(&chosen) = selected.first() {
                 card_pile::add_sync(state, chosen, PileType::Draw, CardPilePosition::Top);
-            }
-            Ok(CardPlayOutcome::default())
-        }
-        CardId::TrueGrit => {
-            if let Some(&h) = selected.first() {
-                card_pile::exhaust(state, content, h, false)?;
             }
             Ok(CardPlayOutcome::default())
         }
