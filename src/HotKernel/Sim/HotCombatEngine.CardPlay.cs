@@ -169,20 +169,8 @@ internal static partial class HotCombatEngine
             playOffsetInPlay = refreshedPlayIdx - s.PlayStart;
 
         ClearPlayerTurnEndRequest();
-        int savedCardBlockGains = scratch.CardBlockGainsInCurrentPlay;
-        bool played;
-        EnterCardOrPotionEffect();
-        try
-        {
-            played = ResolveMovedCardInPlay(ref s, ref cold, rules, scratch, playOffsetInPlay, targetEnemySlot, energyValue, starValue, isAutoPlay: false, forceExhaust: false);
-        }
-        finally
-        {
-            scratch.CardBlockGainsInCurrentPlay = savedCardBlockGains;
-            ExitCardOrPotionEffect();
-        }
-        if (played)
-            CheckForEmptyHand(ref s, ref cold, rules, scratch);
+        bool played = ResolveAndFinishMovedCardPlay(ref s, ref cold, rules, scratch, playOffsetInPlay,
+            targetEnemySlot, energyValue, starValue, isAutoPlay: false, forceExhaust: false);
         bool endTurnRequested = ConsumePlayerTurnEndRequest();
         if (played && endTurnRequested && !scratch.NeedsChoice && !CheckWinCondition(ref s, rules) && !IsOverOrEnding(in s))
             ExecuteEndTurn(ref s, ref cold, rules, scratch);
@@ -336,21 +324,8 @@ internal static partial class HotCombatEngine
         int playIdx = alreadyInPlay ? cardIdx : HotPiles.MoveCard(ref s, cardIdx, HotPileKind.Play, s.PlayCount);
         EnsureCardUid(ref s, playIdx);
         int playOffsetInPlay = playIdx - s.PlayStart;
-        int savedCardBlockGains = scratch.CardBlockGainsInCurrentPlay;
-        bool played;
-        EnterCardOrPotionEffect();
-        try
-        {
-            played = ResolveMovedCardInPlay(ref s, ref cold, rules, scratch, playOffsetInPlay, targetEnemySlot, energyValue: energyValue, starValue: starValue, isAutoPlay: true, forceExhaust: forceExhaust);
-        }
-        finally
-        {
-            scratch.CardBlockGainsInCurrentPlay = savedCardBlockGains;
-            ExitCardOrPotionEffect();
-        }
-        if (played)
-            CheckForEmptyHand(ref s, ref cold, rules, scratch);
-        return played;
+        return ResolveAndFinishMovedCardPlay(ref s, ref cold, rules, scratch, playOffsetInPlay,
+            targetEnemySlot, energyValue, starValue, isAutoPlay: true, forceExhaust);
     }
 
     private static void MoveCardToResultPileWithoutPlaying(
@@ -426,12 +401,30 @@ internal static partial class HotCombatEngine
         int playIdx = HotPiles.AddCard(ref s, in copy, HotPileKind.Play, s.PlayCount);
         EnsureCardUid(ref s, playIdx);
         int playOffsetInPlay = playIdx - s.PlayStart;
+        return ResolveAndFinishMovedCardPlay(ref s, ref cold, rules, scratch, playOffsetInPlay,
+            targetEnemySlot, energyValue, starValue, isAutoPlay: true, forceExhaust);
+    }
+
+    private static bool ResolveAndFinishMovedCardPlay(
+        ref CombatHotState s,
+        ref HotColdSidecar? cold,
+        HotRules rules,
+        HotExecScratch scratch,
+        int playOffsetInPlay,
+        int targetEnemySlot,
+        int energyValue,
+        int starValue,
+        bool isAutoPlay,
+        bool forceExhaust)
+    {
         int savedCardBlockGains = scratch.CardBlockGainsInCurrentPlay;
         bool played;
+        ushort cleanupUid;
         EnterCardOrPotionEffect();
         try
         {
-            played = ResolveMovedCardInPlay(ref s, ref cold, rules, scratch, playOffsetInPlay, targetEnemySlot, energyValue: energyValue, starValue: starValue, isAutoPlay: true, forceExhaust: forceExhaust);
+            played = ResolveMovedCardInPlay(ref s, ref cold, rules, scratch, playOffsetInPlay,
+                targetEnemySlot, energyValue, starValue, isAutoPlay, forceExhaust, out cleanupUid);
         }
         finally
         {
@@ -440,6 +433,14 @@ internal static partial class HotCombatEngine
         }
         if (played)
             CheckForEmptyHand(ref s, ref cold, rules, scratch);
+
+        // Native cleanup runs after empty-hand hooks, which can reshuffle or draw this card.
+        if (!scratch.NeedsChoice && cleanupUid != 0)
+        {
+            int cardIdx = FindCardIndexByUidAnyPile(in s, cleanupUid);
+            if (cardIdx >= 0)
+                HotCostModifiers.ExpireAfterPlay(ref s.Cards[cardIdx], ref cold);
+        }
         return played;
     }
 
@@ -522,8 +523,10 @@ internal static partial class HotCombatEngine
         int energyValue,
         int starValue,
         bool isAutoPlay,
-        bool forceExhaust)
+        bool forceExhaust,
+        out ushort cleanupUid)
     {
+        cleanupUid = 0;
         int playIdx = s.PlayStart + playOffsetInPlay;
         scratch.CurrentPlayTargetSlot = targetEnemySlot;
 
@@ -863,7 +866,7 @@ internal static partial class HotCombatEngine
             }
         }
 
-        // 4. Move from Play -> Result pile & expire WhenPlayed cost modifiers
+        // 4. Move from Play to the result pile. The caller finishes cleanup after empty-hand hooks.
         if ((s.Player.Flags & HotCreatureFlags.Alive) != 0)
         {
             int finalPlayIdx = FindCardIndexByUid(in s, HotPileKind.Play, playCardUid);
@@ -876,75 +879,31 @@ internal static partial class HotCombatEngine
                 }
                 else if (resultPile == (byte)HotPileKind.Exhaust)
                 {
+                    cleanupUid = playCardUid;
                     if (!IsOverOrEnding(in s))
                     {
                         // STS2 0.113.1 CardModel.OnPlayWrapper (CardModel.cs:2177, 2186-2193):
                         // CardCmd.Exhaust (and AfterCardExhausted hooks like BurningSticks cloning the card)
                         // runs BEFORE AfterCardPlayedCleanup expires WhenPlayed energy/star cost modifiers.
                         int dstIdx = HotPiles.MoveCard(ref s, finalPlayIdx, HotPileKind.Exhaust, s.ExhaustCount);
-                        ushort exhaustedUid = s.Cards[dstIdx].CardUid;
                         s.Counters[(int)HotCounterSlot.CardsExhaustedThisTurn]++;
                         s.Counters[(int)HotCounterSlot.HistoryCardsExhausted]++;
                         FireAfterCardExhausted(ref s, ref cold, rules, scratch, dstIdx, causedByEthereal: false);
-                        int liveIdx = FindCardIndexByUid(in s, HotPileKind.Exhaust, exhaustedUid);
-                        if (liveIdx < 0)
-                            liveIdx = FindCardIndexByUidAnyPile(in s, exhaustedUid);
-                        if (liveIdx >= 0)
-                            HotCostModifiers.ExpireAfterPlay(ref s.Cards[liveIdx], ref cold);
-                    }
-                    else
-                    {
-                        HotCostModifiers.ExpireAfterPlay(ref s.Cards[finalPlayIdx], ref cold);
-                    }
-                }
-                else if (resultPile == ResultPileDrawTop)
-                {
-                    if (!IsCombatEnding(in s, rules))
-                    {
-                        int dstIdx = HotPiles.MoveCard(ref s, finalPlayIdx, HotPileKind.Draw, 0);
-                        HotCostModifiers.ExpireAfterPlay(ref s.Cards[dstIdx], ref cold);
-                    }
-                    else
-                    {
-                        HotCostModifiers.ExpireAfterPlay(ref s.Cards[finalPlayIdx], ref cold);
-                    }
-                }
-                else if (resultPile == ResultPileHandTop)
-                {
-                    if (!IsCombatEnding(in s, rules))
-                    {
-                        int dstIdx = MoveCardToHandOrDiscardTop(ref s, finalPlayIdx);
-                        if (dstIdx >= 0)
-                            HotCostModifiers.ExpireAfterPlay(ref s.Cards[dstIdx], ref cold);
-                    }
-                    else
-                    {
-                        HotCostModifiers.ExpireAfterPlay(ref s.Cards[finalPlayIdx], ref cold);
-                    }
-                }
-                else if (resultPile == (byte)HotPileKind.Hand)
-                {
-                    if (!IsCombatEnding(in s, rules))
-                    {
-                        int dstIdx = MoveCardToHandOrDiscard(ref s, finalPlayIdx);
-                        if (dstIdx >= 0)
-                            HotCostModifiers.ExpireAfterPlay(ref s.Cards[dstIdx], ref cold);
-                    }
-                    else
-                    {
-                        HotCostModifiers.ExpireAfterPlay(ref s.Cards[finalPlayIdx], ref cold);
                     }
                 }
                 else
                 {
+                    cleanupUid = playCardUid;
                     if (!IsCombatEnding(in s, rules))
                     {
-                        int dstIdx = HotPiles.MoveCard(ref s, finalPlayIdx, HotPileKind.Discard, s.DiscardCount);
-                        HotCostModifiers.ExpireAfterPlay(ref s.Cards[dstIdx], ref cold);
-                    }
-                    else
-                    {
-                        HotCostModifiers.ExpireAfterPlay(ref s.Cards[finalPlayIdx], ref cold);
+                        if (resultPile == ResultPileDrawTop)
+                            HotPiles.MoveCard(ref s, finalPlayIdx, HotPileKind.Draw, 0);
+                        else if (resultPile == ResultPileHandTop)
+                            MoveCardToHandOrDiscardTop(ref s, finalPlayIdx);
+                        else if (resultPile == (byte)HotPileKind.Hand)
+                            MoveCardToHandOrDiscard(ref s, finalPlayIdx);
+                        else
+                            HotPiles.MoveCard(ref s, finalPlayIdx, HotPileKind.Discard, s.DiscardCount);
                     }
                 }
             }

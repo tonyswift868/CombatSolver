@@ -1069,7 +1069,7 @@ internal static class CombatDiffFuzzer
         }
     }
 
-    private static void ResolveReplayChoices(
+    internal static void ResolveReplayChoices(
         in CombatHotState state,
         HotColdSidecar? cold,
         HotRules rules,
