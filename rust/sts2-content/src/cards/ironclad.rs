@@ -1485,7 +1485,6 @@ pub fn on_play_resume(
     let card = *state
         .card(ctx.card)
         .ok_or_else(|| KernelError::InvalidState("missing card".to_owned()))?;
-    let upg = card.upgrade_level > 0;
     let owner = state.player.creature_handle;
     match card.id {
         CardId::Pillage => pillage_draw_loop(content, state, Some(selected)),
@@ -1528,18 +1527,18 @@ pub fn on_play_resume(
             }
         }
         CardId::Brand => {
+            let str_amt = Dec::from_i32(if card.upgrade_level > 0 { 2 } else { 1 });
             if let Some(&h) = selected.first() {
                 card_pile::exhaust(state, content, h, false)?;
             }
-            let str_amt = Dec::from_i32(if upg { 2 } else { 1 });
             apply_power(state, content, PowerId::StrengthPower, owner, str_amt, owner, ctx.card)?;
             Ok(CardPlayOutcome::default())
         }
         CardId::BurningPact => {
+            let cards = if card.upgrade_level > 0 { 3 } else { 2 };
             if let Some(&h) = selected.first() {
                 card_pile::exhaust(state, content, h, false)?;
             }
-            let cards = if upg { 3 } else { 2 };
             let _ = card_pile::draw(state, content, cards, false)?;
             Ok(CardPlayOutcome::default())
         }
