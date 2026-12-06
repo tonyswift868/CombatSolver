@@ -42,6 +42,10 @@ internal static class PotionEconomyChecks
         {
             if (id is "extreme" or "fairy")
                 CheckTerminal(loop, options, backend, id);
+            else if (id is "growth-stop" or "growth-stop-keep" or "growth-single")
+                CheckGrowthStop(loop, options, backend, id);
+            else if (id.StartsWith("bench-") || id is "two-slots" or "two-slots-keep" or "brew-paid" or "brew-paid-keep" or "brew-price")
+                CheckReviewRoot(loop, options, backend, id);
             else
                 CheckBelt(loop, options, backend, id);
             Console.WriteLine($"PASS {backend}/{id}");
@@ -215,6 +219,147 @@ internal static class PotionEconomyChecks
         }
     }
 
+    private static void CheckReviewRoot(MainLoopContext loop, HarnessOptions options, string backend, string id)
+    {
+        const string Brew = "ENTROPIC_BREW";
+        const string Block = "BLOCK_POTION";
+        bool bench = id.StartsWith("bench-");
+        bool twoSlots = id.StartsWith("two-slots");
+        bool keep = id.EndsWith("-keep");
+        string attack = twoSlots || bench ? Strike : "STRIKE_IRONCLAD";
+        string seed = bench ? "REVIEW599AB" : Seed;
+        string encounter = id switch
+        {
+            "bench-elite" => "PHROG_PARASITE_ELITE",
+            "bench-boss" => "AEONGLASS_BOSS",
+            _ => "FUZZY_WURM_CRAWLER_WEAK",
+        };
+        string[] potions = twoSlots ? [Fortifier, Fortifier] : bench ? [Block, "FIRE_POTION"] : [Brew, Block, Block];
+        CardInjectionSpec[] cards = twoSlots ? [new(Alchemize, UpgradeLevel: 1), new(attack)]
+            : !bench ? [new(attack)]
+            : id == "bench-normal" ? [new(attack), new("RIP_AND_TEAR"), new("DEFEND_SILENT"), new("NEUTRALIZE")]
+            : id == "bench-elite" ? [new(attack), new(Alchemize), new("DAGGER_THROW"), new("DEFEND_SILENT"), new("NEUTRALIZE")]
+            : [new(attack), new("RIP_AND_TEAR"), new("DAGGER_THROW"), new("DEFEND_SILENT"), new("NEUTRALIZE")];
+        var setup = new CombatSetupSpec
+        {
+            CharacterId = twoSlots || bench ? "SILENT" : "IRONCLAD",
+            EncounterId = encounter, Seed = seed, ClearStarterDeck = true, ClearStarterRelics = true,
+            PlayerHp = 60, PlayerMaxHp = 60, Cards = cards, Potions = potions,
+            PotionSlotCount = potions.Length, Relics = !twoSlots && !bench ? ["REPTILE_TRINKET"] : [],
+            InitialPowers = twoSlots ? [new("BURST_POWER", 1)] : [],
+        };
+        CombatState combat = RealCombatDriver.StartCombat(loop, setup);
+        Player player = LocalContext.GetMe(combat)!;
+        foreach (Creature enemy in combat.Enemies.Where(e => e.IsAlive))
+        {
+            int limit = id switch { "bench-normal" => 13, "bench-elite" => 17, "bench-boss" => 22, _ => 6 };
+            enemy.SetCurrentHpInternal(Math.Min(limit, enemy.CurrentHp));
+        }
+        var thresholds = twoSlots
+            ? PotionHpThresholds.Default.WithOverride(Fortifier, 20).WithOverride("LIQUID_BRONZE", 65)
+            : bench ? PotionHpThresholds.Default.WithOverride(Block, 12).WithOverride("FIRE_POTION", 22)
+            : id == "brew-price"
+                ? PotionHpThresholds.Default.WithOverride(Brew, 20).WithOverride("SPEED_POTION", 25)
+                : PotionHpThresholds.Default.WithOverride(Brew, 1);
+        var directives = !twoSlots && !bench
+            ? new PotionSlotDirective[] { new(1, Block, SolverPotionDirective.Disabled), new(2, Block, SolverPotionDirective.Disabled) }
+            : [];
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        SolverResult? result = backend == "native" ? null : Solve(options, backend, id, combat, thresholds, directives);
+        clock.Stop();
+
+        HotCombatOutcome outcome;
+        string route;
+        var original = player.PotionSlots.ToArray();
+        int paidCount;
+        if (result == null)
+        {
+            Require(!bench, "Benchmark must actually invoke a solver.");
+            if (!keep)
+            {
+                RunAction(loop, combat, RealCombatAction.UsePotion(player.PotionSlots[0]!, player.Creature));
+                if (twoSlots)
+                    RunAction(loop, combat, RealCombatAction.UsePotion(player.PotionSlots[1]!, player.Creature));
+            }
+            if (twoSlots)
+                RunAction(loop, combat, RealCombatAction.PlayCard(player.PlayerCombatState!.Hand.Cards.Single(c => c.Id.Entry == Alchemize), null));
+            outcome = RunAction(loop, combat, RealCombatAction.PlayCard(player.PlayerCombatState!.Hand.Cards.Single(c => c.Id.Entry == attack), combat.Enemies.Single(e => e.IsAlive)));
+            route = (keep ? "" : twoSlots ? "FORTIFIER -> FORTIFIER -> " : "ENTROPIC_BREW -> ")
+                + (twoSlots ? "ALCHEMIZE+ -> " : "") + attack;
+            paidCount = keep ? 0 : twoSlots ? 2 : 1;
+        }
+        else
+        {
+            (outcome, route) = Replay(loop, combat, result);
+            paidCount = result.BestNode.Actions.Count(a => a.Kind == PlanActionKind.UsePotion
+                && (twoSlots ? a.PotionId == Fortifier : a.PotionId == Brew));
+        }
+
+        var belt = player.PotionSlots.ToArray();
+        int credit = belt.Where(p => p is not null && !original.Any(before => ReferenceEquals(before, p)))
+            .Sum(p => PotionValuationRegistry.StrategicHpCost(p!, thresholds: thresholds, playerMaxHp: 60));
+        int net = credit - paidCount * (twoSlots || id == "brew-price" ? 20 : 1);
+        Console.WriteLine($"{backend}/{id} encounter={encounter} native={outcome} hp=60->{player.Creature.CurrentHp} "
+            + $"belt=[{string.Join(",", belt.Select(p => p?.Id.Entry))}] route=[{route}] nativeCredit={credit} nativeV={net} "
+            + $"paid={paidCount} drinks={result?.ExplicitPotionCount} solverCredit={result?.Snapshot.PotionInventoryCreditHp} "
+            + $"spendCenti={result?.ComparisonQuality?.NetPotionOpportunityCostCenti} nodes={result?.TotalExpandedNodes} "
+            + $"solveMs={clock.Elapsed.TotalMilliseconds:F1} searchMs={result?.TotalSearchElapsed.TotalMilliseconds:F1} "
+            + $"boundary={result?.BoundaryReason}");
+        Require(outcome == HotCombatOutcome.Victory && (result is null || result.Snapshot.AllEnemiesDead
+            && result.Snapshot.PlayerHp == player.Creature.CurrentHp), "Expected matching native victory.");
+        if (!bench)
+        {
+            Require(paidCount == (keep ? 0 : twoSlots ? 2 : 1), "Expected a paid, profitable acquisition on this seed.");
+            Require(keep ? credit == 0 : net > 0, "Expected a positive native inventory gain only when using paid potions.");
+            Require(result is null || result.Snapshot.PotionInventoryCreditHp == credit, "Inventory must equal native stock.");
+        }
+    }
+
+    private static void CheckGrowthStop(MainLoopContext loop, HarnessOptions options, string backend, string id)
+    {
+        CombatState combat = RealCombatDriver.StartCombat(loop, new CombatSetupSpec
+        {
+            CharacterId = "SILENT", EncounterId = "FUZZY_WURM_CRAWLER_WEAK", Seed = Seed,
+            ClearStarterDeck = true, ClearStarterRelics = true,
+            PlayerHp = 60, PlayerMaxHp = 60, PotionSlotCount = 2,
+            Cards = [new(Alchemize), new(Strike), new(Strike), new(Strike)],
+        });
+        Player player = LocalContext.GetMe(combat)!;
+        Creature enemy = combat.Enemies.Single(e => e.IsAlive);
+        enemy.SetCurrentHpInternal(18);
+
+        SolverResult? result = backend == "native" ? null : Solve(options, backend, id, combat, PotionHpThresholds.Default, []);
+        HotCombatOutcome outcome;
+        string route;
+        bool keep = id.EndsWith("-keep");
+        if (result is null)
+        {
+            if (!keep)
+                RunAction(loop, combat, RealCombatAction.PlayCard(player.PlayerCombatState!.Hand.Cards.Single(c => c.Id.Entry == Alchemize), null));
+            RealCombatAction Attack() => RealCombatAction.PlayCard(
+                player.PlayerCombatState!.Hand.Cards.First(c => c.Id.Entry == Strike), enemy);
+            RunAction(loop, combat, Attack());
+            RunAction(loop, combat, Attack());
+            if (!keep)
+                RunAction(loop, combat, RealCombatAction.EndTurn());
+            outcome = RunAction(loop, combat, Attack());
+            route = keep ? "3x Strike" : "Alchemize -> 2x Strike -> EndTurn -> Strike";
+        }
+        else
+        {
+            (outcome, route) = Replay(loop, combat, result);
+        }
+        int hp = player.Creature.CurrentHp;
+        int credit = player.PotionSlots.Where(p => p != null)
+            .Sum(p => PotionValuationRegistry.StrategicHpCost(p!, playerMaxHp: 60));
+        Console.WriteLine($"{backend}/{id} hasRootPotion=false native={outcome} hp=60->{hp} "
+            + $"belt=[{string.Join(",", player.PotionSlots.Select(p => p?.Id.Entry))}] route=[{route}] nativeV={hp - 60 + credit} "
+            + $"solverCredit={result?.Snapshot.PotionInventoryCreditHp} nodes={result?.TotalExpandedNodes} boundary={result?.BoundaryReason}");
+        Require(outcome == HotCombatOutcome.Victory && (result is null ||
+            result.Snapshot.AllEnemiesDead && result.Snapshot.PlayerHp == hp), "Expected matching native victory.");
+        Require(keep ? credit == 0 : hp - 60 + credit == 10, "The drafted potion should repay the turn of damage with 10 HP net.");
+    }
+
     private static SolverResult Solve(
         HarnessOptions options, string backend, string id, CombatState combat,
         PotionHpThresholds thresholds, PotionSlotDirective[] directives, SolverPotionPolicy potionPolicy = SolverPotionPolicy.Smart)
@@ -224,21 +369,40 @@ internal static class PotionEconomyChecks
             PredictPotionReward = false,
             PotionPolicy = potionPolicy,
             PotionThresholds = thresholds,
-            StopAtAcceptableBattleHpLoss = false,
+            StopAtAcceptableBattleHpLoss = id.StartsWith("growth-"),
+            AcceptableBattleHpLoss = 0,
+            IgnoreLongTermRewards = id.StartsWith("growth-"),
         };
         SearchPolicySnapshot policy = SolverController.CaptureSearchPolicy(settings, combat, includeTurnSetup: false,
             theftPolicy: SolverController.ResolveTheftPolicy(combat)) with
         {
-            Profile = ModRuntime.ResolveProfile(options), FixedBudget = true,
+            Profile = id.StartsWith("growth-")
+                ? ModRuntime.ResolveProfile(options) with { BeamWidth = 24, MaxExpandedNodes = 2000 }
+                : ModRuntime.ResolveProfile(options),
+            AdaptiveEscalationEnabled = id != "growth-single",
+            FixedBudget = true,
             BudgetOverrideMilliseconds = options.BudgetMilliseconds, MaxDegreeOfParallelism = options.MaxDegreeOfParallelism,
             PotionStrategy = new(settings.PotionPolicy, directives) { Thresholds = thresholds },
         };
         CombatRootSnapshot root = CombatRootSnapshot.Capture(combat, predictPotionReward: false, potionThresholds: thresholds);
         SolverDisplayNames names = SolverDisplayNames.Capture(combat);
         BattleDamageSnapshot damage = BattleDamageTracker.Observe(combat);
-        return backend == "rust"
+        var result = backend == "rust"
             ? OfflineRustSearch.Run(id, combat, root, names, damage, settings, policy)
             : HotSearchCoordinator.Solve(root, names, damage, policy, CancellationToken.None, null);
+        if (backend == "managed" && id is "bench-normal" or "bench-boss")
+        {
+            var bundle = root.HotRoot;
+            var state = bundle.RootState;
+            short[] costs = HotPotionPolicy.BuildRootSlotCosts(root, in state, bundle.Rules, thresholds);
+            var hot = new HotSearchPolicy(root, damage, policy, bundle.Rules, in state, costs);
+            HotRouteKey key = HotRouteQuality.FromSolverResult(result, in hot);
+            bool admit = HotPotionPolicy.ShouldRunSmartPotionPass(in key, in hot, costs, in state, bundle.Rules);
+            Console.WriteLine($"ADMISSION managed/{id} generation={bundle.Rules.HasUnknownGeneration} " +
+                $"maxStock={hot.MaxGeneratedPotionCarryHp} minPrice={hot.MinPaidOptionalRawHpCost} admit={admit}");
+            Require(!admit, "Random enemy targeting does not refill the belt.");
+        }
+        return result;
     }
 
     private static (HotCombatOutcome Outcome, string Route) Replay(MainLoopContext loop, CombatState combat, SolverResult result)

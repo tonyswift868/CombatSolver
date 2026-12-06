@@ -3861,3 +3861,28 @@ fn consumed_nightmare_template_keeps_lineage_without_a_live_cost_record() {
 }
 
 mod continuation_review;
+
+#[test]
+fn review_599_random_target_does_not_admit_paid_stock_pass() {
+    use sts2_kernel::snapshot::{LiveStateJson, import_live_state};
+    let request: serde_json::Value =
+        serde_json::from_str(include_str!("review-599-native-normal.json")).unwrap();
+    let dto: LiveStateJson = serde_json::from_value(request["liveState"].clone()).unwrap();
+    let state = import_live_state(&dto, &Sts2Content).unwrap();
+    let root = RootEvalBaseline::from_state_with_policy(
+        &state,
+        &Sts2Content,
+        &SearchPolicy {
+            potion_policy: SolverPotionPolicy::Smart,
+            potion_hp_threshold_overrides: [(PotionId::BlockPotion, 12), (PotionId::FirePotion, 22)].into(),
+            ..Default::default()
+        },
+    );
+    assert!(state.cards.iter().any(|card| card.id == CardId::RipAndTear));
+    let admit = PotionUsePolicy::can_any_paid_potion_improve_on(
+        true, true, 0, 60, 60, 0, 0, false, false, &root,
+    );
+    println!("ADMISSION rust/bench-normal maxStock={:?} minPrice={} admit={admit}",
+        root.max_generated_potion_carry_hp, root.min_paid_potion_cost);
+    assert!(!admit, "Random enemy targeting does not refill the belt; full-HP potion-free win cannot improve on potion stock.");
+}
