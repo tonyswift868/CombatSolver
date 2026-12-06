@@ -182,6 +182,8 @@ pub struct HostSolveRequest {
     pub initial_brightest_flame_max_hp_spent: Option<i32>,
     #[serde(default)]
     pub has_murderous_modifier: bool,
+    #[serde(default)]
+    pub has_unknown_generation: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -806,6 +808,7 @@ fn map_policy(
         potion_hp_threshold_overrides,
         predict_potion_reward: p.predict_potion_reward,
         potion_reward_replacement_hp_credit: req.potion_reward_replacement_hp_credit,
+        has_unknown_generation: req.has_unknown_generation,
         relic_strategy_enabled: p.relic_strategy_enabled,
         relic_counter_rules,
         growth_budgets,
@@ -1880,6 +1883,20 @@ mod tests {
             "policy": {}
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn map_policy_keeps_optional_root_generation_capability() {
+        let dto = sample_policy_dto();
+        let mut req = sample_req(10_000, 0);
+        assert_eq!(map_policy(&req, &dto, 1).unwrap().has_unknown_generation, None);
+        for capability in [false, true] {
+            req.has_unknown_generation = Some(capability);
+            assert_eq!(
+                map_policy(&req, &dto, 1).unwrap().has_unknown_generation,
+                Some(capability)
+            );
+        }
     }
 
     #[test]

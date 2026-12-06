@@ -2326,23 +2326,11 @@ fn detect_any_heal_or_unknown_generation(
     false
 }
 
-fn may_generate_unknown(state: &BattleState, content: &dyn ContentDispatcher) -> bool {
-    // Random combat effects are an upper bound on possible generation, not a promise to procure.
-    state.cards.iter().any(|c| {
-        !c.removed_from_state
-            && c.pile != PileType::Deck
-            && state.fast_card_meta(content, c.id).is_ok_and(|m| m.flags.contains(CardStaticFlags::USES_RNG))
-    }) || state.creatures.iter().flat_map(|cr| &cr.powers).any(|p| {
-        state.fast_power_meta(content, p.id).is_ok_and(|m| m.flags.contains(PowerStaticFlags::USES_RNG))
-    }) || state.player.relics.iter().any(|r| {
-        !r.is_melted
-            && content.relic_meta(r.id).is_ok_and(|m| m.flags.contains(RelicStaticFlags::USES_RNG))
-    }) || state.player.potion_slots.iter().flatten().any(|&id| {
-        content.potion_meta(id).is_ok_and(|m| m.uses_rng)
-    })
-}
-
 impl RootEvalBaseline {
+    pub(crate) fn has_generated_inventory_upside(&self) -> bool {
+        self.max_generated_potion_carry_hp.is_none_or(|hp| hp > 0)
+    }
+
     pub(crate) fn terminal_hp_tiebreak(
         &self, won: bool, player_hp: i32, max_hp: i32, net_persistent_hp_delta_centi: i32,
     ) -> i32 {
@@ -2516,7 +2504,7 @@ impl RootEvalBaseline {
         let max_generated_potion_carry_hp = if has_sozu
             || state.player.potion_slots.is_empty()
             || encounter_boss_hp_relief == BossHpRelief::RunEnding
-            || !may_generate_unknown(state, content)
+            || policy.has_unknown_generation == Some(false)
         {
             Some(0)
         } else {

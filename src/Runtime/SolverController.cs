@@ -4091,7 +4091,8 @@ internal static partial class SolverController
                 && meta.ActIndex >= 2
                 && rootSnapshot.BossHpRelief == BossHpRelief.None,
             InitialBrightestFlameMaxHpSpent: rootSnapshot.InitialBrightestFlameMaxHpSpent,
-            HasMurderousModifier: meta.HasMurderousModifier);
+            HasMurderousModifier: meta.HasMurderousModifier,
+            HasUnknownGeneration: rootSnapshot.HotRoot.Rules.HasUnknownGeneration);
 
         InCombatSolverBackendState.BeginActiveRustKernel(generation, request.MaxDegreeOfParallelism);
         SolverDispatcher.Post(static () => SolverOverlay.RefreshControls());

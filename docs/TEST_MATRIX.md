@@ -6,6 +6,8 @@
 
 `burst-max` 在满血根要求两核腾槽并净得 22 HP。`burst-max-keep` 验证原生留药路线和高价时的两核留药结果，净得 14 HP。
 
+`rust growth-single` 验证空腰带单束仍带走 Clarity，并在原生净得 10 HP。`bench-normal` 和 `bench-boss` 使用纯随机选敌的满血胜线核对付费准入及节点数。
+
 `extreme` 和 `fairy` 用原生终局验证大额掉血及自动免死的净值。C# 的 `centi` 和 Rust 的 `cargo test --offline --locked -p sts2-search --test integration_tests potion_centi` 核对算术边界。
 
 ## Rust 战斗快照 ABI 2

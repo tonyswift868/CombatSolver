@@ -2515,6 +2515,7 @@ fn can_any_paid_potion_improve_on_sound_bounds() {
         &Sts2Content,
         &SearchPolicy {
             potion_policy: SolverPotionPolicy::Smart,
+            has_unknown_generation: Some(false),
             ..Default::default()
         },
     );
@@ -2563,6 +2564,7 @@ fn can_any_paid_potion_improve_on_sound_bounds() {
         &Sts2Content,
         &SearchPolicy {
             potion_policy: SolverPotionPolicy::Smart,
+            has_unknown_generation: Some(false),
             ..Default::default()
         },
     );
@@ -2619,6 +2621,7 @@ fn paid_admission_at_full_hp_counts_generated_potion_credit() {
             &SearchPolicy {
                 potion_policy: SolverPotionPolicy::Smart,
                 ignore_long_term_rewards: true,
+                has_unknown_generation: Some(true),
                 potion_hp_threshold_overrides: [(PotionId::Fortifier, 9), (PotionId::LiquidBronze, carry)].into(),
                 ..Default::default()
             },
@@ -3869,15 +3872,14 @@ fn review_599_random_target_does_not_admit_paid_stock_pass() {
         serde_json::from_str(include_str!("review-599-native-normal.json")).unwrap();
     let dto: LiveStateJson = serde_json::from_value(request["liveState"].clone()).unwrap();
     let state = import_live_state(&dto, &Sts2Content).unwrap();
-    let root = RootEvalBaseline::from_state_with_policy(
-        &state,
-        &Sts2Content,
-        &SearchPolicy {
-            potion_policy: SolverPotionPolicy::Smart,
-            potion_hp_threshold_overrides: [(PotionId::BlockPotion, 12), (PotionId::FirePotion, 22)].into(),
-            ..Default::default()
-        },
-    );
+    let captured_generation = request["hasUnknownGeneration"].as_bool().unwrap();
+    let mut policy = SearchPolicy {
+        potion_policy: SolverPotionPolicy::Smart,
+        potion_hp_threshold_overrides: [(PotionId::BlockPotion, 12), (PotionId::FirePotion, 22)].into(),
+        has_unknown_generation: Some(captured_generation),
+        ..Default::default()
+    };
+    let root = RootEvalBaseline::from_state_with_policy(&state, &Sts2Content, &policy);
     assert!(state.cards.iter().any(|card| card.id == CardId::RipAndTear));
     let admit = PotionUsePolicy::can_any_paid_potion_improve_on(
         true, true, 0, 60, 60, 0, 0, false, false, &root,
@@ -3885,4 +3887,12 @@ fn review_599_random_target_does_not_admit_paid_stock_pass() {
     println!("ADMISSION rust/bench-normal maxStock={:?} minPrice={} admit={admit}",
         root.max_generated_potion_carry_hp, root.min_paid_potion_cost);
     assert!(!admit, "Random enemy targeting does not refill the belt; full-HP potion-free win cannot improve on potion stock.");
+    policy.has_unknown_generation = None;
+    let legacy = RootEvalBaseline::from_state_with_policy(&state, &Sts2Content, &policy);
+    let admit_unknown = PotionUsePolicy::can_any_paid_potion_improve_on(
+        true, true, 0, 60, 60, 0, 0, false, false, &legacy,
+    );
+    println!("ADMISSION rust/legacy-without-generation maxStock={:?} admit={admit_unknown}",
+        legacy.max_generated_potion_carry_hp);
+    assert!(admit_unknown, "An older request did not rule out generation.");
 }

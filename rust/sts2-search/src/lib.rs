@@ -83,6 +83,8 @@ pub struct SearchPolicy {
     pub predict_potion_reward: bool,
     #[serde(default)]
     pub potion_reward_replacement_hp_credit: Option<i32>,
+    /// Root-captured generation capability. Missing metadata does not rule out generation.
+    pub has_unknown_generation: Option<bool>,
     #[serde(default = "default_true")]
     pub relic_strategy_enabled: bool,
     #[serde(default)]
@@ -287,6 +289,7 @@ impl Default for SearchPolicy {
             potion_hp_threshold_overrides: BTreeMap::new(),
             predict_potion_reward: false,
             potion_reward_replacement_hp_credit: None,
+            has_unknown_generation: None,
             relic_strategy_enabled: true,
             relic_counter_rules: Vec::new(),
             growth_budgets: GrowthCounters::default(),
