@@ -1639,7 +1639,7 @@ internal static class HotSearchCoordinator
             HpLost = rootSummary.HpLost,
             HpRecovered = rootSummary.HpRecovered,
             PlayerHp = rootSummary.PlayerHp,
-            EnemyHp = rootSummary.EnemyHpSum,
+            EnemyHp = rootSummary.RemainingEnemyHp,
             SetupScore = rootEval.SetupScore,
             BoardInvestment = rootEval.BoardInvestment,
             MaxDarkEvoke = rootEval.MaxDarkEvoke,
@@ -1675,6 +1675,7 @@ internal static class HotSearchCoordinator
             ActionsThisTurn = 0,
             AliveEnemyCount = rootSummary.AliveEnemyCount,
             RevivingEnemyCount = rootSummary.RevivingEnemyCount,
+            PendingSpawnUnits = (byte)Math.Min(rootSummary.PendingDeathSpawns.Units, byte.MaxValue),
             PlayableHandCount = rootEval.PlayableHandCount,
             DeathSaveUseCount = rootSummary.DeathSaveUseCount,
             Outcome = rootSummary.Outcome,
@@ -1737,8 +1738,8 @@ internal static class HotSearchCoordinator
         int searchedTurns = 0;
         long lastProgressReportMs = -HotSearchConstants.ProgressUiIntervalMilliseconds;
 
-        int bestSeenEnemyHp = rootSummary.EnemyHpSum;
-        int bestSeenAliveEnemies = rootSummary.AliveEnemyCount + rootSummary.RevivingEnemyCount;
+        int bestSeenEnemyHp = rootSummary.RemainingEnemyHp;
+        int bestSeenAliveEnemies = rootSummary.RemainingEnemyUnits;
         int bestSeenMaxDarkEvoke = rootEval.MaxDarkEvoke;
         int bestSeenPoisonAndDoom = rootEval.TotalPoisonAndDoom;
         int bestSeenBoardInvestment = rootEval.BoardInvestment;
@@ -2395,7 +2396,7 @@ internal static class HotSearchCoordinator
                     int nid = pruneOutBuf[i];
                     currentTurnFrontier.Add(nid);
                     ref readonly HotSearchNode n = ref nodeArena.GetRef(nid);
-                    int remEnemies = n.AliveEnemyCount + n.RevivingEnemyCount;
+                    int remEnemies = n.RemainingEnemyUnits;
                     if (n.EnemyHp < bestSeenEnemyHp)
                     {
                         bestSeenEnemyHp = n.EnemyHp;
@@ -2646,7 +2647,7 @@ internal static class HotSearchCoordinator
                 startId = arena.GetRef(startId).ParentId;
             ref readonly HotSearchNode start = ref arena.GetRef(startId);
             if (node.EnemyHp < start.EnemyHp
-                || node.AliveEnemyCount + node.RevivingEnemyCount < start.AliveEnemyCount + start.RevivingEnemyCount
+                || node.RemainingEnemyUnits < start.RemainingEnemyUnits
                 || node.TotalPoisonAndDoom > start.TotalPoisonAndDoom
                 || node.MaxDarkEvoke > start.MaxDarkEvoke
                 || node.StrategyGoalCount > start.StrategyGoalCount

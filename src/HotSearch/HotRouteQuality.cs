@@ -128,6 +128,11 @@ internal readonly struct HotSearchPolicy
     public readonly bool IsActEndingBoss;
     public readonly bool IsBossEncounter;
     public readonly ushort WaterfallGiantDefId;
+    /// <summary>
+    /// This combat's rules when one of its powers adds enemies on its owner's death, else null. With it,
+    /// <see cref="HotEvaluator.ExtractStage1"/> counts those future enemies as work left before victory.
+    /// </summary>
+    public readonly HotRules? DeathSpawnRules;
     public readonly bool IsEliteEncounter;
     public readonly bool IsTheftEncounter;
     public readonly bool IgnoreLongTermRewards;
@@ -280,6 +285,9 @@ internal readonly struct HotSearchPolicy
         IsActEndingBoss = root.IsActEndingBoss;
         IsBossEncounter = rules.IsBossEncounter || root.IsActEndingBoss;
         WaterfallGiantDefId = rules.GetMonsterDefId(HotMonsterId.WaterfallGiant);
+        DeathSpawnRules = Array.Exists(rules.Powers, d => HotMonsters.ExpectedAfterDeathSpawn(rules, d.PowerId, 1).Units > 0)
+            ? rules
+            : null;
         IsEliteEncounter = rules.IsEliteEncounter;
         IsTheftEncounter = rules.IsTheftEncounter || policy.TheftPolicy != null;
         TranspositionEntryLimit = policy.TranspositionEntryLimit;

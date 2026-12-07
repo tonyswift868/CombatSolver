@@ -6,6 +6,9 @@ using MegaCrit.Sts2.Core.MonsterMoves;
 
 namespace CombatSolver.HotKernel;
 
+/// <summary>Enemies a death adds: how many, and their expected total HP.</summary>
+internal readonly record struct HotDeathSpawn(int Units, int Hp);
+
 /// <summary>
 /// Zero-allocation STS2 0.113.1 monster move execution, state-machine AI transitions,
 /// dynamic spawning, and enemy death-lifecycle kernel.
@@ -507,28 +510,56 @@ internal static class HotMonsters
     private const int InfestedWrigglerCount = 4;
 
     /// <summary>
-    /// Expected total HP of the enemies that <paramref name="powerId"/>'s own AfterDeath effect adds when its
-    /// owner dies: the same spawns the triggers here perform, each valued at the midpoint of the HP range
-    /// <see cref="RollSpawnHp"/> rolls from. 0 for every other AfterDeath effect, including owner revives
-    /// (Adaptable, Illusion, Reattach), which are not new enemies.
+    /// The enemies that <paramref name="powerId"/>'s own AfterDeath effect adds when its owner dies: the same
+    /// spawns the triggers here perform, each valued at the midpoint of the HP range <see cref="RollSpawnHp"/>
+    /// rolls from. Empty for every other AfterDeath effect, including owner revives (Adaptable, Illusion,
+    /// Reattach), which are not new enemies.
     /// </summary>
-    internal static int ExpectedAfterDeathSpawnHp(HotRules rules, HotPowerId powerId, int amount)
+    internal static HotDeathSpawn ExpectedAfterDeathSpawn(HotRules rules, HotPowerId powerId, int amount)
     {
         switch (powerId)
         {
             case HotPowerId.InfestedPower:
-                return InfestedWrigglerCount * ExpectedSpawnHp(rules, HotMonsterId.Wriggler);
+                return new(InfestedWrigglerCount, InfestedWrigglerCount * ExpectedSpawnHp(rules, HotMonsterId.Wriggler));
             case HotPowerId.SurprisePower:
-                return ExpectedSpawnHp(rules, HotMonsterId.FatGremlin) + ExpectedSpawnHp(rules, HotMonsterId.SneakyGremlin);
+                return new(2, ExpectedSpawnHp(rules, HotMonsterId.FatGremlin) + ExpectedSpawnHp(rules, HotMonsterId.SneakyGremlin));
             case HotPowerId.StockPower:
                 // Each replacement Axebot carries Stock - 1, so the chain adds one Axebot per remaining Stock.
                 int hp = 0;
                 for (int stock = amount; stock > 0; stock--)
                     hp += StockReplacementAxebotHp(rules, stock);
-                return hp;
+                return new(Math.Max(0, amount), hp);
             default:
-                return 0;
+                return default;
         }
+    }
+
+    /// <summary>
+    /// Sum of <see cref="ExpectedAfterDeathSpawn"/> over the powers of every living enemy in <paramref name="s"/>:
+    /// enemies that do not exist yet but must still be defeated before victory.
+    /// </summary>
+    internal static HotDeathSpawn PendingDeathSpawns(in CombatHotState s, HotRules rules)
+    {
+        int units = 0;
+        int hp = 0;
+        int powerCount = s.PowerCount;
+        for (int i = 0; i < powerCount; i++)
+        {
+            ref readonly HotPower p = ref s.Powers[i];
+            int enemySlot = p.OwnerSlot - 3;
+            if (p.Amount == 0 || p.OwnerSlot < 3 || (uint)enemySlot >= HotLimits.MaxEnemies
+                || p.PowerDefId >= rules.Powers.Length
+                || (rules.Powers[p.PowerDefId].HookMask & HotHookMask.AfterDeath) == 0
+                || (s.Enemies[enemySlot].Vital.Flags & HotCreatureFlags.Alive) == 0)
+            {
+                continue;
+            }
+
+            HotDeathSpawn spawn = ExpectedAfterDeathSpawn(rules, rules.Powers[p.PowerDefId].PowerId, p.Amount);
+            units += spawn.Units;
+            hp += spawn.Hp;
+        }
+        return new(units, hp);
     }
 
     private static int ExpectedSpawnHp(HotRules rules, HotMonsterId monsterId)

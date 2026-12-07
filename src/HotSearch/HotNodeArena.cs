@@ -56,7 +56,7 @@ internal struct HotSearchNode
     public int HpLost;                  // 4 B (cumulative unblocked HP lost from root)
     public int HpRecovered;             // 4 B (cumulative HP recovered from root)
     public int PlayerHp;                // 4 B
-    public int EnemyHp;                 // 4 B
+    public int EnemyHp;                 // 4 B (HotFastSummary.RemainingEnemyHp: board HP plus enemies pending deaths add)
     public int SetupScore;              // 4 B (legacy heuristic setup score)
     public int BoardInvestment;         // 4 B (Niche 4: unclamped domain-agnostic persistent board investment)
     public int MaxDarkEvoke;            // 4 B (unclamped max Dark orb evoke charge for progress tracking)
@@ -91,6 +91,7 @@ internal struct HotSearchNode
     public byte ActionsThisTurn;        // 1 B (per-turn loop guard)
     public byte AliveEnemyCount;        // 1 B
     public byte RevivingEnemyCount;     // 1 B (enemies in HotDeathPhase.Reviving e.g. Decimillipede Reattach)
+    public byte PendingSpawnUnits;      // 1 B (enemies living enemies' deaths will add, e.g. Infested Wrigglers)
     public byte PlayableHandCount;      // 1 B (playable cards in hand for mid-turn combo diversity)
     public byte DeathSaveUseCount;      // 1 B
     public byte FeedCount;              // 1 B (s.Growth[2] clamped for Feed MaxHp de-duplication)
@@ -111,6 +112,8 @@ internal struct HotSearchNode
     public readonly int StrategicHpCredit => GrowthHpCredit + RelicHpCredit + RelicHealingHpCredit;
     public readonly int StrategyGoalCount => GrowthRewardCount + RelicSatisfiedPriority;
     public readonly bool AllStrategyTargetsSatisfied => AllGrowthTargetsSatisfied && AllRelicTargetsSatisfied;
+    /// <summary>Enemies still to defeat (<see cref="HotFastSummary.RemainingEnemyUnits"/>).</summary>
+    public readonly int RemainingEnemyUnits => AliveEnemyCount + RevivingEnemyCount + PendingSpawnUnits;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public readonly ushort SearchRank(bool useRollout, bool preserveTheft = false)

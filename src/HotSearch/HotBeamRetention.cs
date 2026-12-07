@@ -1691,8 +1691,8 @@ internal sealed class HotBeamRetention : IDisposable
             cmp = CompareTheft(in a, in b);
             if (cmp != 0) return cmp;
         }
-        int aRem = a.AliveEnemyCount + a.RevivingEnemyCount;
-        int bRem = b.AliveEnemyCount + b.RevivingEnemyCount;
+        int aRem = a.RemainingEnemyUnits;
+        int bRem = b.RemainingEnemyUnits;
         cmp = aRem.CompareTo(bRem);
         if (cmp != 0) return cmp;
         cmp = a.EnemyHp.CompareTo(b.EnemyHp);
@@ -1860,7 +1860,7 @@ internal sealed class HotBeamRetention : IDisposable
         in HpEvalContext hpCtx)
     {
         int candNetLoss = EffectiveNetHpLossCenti(in candidate, in hpCtx);
-        int candRem = candidate.AliveEnemyCount + candidate.RevivingEnemyCount;
+        int candRem = candidate.RemainingEnemyUnits;
         long candPrimary = PrimaryScore(in candidate, useRolloutScores);
 
         for (int s = 0; s < selectedNodeIds.Length; s++)
@@ -1978,7 +1978,7 @@ internal sealed class HotBeamRetention : IDisposable
             return false;
         }
 
-        int otherRem = other.AliveEnemyCount + other.RevivingEnemyCount;
+        int otherRem = other.RemainingEnemyUnits;
         if (otherRem > candRem
             || other.SetupScore < candidate.SetupScore
             || other.BoardInvestment < candidate.BoardInvestment

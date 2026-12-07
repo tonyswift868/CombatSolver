@@ -64,6 +64,8 @@ internal readonly struct HotFastSummary
     public readonly byte FeedCount;
     public readonly bool AllGrowthTargetsSatisfied;
     public readonly bool AllRelicTargetsSatisfied;
+    /// <summary>Enemies that living enemies' own deaths will add (<see cref="HotMonsters.PendingDeathSpawns"/>).</summary>
+    public readonly HotDeathSpawn PendingDeathSpawns;
 
     public HotFastSummary(
         int playerHp,
@@ -95,7 +97,8 @@ internal readonly struct HotFastSummary
         byte feedCount = 0,
         bool allGrowthTargetsSatisfied = true,
         bool allRelicTargetsSatisfied = true,
-        int potionInventoryCreditHp = 0)
+        int potionInventoryCreditHp = 0,
+        HotDeathSpawn pendingDeathSpawns = default)
     {
         PlayerHp = playerHp;
         PlayerMaxHp = playerMaxHp;
@@ -127,6 +130,7 @@ internal readonly struct HotFastSummary
         FeedCount = feedCount;
         AllGrowthTargetsSatisfied = allGrowthTargetsSatisfied;
         AllRelicTargetsSatisfied = allRelicTargetsSatisfied;
+        PendingDeathSpawns = pendingDeathSpawns;
     }
 
     public bool IsVictory => Outcome == HotCombatOutcome.Victory && PlayerHp > 0;
@@ -136,6 +140,16 @@ internal readonly struct HotFastSummary
     public int StrategicHpCredit => GrowthHpCredit + RelicHpCredit + RelicHealingHpCredit;
     public int StrategyGoalCount => GrowthRewardCount + RelicSatisfiedPriority;
     public bool AllStrategyTargetsSatisfied => AllGrowthTargetsSatisfied && AllRelicTargetsSatisfied;
+
+    /// <summary>
+    /// Enemy HP still to remove before victory: <see cref="EnemyHpSum"/> plus the expected HP of the enemies
+    /// living enemies' deaths will add. Every "which state is closer to winning" comparison uses this, so killing
+    /// an enemy that splits is not mistaken for progress lost. <see cref="EnemyHpSum"/> stays the HP on the board.
+    /// </summary>
+    public int RemainingEnemyHp => EnemyHpSum + PendingDeathSpawns.Hp;
+
+    /// <summary>Enemies still to defeat: alive, reviving, and those living enemies' deaths will add.</summary>
+    public int RemainingEnemyUnits => AliveEnemyCount + RevivingEnemyCount + PendingDeathSpawns.Units;
 }
 
 /// <summary>
@@ -859,7 +873,10 @@ internal static class HotEvaluator
             feedCount: (byte)Math.Clamp((int)s.Growth[2], 0, byte.MaxValue),
             allGrowthTargetsSatisfied: allGrowthSatisfied,
             allRelicTargetsSatisfied: allRelicSatisfied,
-            potionInventoryCreditHp: HotPotionPolicy.InventoryCreditHp(in s, emptyPotionSlots, in policy));
+            potionInventoryCreditHp: HotPotionPolicy.InventoryCreditHp(in s, emptyPotionSlots, in policy),
+            pendingDeathSpawns: policy.DeathSpawnRules is { } deathSpawnRules
+                ? HotMonsters.PendingDeathSpawns(in s, deathSpawnRules)
+                : default);
     }
 
     /// <summary>
@@ -977,8 +994,8 @@ internal static class HotEvaluator
         {
             long defeatScore = DeathBaseScore
                 + (long)summary.Turn * 100_000L
-                - (long)summary.EnemyHpSum * 100L
-                - (long)(summary.AliveEnemyCount + summary.RevivingEnemyCount) * 50_000L;
+                - (long)summary.RemainingEnemyHp * 100L
+                - (long)summary.RemainingEnemyUnits * 50_000L;
             features = new HotEvalFeatures(
                 score: defeatScore,
                 setupScore: 0,
@@ -997,7 +1014,7 @@ internal static class HotEvaluator
         {
             long eventDefeatScore = EventDefeatBaseScore
                 - (long)summary.DeathSaveUseCount * DeathSavePenaltyScore
-                - (long)summary.EnemyHpSum * EnemyHpWeight
+                - (long)summary.RemainingEnemyHp * EnemyHpWeight
                 - (long)summary.HpLost * 50_000L
                 - (long)netPotionCostCenti * HpWeightPerCenti;
             features = new HotEvalFeatures(
@@ -1168,8 +1185,6 @@ internal static class HotEvaluator
         int totalPoisonAndDoom = 0;
         int minSandpitTurns = int.MaxValue;
         int rewardedTheHunts = 0;
-        // Enemies a living enemy's death will add (Infested -> Wrigglers) are work left before victory.
-        int pendingDeathSpawnHp = 0;
 
         Span<int> enemyStr = stackalloc int[HotLimits.MaxEnemies];
         Span<int> enemyTempStrRecovery = stackalloc int[HotLimits.MaxEnemies];
@@ -1265,9 +1280,6 @@ internal static class HotEvaluator
 
                 if (!isAlive)
                     continue;
-
-                if (defId < rules.Powers.Length && (rules.Powers[defId].HookMask & HotHookMask.AfterDeath) != 0)
-                    pendingDeathSpawnHp += HotMonsters.ExpectedAfterDeathSpawnHp(rules, rules.Powers[defId].PowerId, p.Amount);
 
                 if (defId == lookup.MinionDefId && p.Amount > 0)
                     enemyIsMinion[eSlot] = 1;
@@ -1759,9 +1771,7 @@ internal static class HotEvaluator
         int remainingNonDead = summary.AliveEnemyCount + summary.RevivingEnemyCount;
         int permanentKills = Math.Max(0, policy.InitialEnemyCount - remainingNonDead) + doomLethalCount + poisonLethalCount;
         runningScore += (long)permanentKills * EnemyKillBonus;
-        runningScore -= (long)summary.EnemyHpSum * enemyHpWeight;
-        if (pendingDeathSpawnHp > 0)
-            runningScore -= (long)pendingDeathSpawnHp * enemyHpWeight;
+        runningScore -= (long)summary.RemainingEnemyHp * enemyHpWeight;
         runningScore -= (long)summary.EnemyBlockSum * EnemyBlockWeight;
 
         if (poisonLethalHpOffset > 0)
