@@ -1168,6 +1168,8 @@ internal static class HotEvaluator
         int totalPoisonAndDoom = 0;
         int minSandpitTurns = int.MaxValue;
         int rewardedTheHunts = 0;
+        // Enemies a living enemy's death will add (Infested -> Wrigglers) are work left before victory.
+        int pendingDeathSpawnHp = 0;
 
         Span<int> enemyStr = stackalloc int[HotLimits.MaxEnemies];
         Span<int> enemyTempStrRecovery = stackalloc int[HotLimits.MaxEnemies];
@@ -1263,6 +1265,9 @@ internal static class HotEvaluator
 
                 if (!isAlive)
                     continue;
+
+                if (defId < rules.Powers.Length && (rules.Powers[defId].HookMask & HotHookMask.AfterDeath) != 0)
+                    pendingDeathSpawnHp += HotMonsters.ExpectedAfterDeathSpawnHp(rules, rules.Powers[defId].PowerId, p.Amount);
 
                 if (defId == lookup.MinionDefId && p.Amount > 0)
                     enemyIsMinion[eSlot] = 1;
@@ -1755,6 +1760,8 @@ internal static class HotEvaluator
         int permanentKills = Math.Max(0, policy.InitialEnemyCount - remainingNonDead) + doomLethalCount + poisonLethalCount;
         runningScore += (long)permanentKills * EnemyKillBonus;
         runningScore -= (long)summary.EnemyHpSum * enemyHpWeight;
+        if (pendingDeathSpawnHp > 0)
+            runningScore -= (long)pendingDeathSpawnHp * enemyHpWeight;
         runningScore -= (long)summary.EnemyBlockSum * EnemyBlockWeight;
 
         if (poisonLethalHpOffset > 0)

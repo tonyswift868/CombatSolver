@@ -503,6 +503,43 @@ internal static class HotMonsters
             BeginIllusionRevive(ref s, cold, rules, slot);
     }
 
+    // STS2 InfestedPower.AfterDeath adds this many Wrigglers.
+    private const int InfestedWrigglerCount = 4;
+
+    /// <summary>
+    /// Expected total HP of the enemies that <paramref name="powerId"/>'s own AfterDeath effect adds when its
+    /// owner dies: the same spawns the triggers here perform, each valued at the midpoint of the HP range
+    /// <see cref="RollSpawnHp"/> rolls from. 0 for every other AfterDeath effect, including owner revives
+    /// (Adaptable, Illusion, Reattach), which are not new enemies.
+    /// </summary>
+    internal static int ExpectedAfterDeathSpawnHp(HotRules rules, HotPowerId powerId, int amount)
+    {
+        switch (powerId)
+        {
+            case HotPowerId.InfestedPower:
+                return InfestedWrigglerCount * ExpectedSpawnHp(rules, HotMonsterId.Wriggler);
+            case HotPowerId.SurprisePower:
+                return ExpectedSpawnHp(rules, HotMonsterId.FatGremlin) + ExpectedSpawnHp(rules, HotMonsterId.SneakyGremlin);
+            case HotPowerId.StockPower:
+                // Each replacement Axebot carries Stock - 1, so the chain adds one Axebot per remaining Stock.
+                int hp = 0;
+                for (int stock = amount; stock > 0; stock--)
+                    hp += StockReplacementAxebotHp(rules, stock);
+                return hp;
+            default:
+                return 0;
+        }
+    }
+
+    private static int ExpectedSpawnHp(HotRules rules, HotMonsterId monsterId)
+    {
+        ushort monsterDefId = FindMonsterDefId(rules, monsterId);
+        if (monsterDefId == 0)
+            return 0;
+        SpawnHpRange(rules, monsterId, monsterDefId, 0, 0, out int minHp, out int maxHp);
+        return (minHp + maxHp) / 2;
+    }
+
     internal static void TriggerInfestedAfterDeath(
         ref CombatHotState s,
         ref HotColdSidecar? cold,
@@ -510,7 +547,7 @@ internal static class HotMonsters
         HotExecScratch scratch,
         byte deadSlot)
     {
-        for (int w = 1; w <= 4; w++)
+        for (int w = 1; w <= InfestedWrigglerCount; w++)
         {
             SpawnMonster(
                 ref s,
@@ -3142,9 +3179,7 @@ internal static class HotMonsters
     {
         int newStock = oldStockAmount - 1;
         int respawnCount = Math.Max(0, 2 - newStock);
-        int hpBonus = respawnCount * 10;
-        bool tough = IsTough(rules);
-        int hp = (tough ? 80 : 70) + hpBonus;
+        int hp = StockReplacementAxebotHp(rules, oldStockAmount);
 
         SpawnMonster(
             ref s,
@@ -3158,6 +3193,12 @@ internal static class HotMonsters
             customMaxHp: hp,
             stockAmount: newStock,
             axebotRespawnCount: respawnCount);
+    }
+
+    private static int StockReplacementAxebotHp(HotRules rules, int oldStockAmount)
+    {
+        int respawnCount = Math.Max(0, 2 - (oldStockAmount - 1));
+        return (IsTough(rules) ? 80 : 70) + respawnCount * 10;
     }
 
     internal static void TriggerSurpriseSpawn(
@@ -3608,6 +3649,22 @@ internal static class HotMonsters
         }
     }
 
+    private static void SpawnHpRange(
+        HotRules rules,
+        HotMonsterId monsterId,
+        ushort monsterDefId,
+        int customMinHp,
+        int customMaxHp,
+        out int minHp,
+        out int maxHp)
+    {
+        HotMonsterDef def = rules.Monsters[monsterDefId];
+        minHp = customMinHp > 0 ? customMinHp : (def.MinInitialHp > 0 ? def.MinInitialHp : FallbackMinHp(monsterId, rules));
+        maxHp = customMaxHp > 0 ? customMaxHp : (def.MaxInitialHp > 0 ? def.MaxInitialHp : FallbackMaxHp(monsterId, rules));
+        if (maxHp < minHp)
+            maxHp = minHp;
+    }
+
     private static int RollSpawnHp(
         in CombatHotState s,
         ref HotRngState nicheRng,
@@ -3617,11 +3674,7 @@ internal static class HotMonsters
         int customMinHp,
         int customMaxHp)
     {
-        HotMonsterDef def = rules.Monsters[monsterDefId];
-        int minHp = customMinHp > 0 ? customMinHp : (def.MinInitialHp > 0 ? def.MinInitialHp : FallbackMinHp(monsterId, rules));
-        int maxHp = customMaxHp > 0 ? customMaxHp : (def.MaxInitialHp > 0 ? def.MaxInitialHp : FallbackMaxHp(monsterId, rules));
-        if (maxHp < minHp)
-            maxHp = minHp;
+        SpawnHpRange(rules, monsterId, monsterDefId, customMinHp, customMaxHp, out int minHp, out int maxHp);
 
         int range = maxHp - minHp + 1;
         if (range <= 1)
