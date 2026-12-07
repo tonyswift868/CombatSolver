@@ -2,13 +2,16 @@ using System.Security.Cryptography;
 using CombatSolver.HotKernel;
 using CombatSolver.HotSearch;
 
-// Ongoing-score checks for enemies whose own death adds enemies (Infested, Stock, Surprise):
-//  1. killing such an enemy must not drop the score by the HP of what it spawns;
-//  2. states without such enemies must score exactly as the baseline DLL does
-//     (run the baseline once, then pass its fingerprint with --expect-ordinary).
-// Usage: OfflineSearchHarness [--expect-ordinary <sha256>]
+// Checks for enemies whose own death adds enemies (Infested, Stock, Surprise):
+//  1. killing such an enemy must not drop the ongoing score by the HP of what it spawns;
+//  2. a defeat that killed such an enemy must rank no worse than one that left it alive at the same remaining work
+//     (defeat score and defeat-route order);
+//  3. states without such enemies must score and rank exactly as the baseline DLL does
+//     (run the baseline once, then pass its fingerprints with --expect-ordinary / --expect-defeat).
+// Usage: OfflineSearchHarness [--expect-ordinary <sha256>] [--expect-defeat <sha256>]
 
-string? expectOrdinary = args.Length == 2 && args[0] == "--expect-ordinary" ? args[1].ToUpperInvariant() : null;
+string? expectOrdinary = Arg(args, "--expect-ordinary");
+string? expectDefeat = Arg(args, "--expect-defeat");
 int failures = 0;
 
 // Real 829 T7 spawn: the Phrog at 1 HP died into Wrigglers of 20, 21, 22 and 18 HP (range 18..22, midpoint 20).
@@ -33,6 +36,12 @@ failures += CheckKill("Surprise", Rules(fat: (13, 17), sneaky: (10, 14)),
     after: [(15, []), (12, [])],
     allowedLossHp: 0);
 
+// 829 T7 lost either way: keeping the Phrog at 1 HP leaves 1 + Infested 4 (4 x midpoint 20) = 81 HP in 5 enemies,
+// killing it leaves the real Wriggler rolls 20 + 21 + 22 + 18 = 81 HP in 4 enemies.
+failures += CheckDefeat("Infested 829 T7 defeat", Rules(wriggler: (18, 22)),
+    keep: [(1, [(HotPowerId.InfestedPower, 4)])],
+    kill: [(20, []), (21, []), (22, []), (18, [])]);
+
 string ordinary = OrdinaryFingerprint();
 Console.WriteLine($"ORDINARY_SCORE_SHA256={ordinary}");
 if (expectOrdinary != null && ordinary != expectOrdinary)
@@ -40,6 +49,15 @@ if (expectOrdinary != null && ordinary != expectOrdinary)
     Console.WriteLine($"FAIL ordinary states: fingerprint differs from baseline {expectOrdinary}");
     failures++;
 }
+
+string defeat = OrdinaryDefeatFingerprint();
+Console.WriteLine($"ORDINARY_DEFEAT_SHA256={defeat}");
+if (expectDefeat != null && defeat != expectDefeat)
+{
+    Console.WriteLine($"FAIL ordinary defeats: fingerprint differs from baseline {expectDefeat}");
+    failures++;
+}
+Console.WriteLine($"HOT_SEARCH_NODE_SIZE={System.Runtime.CompilerServices.Unsafe.SizeOf<HotSearchNode>()}");
 
 Console.WriteLine(failures == 0 ? "DEATH_SPAWN_WORKLOAD_OK" : $"DEATH_SPAWN_WORKLOAD_FAILED failures={failures}");
 return failures == 0 ? 0 : 1;
@@ -66,32 +84,37 @@ static int CheckKill(
     return failures;
 }
 
+static int CheckDefeat(
+    string name,
+    HotRules rules,
+    (int Hp, (HotPowerId Id, int Amount)[] Powers)[] keep,
+    (int Hp, (HotPowerId Id, int Amount)[] Powers)[] kill)
+{
+    int failures = 0;
+    HotSearchPolicy policy = Policy(rules);
+    foreach (HotEvalMode mode in Enum.GetValues<HotEvalMode>())
+    {
+        HotSearchNode keepNode = DefeatNode(rules, State(rules, keep, playerHp: 0), mode);
+        HotSearchNode killNode = DefeatNode(rules, State(rules, kill, playerHp: 0), mode);
+        bool scoreOk = killNode.Score >= keepNode.Score;
+        Console.WriteLine($"{(scoreOk ? "PASS" : "FAIL")} {name} score {mode}: keep={keepNode.Score} kill={killNode.Score}");
+        int order = HotRouteQuality.Compare(HotRouteQuality.Capture(in killNode, in policy), HotRouteQuality.Capture(in keepNode, in policy), in policy);
+        bool orderOk = order <= 0;
+        Console.WriteLine($"{(orderOk ? "PASS" : "FAIL")} {name} route order {mode}: Compare(kill, keep)={order} (keep EnemyHp={keepNode.EnemyHp}, kill EnemyHp={killNode.EnemyHp})");
+        failures += (scoreOk ? 0 : 1) + (orderOk ? 0 : 1);
+    }
+    return failures;
+}
+
 static string OrdinaryFingerprint()
 {
-    // Every enemy power here either has no AfterDeath hook or one that adds no new enemy.
-    HotPowerId[] ordinaryPowers =
-    [
-        HotPowerId.StrengthPower, HotPowerId.ExplosivePower, HotPowerId.WeakPower, HotPowerId.VulnerablePower,
-        HotPowerId.PoisonPower, HotPowerId.DoomPower, HotPowerId.MinionPower, HotPowerId.CrabRagePower,
-        HotPowerId.RitualPower, HotPowerId.ArtifactPower, HotPowerId.ReattachPower, HotPowerId.AdaptablePower,
-        HotPowerId.IllusionPower,
-    ];
     HotRules rules = Rules();
     Random random = new(830);
     using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
     Span<byte> buffer = stackalloc byte[8];
     for (int n = 0; n < 4000; n++)
     {
-        var enemies = new (int, (HotPowerId, int)[])[random.Next(1, 6)];
-        for (int e = 0; e < enemies.Length; e++)
-        {
-            var powers = new (HotPowerId, int)[random.Next(0, 4)];
-            for (int p = 0; p < powers.Length; p++)
-                powers[p] = (ordinaryPowers[random.Next(ordinaryPowers.Length)], random.Next(1, 12));
-            enemies[e] = (random.Next(1, 121), powers);
-        }
-        CombatHotState state = State(rules, enemies, playerHp: random.Next(1, 71), energy: random.Next(0, 4),
-            block: random.Next(0, 31));
+        CombatHotState state = OrdinaryState(rules, random, defeat: false);
         foreach (HotEvalMode mode in Enum.GetValues<HotEvalMode>())
         {
             BitConverter.TryWriteBytes(buffer, Score(rules, state, mode));
@@ -101,15 +124,111 @@ static string OrdinaryFingerprint()
     return Convert.ToHexString(hash.GetHashAndReset());
 }
 
+// Defeats without enemies that spawn on death: every defeat score, and the defeat-route order of each pair of
+// consecutive states (different and equal turns), must match the baseline item by item.
+static string OrdinaryDefeatFingerprint()
+{
+    HotRules rules = Rules();
+    HotSearchPolicy policy = Policy(rules);
+    Random random = new(831);
+    using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+    Span<byte> buffer = stackalloc byte[8];
+    HotRouteKey[] previous = new HotRouteKey[Enum.GetValues<HotEvalMode>().Length];
+    for (int n = 0; n < 4000; n++)
+    {
+        CombatHotState state = OrdinaryState(rules, random, defeat: true);
+        state.PlayerTurnNumber = random.Next(1, 4);
+        int m = 0;
+        foreach (HotEvalMode mode in Enum.GetValues<HotEvalMode>())
+        {
+            HotSearchNode node = DefeatNode(rules, state, mode);
+            HotRouteKey key = HotRouteQuality.Capture(in node, in policy);
+            BitConverter.TryWriteBytes(buffer, node.Score);
+            hash.AppendData(buffer);
+            if (n > 0)
+            {
+                BitConverter.TryWriteBytes(buffer, (long)Math.Sign(HotRouteQuality.Compare(in key, in previous[m], in policy)));
+                hash.AppendData(buffer);
+            }
+            previous[m++] = key;
+        }
+    }
+    return Convert.ToHexString(hash.GetHashAndReset());
+}
+
+static CombatHotState OrdinaryState(HotRules rules, Random random, bool defeat)
+{
+    // Every enemy power here either has no AfterDeath hook or one that adds no new enemy.
+    HotPowerId[] ordinaryPowers =
+    [
+        HotPowerId.StrengthPower, HotPowerId.ExplosivePower, HotPowerId.WeakPower, HotPowerId.VulnerablePower,
+        HotPowerId.PoisonPower, HotPowerId.DoomPower, HotPowerId.MinionPower, HotPowerId.CrabRagePower,
+        HotPowerId.RitualPower, HotPowerId.ArtifactPower, HotPowerId.ReattachPower, HotPowerId.AdaptablePower,
+        HotPowerId.IllusionPower,
+    ];
+    var enemies = new (int, (HotPowerId, int)[])[random.Next(1, 6)];
+    for (int e = 0; e < enemies.Length; e++)
+    {
+        var powers = new (HotPowerId, int)[random.Next(0, 4)];
+        for (int p = 0; p < powers.Length; p++)
+            powers[p] = (ordinaryPowers[random.Next(ordinaryPowers.Length)], random.Next(1, 12));
+        enemies[e] = (random.Next(1, 121), powers);
+    }
+    return State(rules, enemies, playerHp: defeat ? 0 : random.Next(1, 71), energy: random.Next(0, 4), block: random.Next(0, 31));
+}
+
 static long Score(HotRules rules, CombatHotState state, HotEvalMode mode)
 {
-    HotSearchPolicy policy = default;
+    HotSearchPolicy policy = Policy(rules);
     HotEvalLookup lookup = new(rules);
     HotFastSummary summary = HotEvaluator.ExtractStage1(in state, in policy);
     if (summary.Outcome != HotCombatOutcome.Ongoing || summary.IsDefeat || summary.IsVictory)
         throw new InvalidOperationException("Check states must be ongoing.");
     HotEvaluator.EvaluateState(in state, null, rules, in policy, in lookup, in summary, 0, 1, mode, out HotEvalFeatures eval);
     return eval.Score;
+}
+
+// A defeat leaf as the search stores it: the fields defeat-route order reads, copied from the summary the way
+// the solver under test fills them (remaining work when it has the query, board HP before it).
+static HotSearchNode DefeatNode(HotRules rules, CombatHotState state, HotEvalMode mode)
+{
+    HotSearchPolicy policy = Policy(rules);
+    HotEvalLookup lookup = new(rules);
+    HotFastSummary summary = HotEvaluator.ExtractStage1(in state, in policy);
+    if (!summary.IsDefeat)
+        throw new InvalidOperationException("Defeat check states must be defeats.");
+    HotEvaluator.EvaluateState(in state, null, rules, in policy, in lookup, in summary, 0, 1, mode, out HotEvalFeatures eval);
+    object node = new HotSearchNode
+    {
+        Score = eval.Score,
+        PlayerHp = summary.PlayerHp,
+        EnemyHp = (int?)typeof(HotFastSummary).GetProperty("RemainingEnemyHp")?.GetValue(summary) ?? summary.EnemyHpSum,
+        ActionCount = 1,
+        Turn = (byte)Math.Clamp(summary.Turn, 0, byte.MaxValue),
+        AliveEnemyCount = summary.AliveEnemyCount,
+        RevivingEnemyCount = summary.RevivingEnemyCount,
+        Outcome = summary.Outcome,
+    };
+    if (typeof(HotFastSummary).GetField("PendingDeathSpawns")?.GetValue(summary) is { } pending)
+    {
+        int units = (int)pending.GetType().GetProperty("Units")!.GetValue(pending)!;
+        typeof(HotSearchNode).GetField("PendingSpawnUnits")!.SetValue(node, (byte)Math.Min(units, byte.MaxValue));
+    }
+    return (HotSearchNode)node;
+}
+
+// The policy a combat with these rules gets: it carries the rules for death-spawn work when the solver has that field.
+static HotSearchPolicy Policy(HotRules rules)
+{
+    object policy = default(HotSearchPolicy);
+    typeof(HotSearchPolicy).GetField("DeathSpawnRules")?.SetValue(policy, rules);
+    return (HotSearchPolicy)policy;
+}
+
+static string? Arg(string[] args, string name)
+{
+    int i = Array.IndexOf(args, name);
+    return i >= 0 && i + 1 < args.Length ? args[i + 1].ToUpperInvariant() : null;
 }
 
 static CombatHotState State(
