@@ -16,6 +16,7 @@ CHECKS = (
     "StateFingerprintChecks",
 )
 EXCLUDED = {
+    "DeathSpawnWorkloadChecks": "Requires -p:SolverDll and -p:GameDir (sts2.dll, GodotSharp.dll) at build time.",
     "PerformanceRecordingTests": "Requires an output directory or an existing EventPipe trace and a mode.",
 }
 
