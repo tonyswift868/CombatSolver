@@ -471,7 +471,7 @@ internal static class HotRouteIncumbentReplay
                 PlayerHp = summary.PlayerHp,
                 PlayerMaxHpDelta = (short)Math.Clamp(Policy.InitialPlayerMaxHp - summary.PlayerMaxHp, short.MinValue, short.MaxValue),
                 HpLost = summary.HpLost,
-                EnemyHp = summary.EnemyHpSum,
+                EnemyHp = summary.RemainingEnemyHp,
                 DeathSaveUseCount = summary.DeathSaveUseCount,
                 DeathSaveHpRestored = (short)Math.Clamp(summary.DeathSaveHpRestored, 0, short.MaxValue),
                 OutstandingStolen = (short)Math.Clamp(summary.OutstandingStolen, 0, short.MaxValue),
