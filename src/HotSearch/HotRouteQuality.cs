@@ -1008,7 +1008,7 @@ internal static class HotRouteQuality
     /// <summary>
     /// Compares two routes under the single unified lexicographic objective:
     /// <c>(Won, Survives, -DeathSaveCount, -TheftLoss, NetPersistentHpDelta - NetPotionOpportunityCost, HP tie-break, Growth, RawHpLost, Potions, Turn, EnemyHp, Score)</c>
-    /// (with defeat-only routes ranked by optional paid potion cost/count ASC when <paramref name="includeOptionalPotionCost"/> is enabled, then <c>(EnemyHp ASC, RouteTurn DESC, Score DESC)</c>).
+    /// (with defeat-only routes ranked by <c>(EnemyHp ASC, RouteTurn DESC, Score DESC)</c>).
     /// Returns negative if <paramref name="a"/> is better than <paramref name="b"/>.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1044,31 +1044,10 @@ internal static class HotRouteQuality
                 return cmp;
         }
 
-        // Defeat-only routes: hopeless unwinnable fights must never burn optional paid potions just to shave enemy HP
-        // (Phase B still freely uses potions whenever they achieve survival or victory in Steps 1-2 above).
-        // Rank by lower paid-potion cost/count first, then lower remaining enemy HP, longer survival turn, and higher score.
+        // Defeat-only routes: a dead run keeps no potions, so the delivered death line is the one closest to winning:
+        // lower remaining enemy HP, then longer survival turn, then higher score.
         if (!a.Won && !a.Survives && !b.Won && !b.Survives)
         {
-            if (includeOptionalPotionCost)
-            {
-                if (a.HasCentiPrecision && b.HasCentiPrecision)
-                {
-                    cmp = a.NetPotionOpportunityCostCenti.CompareTo(b.NetPotionOpportunityCostCenti);
-                    if (cmp != 0)
-                        return cmp;
-
-                    cmp = a.OptionalPaidPotionCount.CompareTo(b.OptionalPaidPotionCount);
-                    if (cmp != 0)
-                        return cmp;
-                }
-                else
-                {
-                    cmp = a.OptionalPotionStrategicCost.CompareTo(b.OptionalPotionStrategicCost);
-                    if (cmp != 0)
-                        return cmp;
-                }
-            }
-
             cmp = a.EnemyHp.CompareTo(b.EnemyHp);
             if (cmp != 0)
                 return cmp;
