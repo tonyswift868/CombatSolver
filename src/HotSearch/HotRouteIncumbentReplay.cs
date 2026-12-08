@@ -62,6 +62,87 @@ internal static class HotRouteIncumbentReplay
         }
     }
 
+    // Re-roots the combat after replaying `actions` (a prefix of any route, won or lost) from the root.
+    public static bool TryAdvance(
+        CombatRootSnapshot root,
+        SolverDisplayNames displayNames,
+        BattleDamageSnapshot battleDamage,
+        SearchPolicySnapshot policy,
+        IReadOnlyList<PlanAction> actions,
+        CancellationToken cancellationToken,
+        out CombatRootSnapshot? advanced,
+        out BattleDamageSnapshot advancedDamage)
+    {
+        advanced = null;
+        advancedDamage = battleDamage;
+        var replay = new Replay(root, displayNames, battleDamage, policy, root.HotRoot, cancellationToken);
+        List<HotRouteIncumbentStep> path = new(actions.Count);
+        Cursor cursor;
+        try
+        {
+            if (!replay.TryWalk(actions, path, out cursor) || cursor.State.TerminalOutcome != HotCombatOutcome.Ongoing)
+                return false;
+            replay.PrepareRoot(ref cursor);
+        }
+        catch (HotCapacityExceededException)
+        {
+            return false;
+        }
+        // A live capture starts these two search-local counters at zero and carries the battle totals separately.
+        CombatHotState state = cursor.State;
+        int hpLost = (int)state.Counters[(int)HotCounterSlot.PlayerCumulativeHpLost];
+        int recovered = (int)state.Counters[(int)HotCounterSlot.PlayerRecoveredHp];
+        state.Counters[(int)HotCounterSlot.PlayerCumulativeHpLost] = 0;
+        state.Counters[(int)HotCounterSlot.PlayerRecoveredHp] = 0;
+        string[] drunk = actions.Where(action => action.Kind == PlanActionKind.UsePotion)
+            .Select(action => action.PotionId ?? "").ToArray();
+        advancedDamage = battleDamage with
+        {
+            HpLostSoFar = battleDamage.HpLostSoFar + hpLost,
+            HpRecoveredOrGainedSoFar = battleDamage.HpRecoveredOrGainedSoFar + recovered,
+            PotionsUsedSoFar = battleDamage.PotionsUsedSoFar + cursor.Potions,
+            PotionIdsUsedSoFar = [.. battleDamage.PotionIdsUsedSoFar, .. drunk],
+        };
+        advanced = root.AdvanceTo(new HotRootBundle(root.HotRoot.Rules, state, cursor.Cold));
+        return true;
+    }
+
+    // Replays a whole route from the root and materializes it as one ordinary result (any outcome).
+    public static bool TryMaterializeRoute(
+        CombatRootSnapshot root,
+        SolverDisplayNames displayNames,
+        BattleDamageSnapshot battleDamage,
+        SearchPolicySnapshot policy,
+        IReadOnlyList<PlanAction> actions,
+        CancellationToken cancellationToken,
+        out SolverResult? result)
+    {
+        result = null;
+        var replay = new Replay(root, displayNames, battleDamage, policy, root.HotRoot, cancellationToken);
+        List<HotRouteIncumbentStep> path = new(actions.Count);
+        try
+        {
+            if (!replay.TryWalk(actions, path, out Cursor cursor) || cursor.State.TerminalOutcome == HotCombatOutcome.Ongoing)
+                return false;
+            HotRouteKey key = replay.CaptureKey(in cursor, path.Count);
+            var metrics = default(HotMaterializeMetrics) with
+            {
+                SearchedTurns = Math.Max(1, cursor.State.PlayerTurnNumber - root.StartTurnNumber + 1),
+                PotionHpRequired = key.OptionalPotionStrategicCost,
+            };
+            result = HotPlanMaterializer.MaterializeFromSteps(
+                root, displayNames, battleDamage, policy, root.HotRoot, in replay.Policy, replay.RootCosts,
+                path.Select(step => step.Action).ToArray(), path.Select(step => step.Choices).ToArray(),
+                in key, in metrics);
+            result.AssertCompleteTurnOutcomes();
+            return true;
+        }
+        catch (HotCapacityExceededException)
+        {
+            return false;
+        }
+    }
+
     private struct Cursor
     {
         public CombatHotState State;
@@ -198,6 +279,34 @@ internal static class HotRouteIncumbentReplay
             steps = path.ToArray();
             return true;
         }
+
+        public bool TryWalk(IReadOnlyList<PlanAction> actions, List<HotRouteIncumbentStep> path, out Cursor cursor)
+        {
+            cursor = new Cursor { State = _bundle.RootState, Cold = _bundle.RootCold };
+            if (HotCombatEngine.HasPendingTurnSetup(in cursor.State))
+                return false;
+            for (int i = 0; i < actions.Count; i++)
+            {
+                if (_cancellation.IsCancellationRequested || cursor.State.TerminalOutcome != HotCombatOutcome.Ongoing)
+                    return false;
+                HotHash128 hash = PrepareBoundary(ref cursor);
+                PlanAction plan = actions[i];
+                if (plan.NestedChoicesBeforePrimary < 0 || plan.NestedChoicesBeforePrimary > (plan.NestedChoices?.Count ?? 0))
+                    return false;
+                IReadOnlyList<PlanCardChoice> expected =
+                    plan.GetActionChoicesInExecutionOrder().Concat(plan.TurnStartChoices ?? []).ToArray();
+                RustKernelActionTraceDto trace = ToReplayTrace(plan, cursor.State.PlayerTurnNumber, expected);
+                if (!Resolve(in cursor, trace, i, setup: false, expected, out HotAction action, out HotChoiceSelection[] choices)
+                    || !Execute(ref cursor, action, choices, enforcePolicy: false))
+                    return false;
+                path.Add(new HotRouteIncumbentStep(hash, action, choices));
+            }
+            return true;
+        }
+
+        public void PrepareRoot(ref Cursor cursor) => PrepareBoundary(ref cursor);
+
+        public HotRouteKey CaptureKey(in Cursor cursor, int count) => Capture(in cursor, count);
 
         private bool TryRepair(
             in Cursor origin,

@@ -108,6 +108,31 @@ internal sealed class CombatRootSnapshot
         PotionRewardOutlook = potionRewardOutlook;
     }
 
+    /// <summary>
+    /// The same combat re-rooted at a simulated later state of this root (receding-horizon re-search).
+    /// Fields a live capture reads from the hot state follow it; the run, room and identity fields stay.
+    /// </summary>
+    internal CombatRootSnapshot AdvanceTo(HotRootBundle hotRoot)
+    {
+        CombatHotState state = hotRoot.RootState;
+        ContinuationStamp stamp = ContinuationStamp.CaptureFromHot(in state, hotRoot.RootCold, hotRoot.Rules);
+        int offset = Math.Max(0, state.PlayerTurnNumber - StartTurnNumber);
+        IntentForecast forecast = new()
+        {
+            Rounds = Forecast.Rounds.Skip(offset).ToList(),
+            HasUnsupportedIntent = Forecast.HasUnsupportedIntent,
+            IsExactForModeledDamage = Forecast.IsExactForModeledDamage,
+            UnsupportedDetails = Forecast.UnsupportedDetails,
+            ApproximationDetails = Forecast.ApproximationDetails,
+            MonsterAiCountersByRound = Forecast.MonsterAiCountersByRound.Skip(offset).ToList(),
+        };
+        return new CombatRootSnapshot(hotRoot, PlayerIdentity, Enemies, forecast, LiveCombatStamp.FromContinuation(stamp),
+            stamp, PlayerCount, state.PlayerTurnNumber, TotalFloor, state.Player.CurrentHp, state.Player.MaxHp,
+            PotionSlotCount, SearchablePotions, InitialAliveEnemyMask, CurrentSide, PlayerPhase, EncounterRoomType,
+            BossHpRelief, 0d, state.TotalCardCount, state.PowerCount, PlayerCardIds, HasRenewablePotionShapedRock,
+            PostCombatRelicHeal, PotionRewardOutlook);
+    }
+
     public static CapturedHotRoot CaptureHotRoot(CombatState state)
     {
         if (!NGame.IsMainThread())

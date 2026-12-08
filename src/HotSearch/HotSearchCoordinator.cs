@@ -78,7 +78,7 @@ internal readonly record struct HotPassOutcome(
 /// turn-boundary packed-state compaction (exact 1 MiB power-of-2 slabs), and Anytime Progressive Preview via
 /// <c>onPreliminaryResult</c>.
 /// </summary>
-internal static class HotSearchCoordinator
+internal static partial class HotSearchCoordinator
 {
     private const int DefaultMaxSearchTurns = 28;
     private const int BossExtendedMaxSearchTurns = 40;
@@ -290,6 +290,23 @@ internal static class HotSearchCoordinator
         => Solve(root, displayNames, battleDamage, policy, cancellationToken, progressCallback, onPreliminaryResult, null);
 
     internal static SolverResult Solve(
+        CombatRootSnapshot root,
+        SolverDisplayNames displayNames,
+        BattleDamageSnapshot battleDamage,
+        SearchPolicySnapshot policy,
+        CancellationToken cancellationToken,
+        Action<SolverProgress>? progressCallback,
+        Action<SolverResult>? onPreliminaryResult,
+        IReadOnlyList<SolverResult>? incumbentCandidates)
+    {
+        Stopwatch fightClock = Stopwatch.StartNew();
+        SolverResult first = SolveRoot(root, displayNames, battleDamage, policy, cancellationToken,
+            progressCallback, onPreliminaryResult, incumbentCandidates);
+        return RecedeOnDeathRoute(root, displayNames, battleDamage, policy, cancellationToken,
+            progressCallback, first, fightClock);
+    }
+
+    private static SolverResult SolveRoot(
         CombatRootSnapshot root,
         SolverDisplayNames displayNames,
         BattleDamageSnapshot battleDamage,
