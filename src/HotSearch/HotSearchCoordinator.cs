@@ -457,7 +457,8 @@ internal static class HotSearchCoordinator
                     battleDamage.HpLostSoFar, bestPassKey.ProjectedBattleHpLost,
                     hasBestPass && bestPass.HasVictory && bestPassKey.Survives
                     && bestPassKey.AllStrategyTargetsSatisfied && IsCleanTheftRecovery(in bestPassKey, in hotPolicy)
-                    && HotPotionPolicy.SatisfiesHardConstraints(in bestPassKey, in hotPolicy));
+                    && HotPotionPolicy.SatisfiesHardConstraints(in bestPassKey, in hotPolicy),
+                    bestPassKey.OptionalPaidPotionCount);
 
             void ObserveWideningPass(in HotPassOutcome pass)
             {

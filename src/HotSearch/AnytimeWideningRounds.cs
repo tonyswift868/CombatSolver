@@ -13,8 +13,10 @@ internal struct AnytimeWideningRounds
         return _unimprovedCompletedRounds >= 2;
     }
 
-    internal static bool IsZeroLossWin(int priorLoss, int projectedLoss, bool qualifiedWin)
-        => qualifiedWin && projectedLoss == priorLoss;
+    // A zero-loss win that spends an optional paid potion is not yet unimprovable: the route comparator
+    // still ranks an equal-loss win with fewer paid potions above it, so only a potion-free one stops the search.
+    internal static bool IsZeroLossWin(int priorLoss, int projectedLoss, bool qualifiedWin, int optionalPaidPotions)
+        => qualifiedWin && projectedLoss == priorLoss && optionalPaidPotions == 0;
 
     internal static string? ChooseMainStop(bool zeroLoss, bool plateau, bool expired)
         => zeroLoss ? "zero_loss" : plateau ? "two_stagnant_widths" : expired ? "deadline" : null;
