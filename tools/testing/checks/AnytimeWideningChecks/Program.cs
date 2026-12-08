@@ -32,9 +32,10 @@ foreach (JsonElement scenario in vectors.RootElement.GetProperty("rounds").Enume
 const BindingFlags StaticRules = BindingFlags.Static | BindingFlags.NonPublic;
 foreach (JsonElement vector in vectors.RootElement.GetProperty("stopAndRecovery").EnumerateArray())
 {
+    int paidPotions = vector.TryGetProperty("paidPotions", out JsonElement paid) ? paid.GetInt32() : 0;
     bool zero = (bool)rounds.GetMethod("IsZeroLossWin", StaticRules)!.Invoke(null,
         [vector.GetProperty("alreadyLost").GetInt32(), vector.GetProperty("projectedLost").GetInt32(),
-        vector.GetProperty("qualifiedWin").GetBoolean()])!;
+        vector.GetProperty("qualifiedWin").GetBoolean(), paidPotions])!;
     string? stop = (string?)rounds.GetMethod("ChooseMainStop", StaticRules)!.Invoke(null,
         [zero, vector.GetProperty("plateau").GetBoolean(), vector.GetProperty("expired").GetBoolean()]);
     bool rescue = (bool)rounds.GetMethod("CanEnterSurvival", StaticRules)!.Invoke(null,

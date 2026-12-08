@@ -3,7 +3,7 @@
   "mainDeadline": "min(encounter setting, configured total ceiling, existing explicit/profile deadline where applicable)",
   "widening": "follow the existing warm-up; double width on beam pressure, otherwise widen observed choice limits at the same width; retry node-limited passes at the same width with more nodes; only a completed higher-width pass counts; retained or newly found better quality resets the count",
   "stopOrder": ["zero_loss_current_best", "two_complete_widenings_without_improvement", "main_deadline"],
-  "zeroLoss": "complete surviving win satisfying current hard constraints; projected total loss equals loss already incurred at root; no regression versus verified incumbent under the current quality comparator",
+  "zeroLoss": "complete surviving win satisfying current hard constraints; projected total loss equals loss already incurred at root; spends no optional paid potion, because the comparator still ranks an equal-loss win with fewer potions above it; no regression versus verified incumbent under the current quality comparator",
   "survival": "a main stop without a complete surviving win hands off to the existing survival search; the combat-type main deadline expires, but the configured total hard ceiling, user cancellation and resource exhaustion remain effective; proof requires lossless exhaustion of applicable legal actions",
   "fixedControl": "same main deadline and survival handoff; run one fixed-width ordinary stage",
   "budgets": [
@@ -27,6 +27,9 @@
   ],
   "stopAndRecovery": [
     {"alreadyLost":9,"projectedLost":9,"qualifiedWin":true,"plateau":true,"expired":true,"win":true,"proof":false,"elapsedMs":5000,"stop":"zero_loss","rescue":false},
+    {"alreadyLost":0,"projectedLost":0,"qualifiedWin":true,"paidPotions":1,"plateau":false,"expired":false,"win":true,"proof":false,"elapsedMs":600,"stop":null,"rescue":false},
+    {"alreadyLost":0,"projectedLost":0,"qualifiedWin":true,"paidPotions":1,"plateau":true,"expired":false,"win":true,"proof":false,"elapsedMs":9000,"stop":"two_stagnant_widths","rescue":false},
+    {"alreadyLost":0,"projectedLost":0,"qualifiedWin":true,"paidPotions":0,"plateau":false,"expired":false,"win":true,"proof":false,"elapsedMs":600,"stop":"zero_loss","rescue":false},
     {"alreadyLost":9,"projectedLost":9,"qualifiedWin":false,"plateau":true,"expired":true,"win":true,"proof":false,"elapsedMs":5000,"stop":"two_stagnant_widths","rescue":false},
     {"alreadyLost":9,"projectedLost":21,"qualifiedWin":false,"plateau":false,"expired":true,"win":false,"proof":false,"elapsedMs":5000,"stop":"deadline","rescue":true},
     {"alreadyLost":9,"projectedLost":21,"qualifiedWin":false,"plateau":false,"expired":true,"win":false,"proof":true,"elapsedMs":5000,"stop":"deadline","rescue":false},
