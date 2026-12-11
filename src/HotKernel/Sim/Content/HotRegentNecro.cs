@@ -104,7 +104,7 @@ internal static class HotRegentNecro
             {
                 if (!HotCombatEngine.IsOverOrEnding(in s) && s.HandCount > 0)
                 {
-                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, cardDefId, HotCustomCardId.None, out int idx))
+                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, cardDefId, HotCustomCardId.None, out int idx, intent: HotChoiceIntent.Transform))
                         return PauseForChoice(in s, out result);
                     if (idx >= 0)
                     {
@@ -180,7 +180,7 @@ internal static class HotRegentNecro
                         scratch.BeginChoiceGroup(HotChoiceGroupFlags.Unordered | HotChoiceGroupFlags.MultiPick);
                         for (int i = 0; i < actualPicks; i++)
                         {
-                            if (!HotCombatEngine.RequestChoiceExcluding(ref s, scratch, HotChoiceKind.DrawPile, cardDefId, 1, 1, chosenUids[..i], out HotChoiceSelection sel, cold: cold))
+                            if (!HotCombatEngine.RequestChoiceExcluding(ref s, scratch, HotChoiceKind.DrawPile, cardDefId, 1, 1, chosenUids[..i], out HotChoiceSelection sel, cold: cold, intent: HotChoiceIntent.Transform))
                                 return PauseForChoice(in s, out result);
                             chosenUids[i] = sel.CardUidOrIndex;
                         }
@@ -270,7 +270,7 @@ internal static class HotRegentNecro
 
                 if (!HotCombatEngine.IsOverOrEnding(in s) && s.DiscardCount > 0)
                 {
-                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Discard, HotChoiceKind.DiscardPile, cardDefId, HotCustomCardId.None, out int idx))
+                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Discard, HotChoiceKind.DiscardPile, cardDefId, HotCustomCardId.None, out int idx, intent: HotChoiceIntent.PutOnDrawTop))
                         return PauseForChoice(in s, out result);
                     if (idx >= 0)
                         HotPiles.MoveCard(ref s, idx, HotPileKind.Draw, 0);
@@ -334,7 +334,7 @@ internal static class HotRegentNecro
 
                 if (!HotCombatEngine.IsOverOrEnding(in s))
                 {
-                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, cardDefId, HotCustomCardId.DecisionsDecisions, out int chosenIdx))
+                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, cardDefId, HotCustomCardId.DecisionsDecisions, out int chosenIdx, intent: HotChoiceIntent.AutoPlay))
                         return PauseForChoice(in s, out result);
 
                     if (chosenIdx >= 0)
@@ -427,7 +427,7 @@ internal static class HotRegentNecro
                     scratch.BeginChoiceGroup(HotChoiceGroupFlags.Unordered | HotChoiceGroupFlags.Optional | HotChoiceGroupFlags.MultiPick);
                     for (int i = 0; i < maxPicks; i++)
                     {
-                        if (!HotCombatEngine.RequestChoiceExcluding(ref s, scratch, HotChoiceKind.HandCard, cardDefId, 0, (byte)maxPicks, selectedUids[..selectedCount], out HotChoiceSelection sel))
+                        if (!HotCombatEngine.RequestChoiceExcluding(ref s, scratch, HotChoiceKind.HandCard, cardDefId, 0, (byte)maxPicks, selectedUids[..selectedCount], out HotChoiceSelection sel, intent: HotChoiceIntent.Transform))
                             return PauseForChoice(in s, out result);
                         if (sel.Kind == HotChoiceKind.None || sel.CardUidOrIndex == 0)
                             break;
@@ -486,7 +486,7 @@ internal static class HotRegentNecro
 
                 if (!HotCombatEngine.IsOverOrEnding(in s))
                 {
-                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, cardDefId, HotCustomCardId.HeirloomHammer, out int idx))
+                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, cardDefId, HotCustomCardId.HeirloomHammer, out int idx, intent: HotChoiceIntent.Copy))
                         return PauseForChoice(in s, out result);
                     if (idx >= 0)
                     {
@@ -578,6 +578,7 @@ internal static class HotRegentNecro
                 GainPlayedCardBlock(ref s, ref cold, rules, scratch, card.CardUid, cardDefId, block);
                 if (!scratch.NeedsChoice)
                 {
+                    bool liveUpgraded = HotCombatEngine.GetLiveUpgradeLevel(in s, s.PlayStart, in card) > 0;
                     GenerateDistinctCardsFromPool(
                         ref s,
                         ref cold,
@@ -586,7 +587,7 @@ internal static class HotRegentNecro
                         GetColorlessPool(rules),
                         1,
                         HotPileKind.Hand,
-                        upgraded: HotCombatEngine.GetLiveUpgradeLevel(in s, s.PlayStart, in card) > 0,
+                        upgraded: liveUpgraded,
                         excludeCardId: HotCustomCardId.None);
                 }
                 return Complete(in s, scratch, out result);
@@ -677,7 +678,7 @@ internal static class HotRegentNecro
                 if (optCount > 0)
                 {
                     HotCombatEngine.SetPendingGeneratedChoiceOptions(options[..optCount]);
-                    if (!HotCombatEngine.RequestChoice(ref s, scratch, HotChoiceKind.GeneratedCard, cardDefId, 0, 1, out HotChoiceSelection sel))
+                    if (!HotCombatEngine.RequestChoice(ref s, scratch, HotChoiceKind.GeneratedCard, cardDefId, 0, 1, out HotChoiceSelection sel, intent: HotChoiceIntent.ToHand))
                         return PauseForChoice(in s, out result);
                     if (sel.Kind == HotChoiceKind.GeneratedCard && sel.CardDefId != 0)
                     {
@@ -771,7 +772,7 @@ internal static class HotRegentNecro
             {
                 if (!HotCombatEngine.IsOverOrEnding(in s) && s.DrawCount > 0)
                 {
-                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Draw, HotChoiceKind.DrawPile, cardDefId, HotCustomCardId.None, out int idx, cold: cold))
+                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Draw, HotChoiceKind.DrawPile, cardDefId, HotCustomCardId.None, out int idx, cold: cold, intent: HotChoiceIntent.ToHand))
                         return PauseForChoice(in s, out result);
                     if (idx >= 0)
                         MoveCardToHandOrDiscard(ref s, idx);
@@ -831,9 +832,10 @@ internal static class HotRegentNecro
             {
                 if ((uint)targetEnemySlot < (uint)s.EnemyCount)
                 {
+                    // STS2 0.114.0 BlightStrike.cs:36: Doom equals the attack command's own TotalDamage
+                    // (Blocked + Unblocked), excluding secondary HP loss from hooks like ReaperForm -> SleightOfFlesh.
                     byte targetSlot = (byte)(3 + targetEnemySlot);
                     int dmg = def.GetDamage(card.UpgradeLevel, card.Var0Delta);
-                    // Doom counts this attack's damage, not HP lost to nested damage hooks.
                     int totalDealt = ExecutePlayedCardSingleAttack(ref s, ref cold, rules, scratch,
                         card.CardUid, cardDefId, targetEnemySlot, dmg);
                     if (scratch.NeedsChoice)
@@ -901,7 +903,7 @@ internal static class HotRegentNecro
                     SummonOsty(ref s, ref cold, rules, scratch, summon);
                 if (!scratch.NeedsChoice && !HotCombatEngine.IsOverOrEnding(in s) && s.DrawCount > 0)
                 {
-                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Draw, HotChoiceKind.DrawPile, cardDefId, HotCustomCardId.None, out int idx, cold: cold))
+                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Draw, HotChoiceKind.DrawPile, cardDefId, HotCustomCardId.None, out int idx, cold: cold, intent: HotChoiceIntent.Exhaust))
                         return PauseForChoice(in s, out result);
                     if (idx >= 0)
                         HotCombatEngine.ExhaustCard(ref s, ref cold, rules, scratch, idx);
@@ -1014,7 +1016,7 @@ internal static class HotRegentNecro
                         scratch.BeginChoiceGroup(HotChoiceGroupFlags.Unordered | HotChoiceGroupFlags.MultiPick);
                         for (int i = 0; i < actualPicks; i++)
                         {
-                            if (!HotCombatEngine.RequestChoiceExcluding(ref s, scratch, HotChoiceKind.DiscardPile, cardDefId, 1, 1, selectedUids[..i], out HotChoiceSelection sel))
+                            if (!HotCombatEngine.RequestChoiceExcluding(ref s, scratch, HotChoiceKind.DiscardPile, cardDefId, 1, 1, selectedUids[..i], out HotChoiceSelection sel, intent: HotChoiceIntent.ToHand))
                                 return PauseForChoice(in s, out result);
                             selectedUids[i] = sel.CardUidOrIndex;
                         }
@@ -1150,7 +1152,7 @@ internal static class HotRegentNecro
                 }
                 if (!HotCombatEngine.IsOverOrEnding(in s) && s.DiscardCount > 0)
                 {
-                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Discard, HotChoiceKind.DiscardPile, cardDefId, HotCustomCardId.None, out int idx))
+                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Discard, HotChoiceKind.DiscardPile, cardDefId, HotCustomCardId.None, out int idx, intent: HotChoiceIntent.ToHand))
                         return PauseForChoice(in s, out result);
                     if (idx >= 0)
                         MoveCardToHandOrDiscard(ref s, idx);
@@ -1410,7 +1412,7 @@ internal static class HotRegentNecro
                 }
                 if (!HotCombatEngine.IsOverOrEnding(in s))
                 {
-                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, cardDefId, HotCustomCardId.SculptingStrike, out int idx))
+                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, cardDefId, HotCustomCardId.SculptingStrike, out int idx, intent: HotChoiceIntent.MakeEthereal))
                         return PauseForChoice(in s, out result);
                     if (idx >= 0)
                         HotCombatEngine.ApplyCardKeywordOutsideUpgrade(ref s.Cards[idx], HotCardKeywordMask.Ethereal);
@@ -1438,7 +1440,7 @@ internal static class HotRegentNecro
                         scratch.BeginChoiceGroup(HotChoiceGroupFlags.Unordered | HotChoiceGroupFlags.MultiPick);
                         for (int i = 0; i < actualPicks; i++)
                         {
-                            if (!HotCombatEngine.RequestChoiceExcluding(ref s, scratch, HotChoiceKind.DrawPile, cardDefId, 1, 1, selectedUids[..i], out HotChoiceSelection sel, cold: cold))
+                            if (!HotCombatEngine.RequestChoiceExcluding(ref s, scratch, HotChoiceKind.DrawPile, cardDefId, 1, 1, selectedUids[..i], out HotChoiceSelection sel, cold: cold, intent: HotChoiceIntent.Transform))
                                 return PauseForChoice(in s, out result);
                             selectedUids[i] = sel.CardUidOrIndex;
                         }
@@ -1525,7 +1527,7 @@ internal static class HotRegentNecro
                 }
                 if (!HotCombatEngine.IsOverOrEnding(in s))
                 {
-                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, cardDefId, HotCustomCardId.Snap, out int idx))
+                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, cardDefId, HotCustomCardId.Snap, out int idx, intent: HotChoiceIntent.Retain))
                         return PauseForChoice(in s, out result);
                     if (idx >= 0)
                     {
@@ -1615,7 +1617,7 @@ internal static class HotRegentNecro
             {
                 if (!HotCombatEngine.IsOverOrEnding(in s) && s.HandCount > 0)
                 {
-                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, cardDefId, HotCustomCardId.None, out int idx))
+                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, cardDefId, HotCustomCardId.None, out int idx, intent: HotChoiceIntent.Copy))
                         return PauseForChoice(in s, out result);
                     if (idx >= 0)
                     {
@@ -1904,8 +1906,13 @@ internal static class HotRegentNecro
                     args.HandDrawCount += amount;
                     return true;
                 }
-                if (hook == HotHookMask.AfterSideTurnStart && args.Side == HotCombatSide.Player && s.HandCount > 0)
+                if (hook == HotHookMask.AfterSideTurnStart && args.Side == HotCombatSide.Player)
                 {
+                    // FromHand signals its pause before it reads even the implicit-all hand.
+                    HotCombatEngine.FlushDeferredPlayerSideTurnStartIfInSetup(ref s, ref cold, rules, scratch);
+                    if (scratch.NeedsChoice || HotCombatEngine.IsOverOrEnding(in s) || s.HandCount == 0)
+                        return true;
+
                     Span<ushort> pickedUids = stackalloc ushort[HotLimits.MaxCards];
                     int pickedCount = 0;
                     if (s.HandCount <= amount)
@@ -1920,7 +1927,7 @@ internal static class HotRegentNecro
                         scratch.BeginChoiceGroup(HotChoiceGroupFlags.Unordered | HotChoiceGroupFlags.MultiPick);
                         for (int i = 0; i < picks && pickedCount < s.HandCount; i++)
                         {
-                            if (!HotCombatEngine.RequestChoiceExcluding(ref s, scratch, HotChoiceKind.HandCard, 0, 1, 1, pickedUids[..pickedCount], out HotChoiceSelection sel))
+                            if (!HotCombatEngine.RequestChoiceExcluding(ref s, scratch, HotChoiceKind.HandCard, 0, 1, 1, pickedUids[..pickedCount], out HotChoiceSelection sel, intent: HotChoiceIntent.Exhaust))
                                 return true;
                             if (sel.CardUidOrIndex != 0)
                                 pickedUids[pickedCount++] = sel.CardUidOrIndex;
@@ -3123,7 +3130,7 @@ internal static class HotRegentNecro
             scratch.BeginChoiceGroup(HotChoiceGroupFlags.MultiPick);
             for (int i = 0; i < actual; i++)
             {
-                if (!HotCombatEngine.RequestChoiceExcluding(ref s, scratch, HotChoiceKind.HandCard, sourceCardDefId, 1, 1, uids[..i], out HotChoiceSelection sel))
+                if (!HotCombatEngine.RequestChoiceExcluding(ref s, scratch, HotChoiceKind.HandCard, sourceCardDefId, 1, 1, uids[..i], out HotChoiceSelection sel, intent: HotChoiceIntent.PutOnDrawTop))
                     return false;
                 uids[i] = sel.CardUidOrIndex;
             }

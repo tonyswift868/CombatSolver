@@ -7,6 +7,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="$(CombatSolverRepositoryRoot)src/Runtime/ReplanDivergenceTracker.cs" Link="ReplanDivergenceTracker.cs" />
     <Compile Include="$(CombatSolverRepositoryRoot)src/Runtime/NativeChoiceGuards.cs" Link="NativeChoiceGuards.cs" />
+    <Compile Include="$(CombatSolverRepositoryRoot)src/Runtime/WorldlineComparison.cs" Link="WorldlineComparison.cs" />
   </ItemGroup>
 </Project>

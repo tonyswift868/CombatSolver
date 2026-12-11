@@ -38,6 +38,9 @@ internal static class HotFoolTarot
     [ThreadStatic]
     private static int t_aimStartingAmount;
 
+    internal static void WarmThreadStatics()
+        => t_isArrowAttackActive = false;
+
     public static bool TryExecuteCustomCard(
         ref CombatHotState s,
         ref HotColdSidecar? cold,
@@ -239,11 +242,13 @@ internal static class HotFoolTarot
                         int playIdx = HotCombatEngine.FindCardIndexByUid(in s, HotPileKind.Play, cardUid);
 
                         HotCombatEngine.t_lastAttackUnblockedDamage = 0;
+                        HotCombatEngine.t_lastAttackTotalDamage = 0;
                         HotCombatEngine.t_lastAttackTotalPlusOverkill = 0;
                         HotCombatEngine.BeginAttackContext(ref s, ref cold, rules, scratch, dealerSlot: 0, playIdx, cardDefId, powered: true);
                         scratch.AttackActive = true;
 
                         int totalUnblocked = 0;
+                        int totalDamage = 0;
                         int totalPlusOverkill = 0;
                         bool primaryHitRan = false;
                         int spreadDmg = 0;
@@ -275,6 +280,7 @@ internal static class HotFoolTarot
                                     isUnblockable: false,
                                     cardIdx: playIdx,
                                     cardDefId: cardDefId);
+                                totalDamage += HotCombatEngine.LastHitTotalDamage;
                                 spreadDmg = HotCombatEngine.LastHitTotalPlusOverkill;
                                 totalPlusOverkill += spreadDmg;
                                 primaryHitRan = true;
@@ -340,6 +346,7 @@ internal static class HotFoolTarot
                                     cardDefId: cardDefId,
                                     deferKill: true,
                                     capOnlyModifiers: true);
+                                totalDamage += HotCombatEngine.LastHitTotalDamage;
                                 totalPlusOverkill += HotCombatEngine.LastHitTotalPlusOverkill;
                             }
                             for (int i = 0; i < otherCount && !scratch.NeedsChoice; i++)
@@ -359,6 +366,7 @@ internal static class HotFoolTarot
                             ImpaleArrow(ref s, ref cold, rules, scratch, targetEnemySlot, arrowIdx, cardDefId);
 
                         HotCombatEngine.t_lastAttackUnblockedDamage = totalUnblocked;
+                        HotCombatEngine.t_lastAttackTotalDamage = totalDamage;
                         HotCombatEngine.t_lastAttackTotalPlusOverkill = totalPlusOverkill;
                         if (!scratch.NeedsChoice)
                         {
@@ -367,6 +375,7 @@ internal static class HotFoolTarot
                                 playIdx = HotCombatEngine.FindCardIndexByUidAnyPile(in s, cardUid);
                             HotCombatEngine.EndAttackContext(ref s, ref cold, rules, scratch, dealerSlot: 0, playIdx, cardDefId, powered: true);
                             HotCombatEngine.t_lastAttackUnblockedDamage = totalUnblocked;
+                            HotCombatEngine.t_lastAttackTotalDamage = totalDamage;
                             HotCombatEngine.t_lastAttackTotalPlusOverkill = totalPlusOverkill;
                         }
                     }
@@ -400,7 +409,7 @@ internal static class HotFoolTarot
             {
                 if (!HotCombatEngine.IsOverOrEnding(in s))
                 {
-                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Draw, HotChoiceKind.DrawPile, cardDefId, HotCustomCardId.LockedIn, out int idx, cold: cold))
+                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Draw, HotChoiceKind.DrawPile, cardDefId, HotCustomCardId.LockedIn, out int idx, cold: cold, intent: HotChoiceIntent.ToHand))
                         return PauseForChoice(in s, out result);
                     if (idx >= 0)
                         MoveCardToHandOrDiscard(ref s, idx);
@@ -659,7 +668,7 @@ internal static class HotFoolTarot
                 // STS2 0.114.0 Florescence.cs:23-32: choose 1 card in hand (filter: null) and transform into TheShot(+).
                 if (s.HandCount > 0 && !HotCombatEngine.IsOverOrEnding(in s))
                 {
-                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, cardDefId, HotCustomCardId.None, out int idx))
+                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, cardDefId, HotCustomCardId.None, out int idx, intent: HotChoiceIntent.Transform))
                         return PauseForChoice(in s, out result);
                     ushort theShotDefId = rules.GetCardDefId(HotCustomCardId.TheShot);
                     if (idx >= 0 && theShotDefId != 0)
@@ -775,7 +784,7 @@ internal static class HotFoolTarot
                     }
                     else
                     {
-                        if (!HotCombatEngine.RequestChoice(ref s, scratch, HotChoiceKind.DrawPile, cardDefId, 1, (byte)topActual, out HotChoiceSelection sel, cold: cold))
+                        if (!HotCombatEngine.RequestChoice(ref s, scratch, HotChoiceKind.DrawPile, cardDefId, 1, (byte)topActual, out HotChoiceSelection sel, cold: cold, intent: HotChoiceIntent.ToHand))
                             return PauseForChoice(in s, out result);
                         chosenUid = sel.CardUidOrIndex;
                     }
@@ -840,7 +849,7 @@ internal static class HotFoolTarot
                 }
                 if (s.DiscardCount > 0 && !HotCombatEngine.IsOverOrEnding(in s))
                 {
-                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Discard, HotChoiceKind.DiscardPile, cardDefId, HotCustomCardId.None, out int idx))
+                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Discard, HotChoiceKind.DiscardPile, cardDefId, HotCustomCardId.None, out int idx, intent: HotChoiceIntent.PutOnDrawTop))
                         return PauseForChoice(in s, out result);
                     if (idx >= 0)
                         HotPiles.MoveCard(ref s, idx, HotPileKind.Draw, 0);
@@ -1038,11 +1047,13 @@ internal static class HotFoolTarot
                     int playIdx = HotCombatEngine.FindCardIndexByUid(in s, HotPileKind.Play, cardUid);
 
                     HotCombatEngine.t_lastAttackUnblockedDamage = 0;
+                    HotCombatEngine.t_lastAttackTotalDamage = 0;
                     HotCombatEngine.t_lastAttackTotalPlusOverkill = 0;
                     HotCombatEngine.BeginAttackContext(ref s, ref cold, rules, scratch, dealerSlot: 0, playIdx, cardDefId, powered: true);
                     scratch.AttackActive = true;
 
                     int totalUnblocked = 0;
+                    int totalDamage = 0;
                     int totalPlusOverkill = 0;
                     bool killed = false;
 
@@ -1067,6 +1078,7 @@ internal static class HotFoolTarot
                             isUnblockable: false,
                             cardIdx: playIdx,
                             cardDefId: cardDefId);
+                        totalDamage += HotCombatEngine.LastHitTotalDamage;
                         totalPlusOverkill += HotCombatEngine.LastHitTotalPlusOverkill;
                         killed = aliveBefore && ((s.Enemies[targetEnemySlot].Vital.Flags & HotCreatureFlags.Alive) == 0
                             || s.Enemies[targetEnemySlot].Vital.CurrentHp <= 0);
@@ -1111,6 +1123,7 @@ internal static class HotFoolTarot
                                 cardIdx: playIdx,
                                 cardDefId: cardDefId,
                                 deferKill: true);
+                            totalDamage += HotCombatEngine.LastHitTotalDamage;
                             totalPlusOverkill += HotCombatEngine.LastHitTotalPlusOverkill;
                         }
                         for (int i = 0; i < targetCount && !scratch.NeedsChoice; i++)
@@ -1126,6 +1139,7 @@ internal static class HotFoolTarot
 
                     scratch.AttackActive = false;
                     HotCombatEngine.t_lastAttackUnblockedDamage = totalUnblocked;
+                    HotCombatEngine.t_lastAttackTotalDamage = totalDamage;
                     HotCombatEngine.t_lastAttackTotalPlusOverkill = totalPlusOverkill;
                     if (!scratch.NeedsChoice)
                     {
@@ -1134,6 +1148,7 @@ internal static class HotFoolTarot
                             playIdx = HotCombatEngine.FindCardIndexByUidAnyPile(in s, cardUid);
                         HotCombatEngine.EndAttackContext(ref s, ref cold, rules, scratch, dealerSlot: 0, playIdx, cardDefId, powered: true);
                         HotCombatEngine.t_lastAttackUnblockedDamage = totalUnblocked;
+                        HotCombatEngine.t_lastAttackTotalDamage = totalDamage;
                         HotCombatEngine.t_lastAttackTotalPlusOverkill = totalPlusOverkill;
                     }
                 }
@@ -1368,7 +1383,7 @@ internal static class HotFoolTarot
             {
                 if (!HotCombatEngine.IsOverOrEnding(in s) && s.HandCount > 0)
                 {
-                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, cardDefId, HotCustomCardId.None, out int idx))
+                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, cardDefId, HotCustomCardId.None, out int idx, intent: HotChoiceIntent.CurseExhaustElseDiscard))
                         return PauseForChoice(in s, out result);
                     if (idx >= 0)
                     {
@@ -2694,6 +2709,8 @@ internal static class HotFoolTarot
     {
         if (hits <= 0 || !HotCombatEngine.IsValidEnemyTarget(in s, targetEnemySlot))
         {
+            HotCombatEngine.t_lastAttackUnblockedDamage = 0;
+            HotCombatEngine.t_lastAttackTotalDamage = 0;
             HotCombatEngine.t_lastAttackTotalPlusOverkill = 0;
             return;
         }

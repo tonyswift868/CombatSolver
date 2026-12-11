@@ -23,6 +23,8 @@ internal enum HotNodeFlags : ushort
     AllGrowthTargetsSatisfied = 1 << 11,
     AllRelicTargetsSatisfied = 1 << 12,
     TheftEscaped = 1 << 13,
+    LivePackedState = 1 << 14,
+    TookExtraTurn = 1 << 15,
 }
 
 internal static class HotOutcomeRank
@@ -47,7 +49,11 @@ internal static class HotOutcomeRank
 internal struct HotSearchNode
 {
     public HotHash128 Hash;             // 16 B
+    public ulong StructuralHash;        // 8 B (complete zero-RNG order-invariant structural hash when enabled; 0 when disabled)
     public long Score;                  // 8 B
+    public ushort RolloutRank;          // 2 B
+    public byte SubtreeHazardFlags;     // 1 B (fits inside former alignment padding before EnemyDistSig -> 0 B growth)
+    public uint EnemyDistSig;           // 4 B (sits inside former alignment padding before RolloutScore)
     public long RolloutScore;           // 8 B (valid iff HasRolloutScore is set; reserved for P1 rollouts)
     public HotColdSidecar? Cold;        // 8 B (null >99% of vanilla states)
     public HotStateHandle StateHandle;  // 12 B
@@ -61,13 +67,15 @@ internal struct HotSearchNode
     public int BoardInvestment;         // 4 B (Niche 4: unclamped domain-agnostic persistent board investment)
     public int MaxDarkEvoke;            // 4 B (unclamped max Dark orb evoke charge for progress tracking)
     public int TotalPoisonAndDoom;      // 4 B (unclamped sum of enemy Poison + Doom for progress tracking)
+    public uint DeckStructSig;          // 4 B (order-independent Hand/Draw/Discard/Exhaust/Power/Orb signature; 0 RNG)
     public short PlayerMaxHpDelta;      // 2 B (SIGNED: initialMaxHp - currentMaxHp; negative = MaxHp gain e.g. FruitJuice)
     public short PlayerBlock;           // 2 B (clamped to short.MaxValue)
     public short EffectiveDefense;      // 2 B (Niche 2: PlayerBlock + Plating/Metallicize + Frost + Wuppy + Osty)
     public short OptionalityScore;      // 2 B (Niche 5: Energy + Stars + PlayableHandCount + DrawNextTurn)
     public short OutstandingStolen;     // 2 B (stolen gold + stolen cards, clamped)
-    public short GrowthHpCredit;        // 2 B
-    public short PotionStrategicCost;   // 2 B (path spend and generated-potion surcharges)
+    public int GrowthHpCredit;
+    public int PotionStrategicCost;     // Path spend and conversion surcharges in HP.
+    public int PotionInventoryCreditHp;
     public short DeathSaveHpRestored;   // 2 B
     public short RelicHpCredit;         // 2 B
     public short RelicHealingHpCredit;  // 2 B
@@ -84,7 +92,7 @@ internal struct HotSearchNode
     public byte ExplicitPotionCount;    // 1 B (manual UsePotion actions)
     public byte OptionalPaidPotionCount;// 1 B (paid optional root potions used)
     public byte AmbergrisCount;         // 1 B
-    public byte AlchemizeCount;         // 1 B (s.Growth[4] clamped for slot-refill accounting)
+    public ushort AlchemizeCount;
     public byte EmptyPotionSlots;       // 1 B (open slots in belt after this node)
     public byte Energy;                 // 1 B (clamped to byte.MaxValue)
     public byte Turn;                   // 1 B (PlayerTurnNumber clamped 0..255)
@@ -96,8 +104,6 @@ internal struct HotSearchNode
     public byte DeathSaveUseCount;      // 1 B
     public byte FeedCount;              // 1 B (s.Growth[2] clamped for Feed MaxHp de-duplication)
     public HotCombatOutcome Outcome;    // 1 B
-    public ushort RolloutRank;          // Valid with HasRolloutScore.
-    public readonly int PotionInventoryCreditHp => Cold?.PotionInventoryCreditHp ?? 0;
 
     public readonly bool IsVictory => Outcome == HotCombatOutcome.Victory && PlayerHp > 0;
     public readonly bool IsDefeat => Outcome == HotCombatOutcome.Defeat || PlayerHp <= 0;
@@ -136,7 +142,9 @@ internal struct HotSearchNode
     {
         if (!HasRolloutScore)
             return Score;
-        long clampedStatic = Math.Clamp(Score, -15_000_000L, 15_000_000L);
+        long clampedStatic = DeathSaveUseCount > 0
+            ? Math.Min(Score, 15_000_000L)
+            : Math.Clamp(Score, -15_000_000L, 15_000_000L);
         long q = (clampedStatic / 100L) * 35L + (RolloutScore / 100L) * 65L;
         long r = (clampedStatic % 100L) * 35L + (RolloutScore % 100L) * 65L;
         return q + (r / 100L);
@@ -154,10 +162,14 @@ internal sealed class HotNodeArena : IDisposable
     public const int ChunkSize = 1 << ChunkShift; // 4,096 elements per chunk
     public const int ChunkMask = ChunkSize - 1;
 
+    private const int InitialPackedIndexCapacity = 16_384;
+
     private readonly List<HotSearchNode[]> _nodeChunks = [];
     private readonly List<HotChoiceSelection[]> _choiceChunks = [];
     private int _nodeCount;
     private int _choiceCount;
+    private int[] _packedNodeIds = ArrayPool<int>.Shared.Rent(InitialPackedIndexCapacity);
+    private int _packedNodeCount;
     private bool _disposed;
 
     public HotNodeArena()
@@ -168,6 +180,29 @@ internal sealed class HotNodeArena : IDisposable
 
     public int Count => _nodeCount;
     public int ChoiceSelectionCount => _choiceCount;
+
+    internal bool TryPrepareBatch(int nodes, int choices)
+    {
+        long nodeEnd = (long)_nodeCount + nodes;
+        if (nodeEnd > int.MaxValue)
+            return false;
+
+        // Each contiguous choice slice can skip up to MaxChoicesPerAction - 1 slots.
+        int usable = ChunkSize - HotLimits.MaxChoicesPerAction + 1;
+        long extra = Math.Max(0L, (long)choices - (usable - (_choiceCount & ChunkMask)));
+        long seams = choices == 0 ? 0 : (extra + usable - 1) / usable;
+        if ((long)_choiceCount + choices + seams * (HotLimits.MaxChoicesPerAction - 1) > int.MaxValue)
+            return false;
+        long choiceChunks = choices == 0 ? 0 : (_choiceCount >> ChunkShift) + 1L + seams;
+
+        EnsurePackedIndexCapacity(_packedNodeCount + nodes);
+        int nodeChunks = (int)((nodeEnd + ChunkMask) >> ChunkShift);
+        while (_nodeChunks.Count < nodeChunks)
+            _nodeChunks.Add(ArrayPool<HotSearchNode>.Shared.Rent(ChunkSize));
+        while (_choiceChunks.Count < choiceChunks)
+            _choiceChunks.Add(ArrayPool<HotChoiceSelection>.Shared.Rent(ChunkSize));
+        return true;
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ref HotSearchNode GetRef(int nodeId)
@@ -181,8 +216,67 @@ internal sealed class HotNodeArena : IDisposable
         if (chunkIdx >= _nodeChunks.Count)
             _nodeChunks.Add(ArrayPool<HotSearchNode>.Shared.Rent(ChunkSize));
         _nodeChunks[chunkIdx][id & ChunkMask] = node;
+        if (node.StateHandle.Length > 0)
+        {
+            EnsurePackedIndexCapacity(_packedNodeCount + 1);
+            _packedNodeIds[_packedNodeCount++] = id;
+        }
         _nodeCount = id + 1;
         return id;
+    }
+
+    private void EnsurePackedIndexCapacity(int required)
+    {
+        if (required <= _packedNodeIds.Length)
+            return;
+
+        int next = _packedNodeIds.Length > 0 ? _packedNodeIds.Length : InitialPackedIndexCapacity;
+        while (next < required)
+            next = next <= (int.MaxValue >> 1) ? next << 1 : required;
+
+        int[] grown = ArrayPool<int>.Shared.Rent(next);
+        _packedNodeIds.AsSpan(0, _packedNodeCount).CopyTo(grown);
+        ArrayPool<int>.Shared.Return(_packedNodeIds);
+        _packedNodeIds = grown;
+    }
+
+    internal long MarkPackedStates(ReadOnlySpan<int> ids)
+    {
+        long bytes = 0;
+        foreach (int id in ids)
+        {
+            ref HotSearchNode node = ref GetRef(id);
+            if (node.StateHandle.Length == 0 || (node.Flags & HotNodeFlags.LivePackedState) != 0)
+                continue;
+            node.Flags |= HotNodeFlags.LivePackedState;
+            bytes += (node.StateHandle.Length + 7) & ~7;
+        }
+        return bytes;
+    }
+
+    internal void MovePackedStates(PackedStateArena source, PackedStateArena destination, bool move)
+    {
+        int kept = 0;
+        for (int i = 0; i < _packedNodeCount; i++)
+        {
+            int id = _packedNodeIds[i];
+            ref HotSearchNode node = ref GetRef(id);
+            if ((node.Flags & HotNodeFlags.LivePackedState) != 0)
+            {
+                node.Flags &= ~HotNodeFlags.LivePackedState;
+                if (move)
+                {
+                    int length = node.StateHandle.Length;
+                    source.GetSpan(node.StateHandle).CopyTo(destination.Reserve(length));
+                    node.StateHandle = destination.CommitReserved(length);
+                    _packedNodeIds[kept++] = id;
+                }
+            }
+            else if (move)
+                node.StateHandle = default;
+        }
+        if (move)
+            _packedNodeCount = kept;
     }
 
     /// <summary>
@@ -203,22 +297,22 @@ internal sealed class HotNodeArena : IDisposable
             return false;
         }
 
-        int nextOffset = _choiceCount;
-        int inChunk = nextOffset & ChunkMask;
-        if (inChunk + len > ChunkSize)
+        long nextOffset = _choiceCount;
+        if ((nextOffset & ChunkMask) + len > ChunkSize)
+            nextOffset = (nextOffset + ChunkMask) & ~(long)ChunkMask;
+        if (nextOffset + len > int.MaxValue)
         {
-            // Advance cleanly to next chunk boundary so the slice is contiguous.
-            nextOffset = ((nextOffset >> ChunkShift) + 1) << ChunkShift;
-            inChunk = 0;
+            offset = -1;
+            return false;
         }
 
-        int chunkIdx = nextOffset >> ChunkShift;
+        int chunkIdx = (int)(nextOffset >> ChunkShift);
         while (chunkIdx >= _choiceChunks.Count)
             _choiceChunks.Add(ArrayPool<HotChoiceSelection>.Shared.Rent(ChunkSize));
 
-        choices.CopyTo(_choiceChunks[chunkIdx].AsSpan(inChunk, len));
-        _choiceCount = nextOffset + len;
-        offset = nextOffset;
+        choices.CopyTo(_choiceChunks[chunkIdx].AsSpan((int)nextOffset & ChunkMask, len));
+        _choiceCount = (int)(nextOffset + len);
+        offset = (int)nextOffset;
         return true;
     }
 
@@ -281,30 +375,38 @@ internal sealed class HotNodeArena : IDisposable
     /// Resets the arena for a subsequent pass, keeping chunk 0 warm and returning extra chunks to the pool.
     /// Clears managed references (<see cref="HotSearchNode.Cold"/>) so dead sidecars are not pinned.
     /// </summary>
-    public void Reset()
+    public void Reset() => Reset(retainChunks: false);
+
+    internal void Reset(bool retainChunks)
     {
         if (_disposed)
             return;
 
-        int clearFirst = Math.Min(_nodeCount, ChunkSize);
-        if (clearFirst > 0 && _nodeChunks.Count > 0)
-            Array.Clear(_nodeChunks[0], 0, clearFirst);
+        for (int i = 0, remaining = _nodeCount; remaining > 0; i++, remaining -= ChunkSize)
+            Array.Clear(_nodeChunks[i], 0, Math.Min(remaining, ChunkSize));
 
-        while (_nodeChunks.Count > 1)
+        while (!retainChunks && _nodeChunks.Count > 1)
         {
             HotSearchNode[] tail = _nodeChunks[^1];
             _nodeChunks.RemoveAt(_nodeChunks.Count - 1);
             ArrayPool<HotSearchNode>.Shared.Return(tail, clearArray: true);
         }
 
-        while (_choiceChunks.Count > 1)
+        while (!retainChunks && _choiceChunks.Count > 1)
         {
             HotChoiceSelection[] tail = _choiceChunks[^1];
             _choiceChunks.RemoveAt(_choiceChunks.Count - 1);
             ArrayPool<HotChoiceSelection>.Shared.Return(tail, clearArray: false);
         }
 
+        if (!retainChunks && _packedNodeIds.Length > InitialPackedIndexCapacity)
+        {
+            ArrayPool<int>.Shared.Return(_packedNodeIds);
+            _packedNodeIds = ArrayPool<int>.Shared.Rent(InitialPackedIndexCapacity);
+        }
+
         _nodeCount = 0;
+        _packedNodeCount = 0;
         _choiceCount = 0;
     }
 
@@ -313,6 +415,11 @@ internal sealed class HotNodeArena : IDisposable
         if (_disposed)
             return;
         _disposed = true;
+        if (_packedNodeIds.Length > 0)
+        {
+            ArrayPool<int>.Shared.Return(_packedNodeIds);
+            _packedNodeIds = [];
+        }
 
         for (int i = 0; i < _nodeChunks.Count; i++)
             ArrayPool<HotSearchNode>.Shared.Return(_nodeChunks[i], clearArray: true);

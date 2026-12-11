@@ -520,7 +520,7 @@ internal static partial class HotCombatEngine
                 }
                 else
                 {
-                    if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, playedCard.CardDefId, HotCustomCardId.Armaments, out int idx))
+                    if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, playedCard.CardDefId, HotCustomCardId.Armaments, out int idx, intent: HotChoiceIntent.Upgrade))
                         return;
                     if (idx >= 0)
                         UpgradeCard(ref s, rules, idx, ref cold);
@@ -558,7 +558,7 @@ internal static partial class HotCombatEngine
                 DealDamageInternal(ref s, ref cold, rules, scratch, dealerSlot: 0, targetSlot: 0, baseDamage: hpLoss, isPoweredAttack: false, isUnblockable: true, cardIdx: livePlayIdx, cardDefId: playedCard.CardDefId);
                 if (!scratch.NeedsChoice && (s.Player.Flags & HotCreatureFlags.Alive) != 0 && s.HandCount > 0)
                 {
-                    if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, playedCard.CardDefId, HotCustomCardId.None, out int idx))
+                    if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, playedCard.CardDefId, HotCustomCardId.None, out int idx, intent: HotChoiceIntent.Exhaust))
                         return;
                     if (idx >= 0)
                         ExhaustCard(ref s, ref cold, rules, scratch, idx, causedByEthereal: false);
@@ -574,7 +574,7 @@ internal static partial class HotCombatEngine
             case HotCustomCardId.BurningPact:
                 if (s.HandCount > 0)
                 {
-                    if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, playedCard.CardDefId, HotCustomCardId.None, out int idx))
+                    if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, playedCard.CardDefId, HotCustomCardId.None, out int idx, intent: HotChoiceIntent.Exhaust))
                         return;
                     if (idx >= 0)
                         ExhaustCard(ref s, ref cold, rules, scratch, idx, causedByEthereal: false);
@@ -718,7 +718,7 @@ internal static partial class HotCombatEngine
                 ExecuteSingleTargetAttack(ref s, ref cold, rules, scratch, livePlayIdx, targetEnemySlot, baseDmg, 1, powered: true);
                 if (!scratch.NeedsChoice && !IsOverOrEnding(in s) && s.DiscardCount > 0)
                 {
-                    if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Discard, HotChoiceKind.DiscardPile, playedCard.CardDefId, HotCustomCardId.None, out int idx))
+                    if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Discard, HotChoiceKind.DiscardPile, playedCard.CardDefId, HotCustomCardId.None, out int idx, intent: HotChoiceIntent.PutOnDrawTop))
                         return;
                     if (idx >= 0)
                         HotPiles.MoveCard(ref s, idx, HotPileKind.Draw, 0);
@@ -1015,7 +1015,7 @@ internal static partial class HotCombatEngine
                 {
                     if (GetLiveUpgradeLevel(in s, livePlayIdx, in playedCard) > 0)
                     {
-                        if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, playedCard.CardDefId, HotCustomCardId.None, out int idx))
+                        if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, playedCard.CardDefId, HotCustomCardId.None, out int idx, intent: HotChoiceIntent.Exhaust))
                             return;
                         if (idx >= 0)
                             ExhaustCard(ref s, ref cold, rules, scratch, idx, causedByEthereal: false);
@@ -1060,7 +1060,7 @@ internal static partial class HotCombatEngine
                 DrawCards(ref s, ref cold, rules, scratch, magic > 0 ? magic : 3, fromHandDraw: false);
                 if (!scratch.NeedsChoice && !IsOverOrEnding(in s) && s.HandCount > 0)
                 {
-                    if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, playedCard.CardDefId, HotCustomCardId.None, out int idx))
+                    if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, playedCard.CardDefId, HotCustomCardId.None, out int idx, intent: HotChoiceIntent.Discard))
                         return;
                     if (idx >= 0)
                         DiscardCard(ref s, ref cold, rules, scratch, idx);
@@ -1143,7 +1143,7 @@ internal static partial class HotCombatEngine
                     DrawCards(ref s, ref cold, rules, scratch, 1, fromHandDraw: false);
                     if (!scratch.NeedsChoice && s.HandCount > 0)
                     {
-                        if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, playedCard.CardDefId, HotCustomCardId.None, out int idx))
+                        if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, playedCard.CardDefId, HotCustomCardId.None, out int idx, intent: HotChoiceIntent.Discard))
                             return;
                         if (idx >= 0)
                             DiscardCard(ref s, ref cold, rules, scratch, idx);
@@ -1278,7 +1278,7 @@ internal static partial class HotCombatEngine
                 GainPlayedCardBlock(ref s, ref cold, rules, scratch, playOffsetInPlay, playedCard.CardDefId, baseBlk);
                 if (!scratch.NeedsChoice)
                 {
-                    if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, playedCard.CardDefId, HotCustomCardId.HandTrick, out int idx))
+                    if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, playedCard.CardDefId, HotCustomCardId.HandTrick, out int idx, intent: HotChoiceIntent.MakeSly))
                         return;
                     if (idx >= 0)
                         s.Cards[idx].Flags |= HotCardFlags.IsSlyThisTurn;
@@ -1312,10 +1312,13 @@ internal static partial class HotCombatEngine
                     else
                     {
                         int discCount = Math.Min(reqDisc, HotLimits.MaxChoicesPerAction);
-                        scratch.BeginChoiceGroup(HotChoiceGroupFlags.Unordered | HotChoiceGroupFlags.MultiPick);
+                        HotChoiceGroupFlags groupFlags = HasOrderSensitiveMultiDiscardInHand(in s, discCount)
+                            ? HotChoiceGroupFlags.MultiPick
+                            : HotChoiceGroupFlags.Unordered | HotChoiceGroupFlags.MultiPick;
+                        scratch.BeginChoiceGroup(groupFlags);
                         for (int k = 0; k < discCount && pickedCount < s.HandCount; k++)
                         {
-                            if (!RequestChoiceExcluding(ref s, scratch, HotChoiceKind.HandCard, playedCard.CardDefId, 1, 1, pickedUids[..pickedCount], out HotChoiceSelection sel))
+                            if (!RequestChoiceExcluding(ref s, scratch, HotChoiceKind.HandCard, playedCard.CardDefId, 1, 1, pickedUids[..pickedCount], out HotChoiceSelection sel, intent: HotChoiceIntent.Discard))
                                 return;
                             if (sel.CardUidOrIndex != 0)
                                 pickedUids[pickedCount++] = sel.CardUidOrIndex;
@@ -1403,7 +1406,7 @@ internal static partial class HotCombatEngine
             case HotCustomCardId.Nightmare:
                 if (s.HandCount > 0)
                 {
-                    if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, playedCard.CardDefId, HotCustomCardId.None, out int idx))
+                    if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, playedCard.CardDefId, HotCustomCardId.None, out int idx, intent: HotChoiceIntent.Copy))
                         return;
                     if (idx >= 0)
                     {
@@ -1484,10 +1487,13 @@ internal static partial class HotCombatEngine
                     else
                     {
                         int discCount = Math.Min(count, HotLimits.MaxChoicesPerAction);
-                        scratch.BeginChoiceGroup(HotChoiceGroupFlags.Unordered | HotChoiceGroupFlags.MultiPick);
+                        HotChoiceGroupFlags groupFlags = HasOrderSensitiveMultiDiscardInHand(in s, discCount)
+                            ? HotChoiceGroupFlags.MultiPick
+                            : HotChoiceGroupFlags.Unordered | HotChoiceGroupFlags.MultiPick;
+                        scratch.BeginChoiceGroup(groupFlags);
                         for (int k = 0; k < discCount && pickedCount < s.HandCount; k++)
                         {
-                            if (!RequestChoiceExcluding(ref s, scratch, HotChoiceKind.HandCard, playedCard.CardDefId, 1, 1, pickedUids[..pickedCount], out HotChoiceSelection sel))
+                            if (!RequestChoiceExcluding(ref s, scratch, HotChoiceKind.HandCard, playedCard.CardDefId, 1, 1, pickedUids[..pickedCount], out HotChoiceSelection sel, intent: HotChoiceIntent.Discard))
                                 return;
                             if (sel.CardUidOrIndex != 0)
                                 pickedUids[pickedCount++] = sel.CardUidOrIndex;
@@ -1564,7 +1570,7 @@ internal static partial class HotCombatEngine
                 GainPlayedCardBlock(ref s, ref cold, rules, scratch, playOffsetInPlay, playedCard.CardDefId, baseBlk);
                 if (!scratch.NeedsChoice && !IsOverOrEnding(in s) && s.HandCount > 0)
                 {
-                    if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, playedCard.CardDefId, HotCustomCardId.None, out int idx))
+                    if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, playedCard.CardDefId, HotCustomCardId.None, out int idx, intent: HotChoiceIntent.Discard))
                         return;
                     if (idx >= 0)
                         DiscardCard(ref s, ref cold, rules, scratch, idx);
@@ -1887,7 +1893,7 @@ internal static partial class HotCombatEngine
                 GainPlayedCardBlock(ref s, ref cold, rules, scratch, playOffsetInPlay, playedCard.CardDefId, baseBlk);
                 if (!scratch.NeedsChoice && !IsOverOrEnding(in s) && s.DiscardCount > 0)
                 {
-                    if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Discard, HotChoiceKind.DiscardPile, playedCard.CardDefId, HotCustomCardId.None, out int idx))
+                    if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Discard, HotChoiceKind.DiscardPile, playedCard.CardDefId, HotCustomCardId.None, out int idx, intent: HotChoiceIntent.ToHand))
                         return;
                     if (idx >= 0)
                         MoveCardToHandOrDiscard(ref s, idx);
@@ -1979,7 +1985,7 @@ internal static partial class HotCombatEngine
             case HotCustomCardId.Scavenge:
                 if (s.HandCount > 0)
                 {
-                    if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, playedCard.CardDefId, HotCustomCardId.None, out int idx))
+                    if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, playedCard.CardDefId, HotCustomCardId.None, out int idx, intent: HotChoiceIntent.Exhaust))
                         return;
                     if (idx >= 0)
                         ExhaustCard(ref s, ref cold, rules, scratch, idx, causedByEthereal: false);
@@ -2070,14 +2076,18 @@ internal static partial class HotCombatEngine
                 ExecuteSingleTargetAttack(ref s, ref cold, rules, scratch, livePlayIdx, targetEnemySlot, baseDmg, 1, powered: true);
                 if (!scratch.NeedsChoice && !IsOverOrEnding(in s))
                 {
-                    int triggers = upgrade > 0 ? 2 : 1;
                     int orbCount = s.OrbCount;
-                    for (int o = 0; o < orbCount && o < s.OrbCount; o++)
+                    for (int o = 0; o < orbCount && o < s.OrbCount && !scratch.NeedsChoice && !IsOverOrEnding(in s); o++)
                     {
                         if (GetOrbId(rules, s.Orbs[o].OrbTypeId) == HotOrbId.Lightning)
                         {
-                            for (int t = 0; t < triggers; t++)
+                            TriggerOrbPassive(ref s, ref cold, rules, scratch, o, targetEnemySlot, applyTriggerCountMods: false);
+                            if (!scratch.NeedsChoice && !IsOverOrEnding(in s)
+                                && o < s.OrbCount
+                                && GetLiveUpgradeLevel(in s, s.PlayStart + playOffsetInPlay, in playedCard) > 0)
+                            {
                                 TriggerOrbPassive(ref s, ref cold, rules, scratch, o, targetEnemySlot, applyTriggerCountMods: false);
+                            }
                         }
                     }
                 }
@@ -2184,7 +2194,7 @@ internal static partial class HotCombatEngine
                     Span<ushort> rolled = stackalloc ushort[3];
                     int rolledCount = RollDistinctFromPool(ref s.Rng[(int)HotRngStream.CombatCardGeneration], rules, pool, rolled);
                     SetPendingGeneratedChoiceOptions(rolled[..rolledCount]);
-                    if (!RequestChoice(ref s, scratch, HotChoiceKind.GeneratedCard, playedCard.CardDefId, 0, 1, out HotChoiceSelection sel))
+                    if (!RequestChoice(ref s, scratch, HotChoiceKind.GeneratedCard, playedCard.CardDefId, 0, 1, out HotChoiceSelection sel, intent: HotChoiceIntent.ToHand))
                         return;
                     if (sel.Kind == HotChoiceKind.GeneratedCard && sel.CardDefId != 0)
                         HotPotions.AddGeneratedFreeThisTurnToHand(ref s, ref cold, rules, scratch, sel.CardDefId);
@@ -2200,7 +2210,7 @@ internal static partial class HotCombatEngine
                     Span<ushort> rolled = stackalloc ushort[3];
                     int rolledCount = RollDistinctFromPool(ref s.Rng[(int)HotRngStream.CombatCardGeneration], rules, pool, rolled);
                     SetPendingGeneratedChoiceOptions(rolled[..rolledCount]);
-                    if (!RequestChoice(ref s, scratch, HotChoiceKind.GeneratedCard, playedCard.CardDefId, 1, 1, out HotChoiceSelection sel))
+                    if (!RequestChoice(ref s, scratch, HotChoiceKind.GeneratedCard, playedCard.CardDefId, 1, 1, out HotChoiceSelection sel, intent: HotChoiceIntent.ToHand))
                         return;
                     if (sel.Kind == HotChoiceKind.GeneratedCard && sel.CardDefId != 0)
                         HotPotions.AddGeneratedFreeThisTurnToHand(ref s, ref cold, rules, scratch, sel.CardDefId, upgraded: true);
@@ -2229,7 +2239,7 @@ internal static partial class HotCombatEngine
                         HotRng.UnstableShuffle(work, ref s.Rng[(int)HotRngStream.CombatCardGeneration]);
                         int rolledCount = Math.Min(3, atkCount);
                         SetPendingGeneratedChoiceOptions(work[..rolledCount]);
-                        if (!RequestChoice(ref s, scratch, HotChoiceKind.GeneratedCard, playedCard.CardDefId, 0, 1, out HotChoiceSelection sel))
+                        if (!RequestChoice(ref s, scratch, HotChoiceKind.GeneratedCard, playedCard.CardDefId, 0, 1, out HotChoiceSelection sel, intent: HotChoiceIntent.ToHand))
                             return;
                         if (sel.Kind == HotChoiceKind.GeneratedCard && sel.CardDefId != 0)
                             HotPotions.AddGeneratedFreeThisTurnToHand(ref s, ref cold, rules, scratch, sel.CardDefId, upgraded: upgrade > 0);
@@ -2514,9 +2524,10 @@ internal static partial class HotCombatEngine
                 ExecuteSingleTargetAttack(ref s, ref cold, rules, scratch, livePlayIdx, targetEnemySlot, baseDmg, 1, powered: true);
                 if (!scratch.NeedsChoice && !IsOverOrEnding(in s))
                 {
-                    int genCount = GetNamedVarInt(in playedCard, def, "Cards", magic > 0 ? magic : 3);
+                    int genCount = GetLiveNamedVarInt(in s, s.PlayStart + playOffsetInPlay, in playedCard, def, "Cards", magic > 0 ? magic : 3);
                     if (genCount > 0)
                     {
+                        bool liveUpgraded = GetLiveUpgradeLevel(in s, s.PlayStart + playOffsetInPlay, in playedCard) > 0;
                         GenerateRandomFromPoolWithReplacement(
                             ref s,
                             ref cold,
@@ -2524,7 +2535,7 @@ internal static partial class HotCombatEngine
                             scratch,
                             rules.UnlockedCharacterCardPool,
                             genCount,
-                            upgraded: GetLiveUpgradeLevel(in s, livePlayIdx, in playedCard) > 0,
+                            upgraded: liveUpgraded,
                             zeroCostOnly: true);
                     }
                 }
@@ -2533,7 +2544,7 @@ internal static partial class HotCombatEngine
 
             case HotCustomCardId.DualWield:
             {
-                if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, playedCard.CardDefId, HotCustomCardId.DualWield, out int idx))
+                if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, playedCard.CardDefId, HotCustomCardId.DualWield, out int idx, intent: HotChoiceIntent.Copy))
                     return;
                 if (idx >= 0)
                 {
@@ -2726,7 +2737,7 @@ internal static partial class HotCombatEngine
                     scratch.BeginChoiceGroup(HotChoiceGroupFlags.Unordered | HotChoiceGroupFlags.Optional | HotChoiceGroupFlags.MultiPick);
                     for (int k = 0; k < maxPick && pickedCount < s.DiscardCount; k++)
                     {
-                        if (!RequestChoiceExcluding(ref s, scratch, HotChoiceKind.DiscardPile, playedCard.CardDefId, 0, 1, pickedUids[..pickedCount], out HotChoiceSelection sel))
+                        if (!RequestChoiceExcluding(ref s, scratch, HotChoiceKind.DiscardPile, playedCard.CardDefId, 0, 1, pickedUids[..pickedCount], out HotChoiceSelection sel, intent: HotChoiceIntent.ToHand))
                             return;
                         if (sel.Kind == HotChoiceKind.None || sel.CardUidOrIndex == 0)
                             break;
@@ -2750,8 +2761,10 @@ internal static partial class HotCombatEngine
                     ushort cardDefId = playedCard.CardDefId;
                     int curPlayIdx = livePlayIdx;
                     t_lastAttackUnblockedDamage = 0;
+                    t_lastAttackTotalDamage = 0;
                     t_lastAttackTotalPlusOverkill = 0;
                     int totalUnblocked = 0;
+                    int totalDamage = 0;
                     int totalPlusOverkill = 0;
                     HotAttackCommandScope scope = EnterAttackCommand(scratch, dealerSlot: 0, setIsAttacking: false);
                     try
@@ -2767,6 +2780,7 @@ internal static partial class HotCombatEngine
                         {
                             curPlayIdx = RefreshCardIdxByUid(in s, curPlayIdx, cardUid);
                             totalUnblocked += DealDamageInternal(ref s, ref cold, rules, scratch, dealerSlot: 0, targetSlot: (byte)(3 + targetEnemySlot), baseDamage: baseDmg, isPoweredAttack: true, isUnblockable: false, cardIdx: curPlayIdx, cardDefId: cardDefId);
+                            totalDamage += t_lastHitTotalDamage;
                             dealt = t_lastHitTotalPlusOverkill;
                             totalPlusOverkill += dealt;
                             primaryHitRan = true;
@@ -2787,6 +2801,7 @@ internal static partial class HotCombatEngine
                                     continue;
                                 curPlayIdx = RefreshCardIdxByUid(in s, curPlayIdx, cardUid);
                                 totalUnblocked += DealDamageInternal(ref s, ref cold, rules, scratch, dealerSlot: 0, targetSlot: (byte)(3 + otherSlot), baseDamage: dealt, isPoweredAttack: true, isUnblockable: false, cardIdx: curPlayIdx, cardDefId: cardDefId, deferKill: true, capOnlyModifiers: true);
+                                totalDamage += t_lastHitTotalDamage;
                                 totalPlusOverkill += t_lastHitTotalPlusOverkill;
                             }
                             for (int t = 0; t < cnt; t++)
@@ -2805,6 +2820,7 @@ internal static partial class HotCombatEngine
                         }
                         scratch.AttackActive = false;
                         t_lastAttackUnblockedDamage = totalUnblocked;
+                        t_lastAttackTotalDamage = totalDamage;
                         t_lastAttackTotalPlusOverkill = totalPlusOverkill;
                         if (!scratch.NeedsChoice)
                         {
@@ -2817,6 +2833,7 @@ internal static partial class HotCombatEngine
                         ExitAttackCommand(ref s, rules, scratch, in scope);
                     }
                     t_lastAttackUnblockedDamage = totalUnblocked;
+                    t_lastAttackTotalDamage = totalDamage;
                     t_lastAttackTotalPlusOverkill = totalPlusOverkill;
                 }
                 break;
@@ -2839,7 +2856,7 @@ internal static partial class HotCombatEngine
                 scratch.BeginChoiceGroup(HotChoiceGroupFlags.Unordered | HotChoiceGroupFlags.Optional | HotChoiceGroupFlags.MultiPick);
                 for (int k = 0; k < maxExh && pickedCount < s.HandCount; k++)
                 {
-                    if (!RequestChoiceExcluding(ref s, scratch, HotChoiceKind.HandCard, playedCard.CardDefId, 0, 1, pickedUids[..pickedCount], out HotChoiceSelection sel))
+                    if (!RequestChoiceExcluding(ref s, scratch, HotChoiceKind.HandCard, playedCard.CardDefId, 0, 1, pickedUids[..pickedCount], out HotChoiceSelection sel, intent: HotChoiceIntent.Exhaust))
                         return;
                     if (sel.Kind == HotChoiceKind.None || sel.CardUidOrIndex == 0)
                         break;
@@ -2894,7 +2911,7 @@ internal static partial class HotCombatEngine
             case HotCustomCardId.SecretWeapon:
             case HotCustomCardId.Wish:
             {
-                if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Draw, HotChoiceKind.DrawPile, playedCard.CardDefId, cardId, out int idx, cold: cold))
+                if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Draw, HotChoiceKind.DrawPile, playedCard.CardDefId, cardId, out int idx, cold: cold, intent: HotChoiceIntent.ToHand))
                     return;
                 if (idx >= 0)
                     MoveCardToHandOrDiscard(ref s, idx);
@@ -2930,7 +2947,7 @@ internal static partial class HotCombatEngine
                     }
                     else if (takeCount > 1)
                     {
-                        if (!RequestChoiceFiltered(ref s, scratch, HotChoiceKind.DrawPile, playedCard.CardDefId, 1, 1, drawUids[..takeCount], out HotChoiceSelection sel, cold: cold))
+                        if (!RequestChoiceFiltered(ref s, scratch, HotChoiceKind.DrawPile, playedCard.CardDefId, 1, 1, drawUids[..takeCount], out HotChoiceSelection sel, cold: cold, intent: HotChoiceIntent.ToHand))
                             return;
                         int idx = FindCardIndexByUid(in s, HotPileKind.Draw, sel.CardUidOrIndex);
                         if (idx >= 0)
@@ -2988,7 +3005,7 @@ internal static partial class HotCombatEngine
                 DrawCards(ref s, ref cold, rules, scratch, GetNamedVarInt(in playedCard, def, "Cards", 2), fromHandDraw: false);
                 if (!scratch.NeedsChoice && !IsOverOrEnding(in s) && s.HandCount > 0)
                 {
-                    if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, playedCard.CardDefId, HotCustomCardId.None, out int idx))
+                    if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, playedCard.CardDefId, HotCustomCardId.None, out int idx, intent: HotChoiceIntent.PutOnDrawTop))
                         return;
                     if (idx >= 0)
                         HotPiles.MoveCard(ref s, idx, HotPileKind.Draw, 0);
@@ -3758,7 +3775,8 @@ internal static partial class HotCombatEngine
         ushort sourceCardDefId,
         HotCustomCardId filterSource,
         out int selectedIdx,
-        HotColdSidecar? cold = null)
+        HotColdSidecar? cold = null,
+        HotChoiceIntent intent = HotChoiceIntent.Unknown)
     {
         int eligible = CountEligibleCardsInPile(in s, rules, pile, filterSource, out int firstIdx);
         if (eligible == 0)
@@ -3771,7 +3789,7 @@ internal static partial class HotCombatEngine
             selectedIdx = firstIdx;
             return true;
         }
-        if (!RequestChoice(ref s, scratch, choiceKind, sourceCardDefId, 1, 1, out HotChoiceSelection sel, cold: cold))
+        if (!RequestChoice(ref s, scratch, choiceKind, sourceCardDefId, 1, 1, out HotChoiceSelection sel, cold: cold, intent: intent))
         {
             selectedIdx = -1;
             return false;

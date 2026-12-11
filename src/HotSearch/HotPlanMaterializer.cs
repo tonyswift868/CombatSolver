@@ -40,7 +40,8 @@ internal readonly record struct HotMaterializeMetrics(
     int PotionHpSaved,
     int PotionHpRequired,
     int PotionBranchesRejected,
-    bool WasLosslesslyExhausted = false);
+    bool WasLosslesslyExhausted = false,
+    SearchStopReason StopReason = SearchStopReason.None);
 
 /// <summary>
 /// Replays ONLY the single winning <see cref="HotAction"/> trace from the root <see cref="CombatHotState"/>
@@ -51,6 +52,8 @@ internal readonly record struct HotMaterializeMetrics(
 /// </summary>
 internal static class HotPlanMaterializer
 {
+    internal const string RequiresSurfaceContextId = "RequiresSurface";
+
     public static SolverResult Materialize(
         CombatRootSnapshot root,
         SolverDisplayNames displayNames,
@@ -162,7 +165,7 @@ internal static class HotPlanMaterializer
                 turnPeakBlock = blockBeforeAction;
 
             ulong aliveMaskBefore = CaptureAliveEnemySlotMask(in state);
-            int enemyCountBefore = SnapshotAliveEnemyHp(in state, enemyHpBeforeStep);
+            int enemyCountBefore = SnapshotAliveEnemyHp(in state, enemyHpBeforeStep, hotPolicy.WaterfallGiantDefId);
             int[] potionSlotsBefore = SnapshotPotionSlots(in state);
 
             // Depth-0 TurnSetup edge: materialize TurnSetupChoices + post-setup Play-phase ContinuationStamp,
@@ -187,7 +190,7 @@ internal static class HotPlanMaterializer
                 if (!setupRes.Executed)
                     throw new InvalidOperationException($"HotPlanMaterializer TurnSetup replay failed at step {stepIdx} ({hotAction}).");
 
-                turnEnemyHpLostAccum += AccumulateRealEnemyHpLoss(enemyHpBeforeStep, enemyCountBefore, in state);
+                turnEnemyHpLostAccum += AccumulateRealEnemyHpLoss(enemyHpBeforeStep, enemyCountBefore, in state, hotPolicy.WaterfallGiantDefId);
 
                 if (state.ShuffleEventCount != lastShuffleEvents)
                 {
@@ -241,7 +244,7 @@ internal static class HotPlanMaterializer
                 continue;
             }
 
-            // Annotate action metadata & choices BEFORE executing the action on the replay state
+            // Annotate action metadata & choices before executing the action on the replay state.
             PlanAction planAction = BuildPlanAction(
                 in state,
                 cold,
@@ -260,7 +263,7 @@ internal static class HotPlanMaterializer
             if (!res.Executed)
                 throw new InvalidOperationException($"HotPlanMaterializer replay failed at step {stepIdx} ({hotAction}).");
 
-            turnEnemyHpLostAccum += AccumulateRealEnemyHpLoss(enemyHpBeforeStep, enemyCountBefore, in state);
+            turnEnemyHpLostAccum += AccumulateRealEnemyHpLoss(enemyHpBeforeStep, enemyCountBefore, in state, hotPolicy.WaterfallGiantDefId);
 
             if (state.ShuffleEventCount != lastShuffleEvents)
             {
@@ -474,6 +477,10 @@ internal static class HotPlanMaterializer
                 CombatEndedTurn = combatEndedTurn,
             },
             ComparisonRootState = root.ContinuationStamp.StateText,
+            ExactTerminalRouteKey = finalSummary.Outcome != HotCombatOutcome.Ongoing && winningKey.HasCentiPrecision
+                ? winningKey
+                : null,
+            StopReason = metrics.StopReason,
             TotalSearchElapsed = metrics.TotalSearchElapsed,
             TotalWorkerAllocatedBytes = metrics.TotalWorkerAllocatedBytes,
             TotalGen0Collections = metrics.Gen0Collections,
@@ -647,6 +654,7 @@ internal static class HotPlanMaterializer
                 ushort pDefId = slot >= 0 && slot < stateBefore.PotionSlotCount ? stateBefore.Potions[slot] : (ushort)0;
                 string potionId = pDefId > 0 && pDefId < rules.Potions.Length ? rules.Potions[pDefId].Entry : string.Empty;
                 string potionTitle = string.IsNullOrEmpty(potionId) ? string.Empty : displayNames.Potion(potionId);
+
                 return new PlanAction(
                     Kind: PlanActionKind.UsePotion,
                     Turn: turn,
@@ -926,7 +934,7 @@ internal static class HotPlanMaterializer
                 MapPileType(pendingKind),
                 [token],
                 meta.SourceId,
-                string.Empty,
+                totalCandidates > (meta.IsOptional ? 0 : meta.MaxSelect) ? RequiresSurfaceContextId : string.Empty,
                 timing));
 
             int effectiveMax = totalCandidates > 0 ? Math.Min(meta.MaxSelect, totalCandidates) : meta.MaxSelect;
@@ -2174,20 +2182,20 @@ internal static class HotPlanMaterializer
         return string.IsNullOrEmpty(entry) ? $"Enemy#{enemySlot}" : displayNames.Monster(entry);
     }
 
-    private static int SnapshotAliveEnemyHp(in CombatHotState s, Span<int> dst)
+    private static int SnapshotAliveEnemyHp(in CombatHotState s, Span<int> dst, ushort waterfallGiantDefId)
     {
         int enemyCount = Math.Min((int)s.EnemyCount, Math.Min(HotLimits.MaxEnemies, dst.Length));
         for (int e = 0; e < enemyCount; e++)
         {
             ref readonly HotEnemy enemy = ref s.Enemies[e];
             dst[e] = (enemy.Vital.Flags & HotCreatureFlags.Alive) != 0
-                ? Math.Max(0, enemy.Vital.CurrentHp)
+                ? HotRouteQuality.EnemyHpForProgress(in enemy, waterfallGiantDefId)
                 : 0;
         }
         return enemyCount;
     }
 
-    private static int AccumulateRealEnemyHpLoss(ReadOnlySpan<int> hpBeforeStep, int enemyCountBefore, in CombatHotState after)
+    private static int AccumulateRealEnemyHpLoss(ReadOnlySpan<int> hpBeforeStep, int enemyCountBefore, in CombatHotState after, ushort waterfallGiantDefId)
     {
         int realLoss = 0;
         for (int e = 0; e < enemyCountBefore; e++)
@@ -2196,7 +2204,7 @@ internal static class HotPlanMaterializer
             if (beforeHp <= 0)
                 continue;
             // Works uniformly for Alive, Killed (CurrentHp == 0), and Escaped (CreatureEscaped preserves un-dealt CurrentHp).
-            int afterHp = Math.Max(0, after.Enemies[e].Vital.CurrentHp);
+            int afterHp = HotRouteQuality.EnemyHpForProgress(in after.Enemies[e], waterfallGiantDefId);
             if (afterHp < beforeHp)
                 realLoss += beforeHp - afterHp;
         }

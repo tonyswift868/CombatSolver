@@ -4,14 +4,7 @@ using MegaCrit.Sts2.Core.Entities.Potions;
 
 namespace CombatSolver.HotSearch;
 
-/// <summary>
-/// Single unified source of truth for potion slot legality, root vs combat-generated identity,
-/// sound pre-expansion no-op pruning, transparent fixed-threshold opportunity cost (built-in catalog defaults
-/// 0 / 9 / 14 / 18 and Ambergris = max(18, ceil(40% MaxHp)), overridable per potion ID; RunEnding near-zero;
-/// WhiteBeastStatue / PredictPotionReward / Alchemize non-double-counted replacement credit),
-/// hard constraints, and exact sound Stage 2 gating.
-/// Zero contradictory post-hoc Smart/Ambergris vetoes!
-/// </summary>
+/// <summary>Root-slot legality, active potion spend, and persistent belt valuation.</summary>
 internal static class HotPotionPolicy
 {
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -38,7 +31,7 @@ internal static class HotPotionPolicy
         if (baseline.HasCentiPrecision && candidate.HasCentiPrecision)
         {
             long deltaCenti = (long)candidate.NetPersistentHpDeltaCenti - baseline.NetPersistentHpDeltaCenti;
-            return deltaCenti > 0 ? HotRouteQuality.RoundCentiToHp(deltaCenti) : 0;
+            return deltaCenti > 0L ? (int)Math.Min((deltaCenti + 50L) / HotSearchConstants.HpFixedScale, int.MaxValue) : 0;
         }
         return Math.Max(0, baseline.StrategicHpDeficit - candidate.StrategicHpDeficit);
     }
@@ -157,7 +150,9 @@ internal static class HotPotionPolicy
             mask &= mask - 1;
             ushort original = policy.ForcedRootPotionDefs[slot];
             if (state.Potions[slot] != original || (state.CombatGeneratedPotionMask & (1 << slot)) != 0)
-                spentHp += policy.ForcedRootPotionCarryHp[slot];
+                spentHp += slot < policy.ForcedRootPotionCarryHp.Length
+                    ? policy.ForcedRootPotionCarryHp[slot]
+                    : policy.PotionCarryHp[original];
         }
         return spentHp * (HotSearchConstants.HpFixedScale / 2);
     }
@@ -175,7 +170,7 @@ internal static class HotPotionPolicy
     }
 
     internal static int RewardMarginalHp(
-        in CombatHotState state, int emptySlots, int rewardHp, int[] carryHp, short[] rootCosts)
+        in CombatHotState state, int emptySlots, int rewardHp, int[] carryHp, ReadOnlySpan<short> rootCosts)
     {
         if (rewardHp == 0 || state.PotionSlotCount == 0)
             return 0;
@@ -216,6 +211,22 @@ internal static class HotPotionPolicy
     }
 
     /// <summary>
+    /// Returns <c>true</c> when a combat-generated potion may be drunk beyond a restricted
+    /// <paramref name="maxOptionalPaidPotions"/> (&gt;= 1) cap because a root <c>EntropicBrew</c>
+    /// has already been consumed on this path (preventing 1-potion tier deadlock on newly rolled outputs
+    /// while remaining governed by actual strategic cost cap, <c>maxPotionUses</c>, and <c>V(route)</c>).
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool CanUseEntropicGeneratedBeyondPaidCap(
+        in CombatHotState state,
+        ushort currentPotionMask,
+        in HotSearchPolicy policy,
+        int maxOptionalPaidPotions)
+        => maxOptionalPaidPotions >= 1
+            && state.CombatGeneratedPotionMask != 0
+            && (currentPotionMask & policy.EntropicBrewSlotMask) != 0;
+
+    /// <summary>
     /// Fast O(1) legality + cost classification for a manual potion use at <paramref name="slot"/>,
     /// distinguishing original root potions from mid-combat generated potions via
     /// <see cref="CombatHotState.CombatGeneratedPotionMask"/>.
@@ -237,7 +248,12 @@ internal static class HotPotionPolicy
         out bool isForced,
         out short optionalPaidCostDelta,
         out byte optionalPaidCountDelta,
-        out ushort rootPotionSlotBit)
+        out ushort rootPotionSlotBit,
+        int currentOptionalPaidPotionCount = 0,
+        int maxOptionalPaidPotions = -1,
+        int currentPotionStrategicCost = 0,
+        int maxOptionalPotionStrategicCost = -1,
+        ushort currentPotionMask = 0)
     {
         isGenerated = false;
         isForced = false;
@@ -261,11 +277,16 @@ internal static class HotPotionPolicy
 
         if (isGenerated)
         {
-            // Mid-combat generated potions (EntropicBrew / Alchemize / PetrifiedToad):
-            // Generated potions ignore root-slot directives; their value is settled from before and after states.
-            if (!allowZeroCostOptionalPotions)
+            if (PotionValuationRegistry.HasZeroCarryValue(ResolvePotionId(pDef), pDef.Rarity))
+                return allowZeroCostOptionalPotions;
+            // The free pass can spend a potion it generates. Restricted members still enforce their paid cap.
+            if ((!allowZeroCostOptionalPotions && !allowPaidOptionalPotions)
+                || (maxOptionalPaidPotions >= 0 && currentOptionalPaidPotionCount >= maxOptionalPaidPotions
+                    && !CanUseEntropicGeneratedBeyondPaidCap(in state, currentPotionMask, in policy, maxOptionalPaidPotions)))
+            {
                 return false;
-            optionalPaidCountDelta = PotionValuationRegistry.HasZeroCarryValue(ResolvePotionId(pDef), pDef.Rarity) ? (byte)0 : (byte)1;
+            }
+            optionalPaidCountDelta = 1;
             return true;
         }
 
@@ -285,12 +306,14 @@ internal static class HotPotionPolicy
             ? rootPotionCosts[slot]
             : ComputePotionDefCost(pDef, policy.HasRenewablePotionShapedRock, policy.InitialPlayerMaxHp, policy.PotionThresholds);
 
-        if (slotCost == 0)
-        {
+        if (PotionValuationRegistry.HasZeroCarryValue(ResolvePotionId(pDef), pDef.Rarity))
             return allowZeroCostOptionalPotions;
-        }
 
         if (!allowPaidOptionalPotions)
+            return false;
+        if (maxOptionalPaidPotions >= 0 && currentOptionalPaidPotionCount >= maxOptionalPaidPotions)
+            return false;
+        if (maxOptionalPotionStrategicCost >= 0 && currentPotionStrategicCost + slotCost > maxOptionalPotionStrategicCost)
             return false;
 
         optionalPaidCostDelta = slotCost;
@@ -299,9 +322,37 @@ internal static class HotPotionPolicy
     }
 
     /// <summary>
+    /// Post-step optional potion strategic cost cap check using actual realized spend from
+    /// <see cref="ComputePotionSpendHp"/>. Forced slots and zero-carry potions pass
+    /// <paramref name="optionalPaidCountDelta"/> == 0 and are never rejected.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool ExceedsOptionalPotionStrategicCostCap(
+        int currentPotionStrategicCost,
+        int potionCostDelta,
+        byte optionalPaidCountDelta,
+        int maxOptionalPotionStrategicCost)
+        => maxOptionalPotionStrategicCost >= 0
+            && optionalPaidCountDelta > 0
+            && currentPotionStrategicCost + potionCostDelta > maxOptionalPotionStrategicCost;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool HasAnyEmptyPotionSlot(in CombatHotState s)
+    {
+        int slotCount = Math.Min((int)s.PotionSlotCount, HotLimits.MaxPotions);
+        for (int i = 0; i < slotCount; i++)
+        {
+            if (s.Potions[i] == 0)
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
     /// Sound pre-expansion hygiene: returns <c>true</c> only when using <paramref name="def"/> in
-    /// <paramref name="s"/> is provably a zero-effect no-op (exempting forced directives and
-    /// <c>OnPotionUsed</c> relics such as <c>ReptileTrinket</c> / <c>BeltBuckle</c>).
+    /// <paramref name="s"/> is provably a zero-effect no-op, retaining the action whenever it can
+    /// advance a hard potion constraint (<c>Force</c> / <c>RequireAtLeastOne</c>), improve belt
+    /// replacement/procure credit on a full belt, or trigger any potion/empty-hand/heal hook.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsProvableNoOpPotionUse(
@@ -309,7 +360,8 @@ internal static class HotPotionPolicy
         HotPotionDef def,
         bool isForced,
         in HotSearchPolicy policy,
-        HotRules? rules = null)
+        HotRules? rules = null,
+        int currentExplicitPotionCount = 0)
     {
         if (isForced || policy.HasOnPotionUsedRelic)
             return false;
@@ -318,11 +370,39 @@ internal static class HotPotionPolicy
         if (!policy.HasSozu && policy.HasAlchemizeInDeck)
             return false;
 
+        if (policy.EffectivePotionPolicy == SolverPotionPolicy.RequireAtLeastOne
+            && currentExplicitPotionCount < policy.MinimumRequiredPotionUses)
+        {
+            return false;
+        }
+
+        bool beltFullNow = s.PotionSlotCount > 0 && !HasAnyEmptyPotionSlot(in s);
+        if (beltFullNow && policy.ReplacementHpCredit > 0)
+            return false;
+
+        if (!policy.HasSozu
+            && (policy.HasPaidEntropicBrew
+                || policy.HasForcedEntropicBrew
+                || policy.HasAlchemizeInDeck
+                || (s.CombatGeneratedPotionMask != 0 && HasLiveGeneratedPotionGenerator(in s, rules))))
+        {
+            return false;
+        }
+
+        if (rules != null
+            && s.HandCount == 0
+            && (s.DrawCount > 0 || s.DiscardCount > 0)
+            && rules.HasRelic(HotRelicId.UnceasingTop))
+        {
+            return false;
+        }
+
         HotCustomPotionId id = ResolvePotionId(def);
         return id switch
         {
             HotCustomPotionId.Fortifier => s.Player.Block <= 0,
-            HotCustomPotionId.BloodPotion => s.Player.CurrentHp >= s.Player.MaxHp,
+            HotCustomPotionId.BloodPotion => s.Player.CurrentHp >= s.Player.MaxHp
+                && (s.ActiveHookMask & ((ulong)HotHookMask.ModifyHealAmount | (ulong)HotHookMask.AfterHeal)) == 0,
             HotCustomPotionId.DropletOfPrecognition => s.DrawCount == 0,
             HotCustomPotionId.LiquidMemories => s.DiscardCount == 0,
             HotCustomPotionId.TouchOfInsanity => s.HandCount == 0,
@@ -331,7 +411,6 @@ internal static class HotPotionPolicy
             HotCustomPotionId.SwiftPotion => s.DrawCount == 0 && s.DiscardCount == 0,
             HotCustomPotionId.DistilledChaos => s.DrawCount == 0 && s.DiscardCount == 0,
             HotCustomPotionId.BlessingOfTheForge => IsHandAllUpgraded(in s, rules),
-            HotCustomPotionId.EntropicBrew => policy.HasSozu,
             _ => false,
         };
     }
@@ -357,6 +436,34 @@ internal static class HotPotionPolicy
         }
         return true;
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool HasLiveGeneratedPotionGenerator(in CombatHotState s, HotRules? rules)
+    {
+        if (rules == null)
+            return true;
+        uint mask = s.CombatGeneratedPotionMask;
+        int slotCount = Math.Min((int)s.PotionSlotCount, HotLimits.MaxPotions);
+        while (mask != 0)
+        {
+            int slot = System.Numerics.BitOperations.TrailingZeroCount(mask);
+            mask &= mask - 1;
+            if (slot >= slotCount)
+                continue;
+            ushort defId = s.Potions[slot];
+            if (defId == 0 || defId >= rules.Potions.Length)
+                continue;
+            HotPotionDef pDef = rules.Potions[defId];
+            if (pDef.CanGenerateUnknown || ResolvePotionId(pDef) == HotCustomPotionId.EntropicBrew)
+                return true;
+        }
+        return false;
+    }
+
+    public static int ComputeNetPotionOpportunityCostCenti(
+        int optionalPaidRawHpCost, int optionalPaidCount, int alchemizeCount, int endEmptyPotionSlots,
+        in HotSearchPolicy policy)
+        => ComputeNetPotionOpportunityCostCenti(optionalPaidRawHpCost, optionalPaidCount, in policy);
 
     /// <summary>
     /// Converts accumulated potion spending to centi-HP.
@@ -428,7 +535,10 @@ internal static class HotPotionPolicy
     {
         if (policy.EffectivePotionPolicy != SolverPotionPolicy.Smart)
             return false;
-        if (policy.PaidOptionalPotionCount == 0)
+        if ((policy.HasAlchemizeInDeck || policy.HasForcedEntropicBrew) && !policy.HasSozu)
+            return true;
+        bool canUseFreePotion = policy.ZeroCostOptionalPotionCount > 0 || policy.CanGenerateRockAtTurnSetup;
+        if (policy.PaidOptionalPotionCount == 0 && !canUseFreePotion)
             return false;
 
         if (!baseline.Won || !baseline.Survives || baseline.DeathSaveUseCount > 0)
@@ -443,6 +553,14 @@ internal static class HotPotionPolicy
         {
             return true;
         }
+
+        if (canUseFreePotion && (baseline.ProjectedBattleHpLost > policy.BattleHpLostSoFar
+            || baseline.StrategicHpDeficit > 0
+            || baseline.EnemyHp > 0
+            || !baseline.AllStrategyTargetsSatisfied || policy.HasNonPotionHealOrUnknownGeneration
+            || policy.HasPotentialGrowthUpside
+            || (baseline.EmptyPotionSlots == 0 && policy.BaseReplacementCreditCenti > 0)))
+            return true;
 
         return CanAnyPaidPotionImproveOnCore(in baseline, in policy, rootPotionCosts, hasRootState, in rootState, rules);
     }
@@ -478,14 +596,33 @@ internal static class HotPotionPolicy
         HotRules? rules)
     {
         ushort remainingPaidMask = (ushort)(policy.PaidOptionalSlotMask & ~key.PotionMask);
+        if ((policy.HasAlchemizeInDeck || policy.HasForcedEntropicBrew) && !policy.HasSozu)
+            return true;
+        if ((remainingPaidMask & policy.PaidEntropicBrewSlotMask) != 0 && !policy.HasSozu)
+            return true;
         if (policy.PaidOptionalPotionCount == 0 || remainingPaidMask == 0)
             return false;
+        if (policy.HasNonPotionHealOrUnknownGeneration || policy.HasPureGrowthTargets
+            || key.ExplicitPotionCount > 0)
+            return true;
         if (!key.Won || !key.Survives || key.DeathSaveUseCount > 0)
             return true;
         if (policy.TheftPolicy == SolverTheftPolicy.PreserveResources
             && (key.OutstandingStolen > 0 || key.ForfeitsGold))
         {
             return true;
+        }
+
+        // Fast exact small-belt subset retirement: if the root static Paid ceiling (exact joint subset enumeration
+        // for <= 6 paid slots) provably cannot beat this clean 0-potion victory, no paid optional subset can improve on it.
+        if (key.HasCentiPrecision)
+        {
+            HotTrackUpperBound staticPaid = HotEconomicUpperBounds.ComputeStaticPaidCeiling(in policy);
+            if (staticPaid.IsBounded
+                && HotEconomicUpperBounds.CannotBeat(in staticPaid, in key, in policy, allowScoreTie: true))
+            {
+                return false;
+            }
         }
 
         int hpScale = HotRouteQuality.PersistentHpScale(policy.StrategicBossHpRelief);
@@ -499,13 +636,21 @@ internal static class HotPotionPolicy
             {
                 if ((remainingPaidMask & (1 << slot)) == 0)
                     continue;
-                short slotCost = rootPotionCosts[slot];
-                if (slotCost > 0 && slotCost < minRemainingRawCost)
+                int slotCost = rootPotionCosts[slot];
+                if (slotCost >= 0 && hasRootState && rules != null)
+                {
+                    HotPotionDef def = rules.Potions[rootState.Potions[slot]];
+                    if (ResolvePotionId(def) == HotCustomPotionId.BloodPotion
+                        && !policy.PotionThresholds.TryGetOverride(def.Entry, out _)
+                        && policy.BrightestFlameEffectiveMaxHpLimit.HasValue)
+                        slotCost = Math.Min(slotCost, 12);
+                }
+                if (slotCost >= 0 && slotCost < minRemainingRawCost)
                     minRemainingRawCost = slotCost;
             }
         }
         if (minRemainingRawCost == int.MaxValue)
-            minRemainingRawCost = policy.MinPaidOptionalRawHpCost;
+            minRemainingRawCost = Math.Min(policy.MinPaidOptionalRawHpCost, 12);
 
         // If key already spent a costlier paid potion while a cheaper unused paid slot exists, a swap may improve V.
         if (key.OptionalPaidPotionCount > 0 && key.RawPotionStrategicCost > minRemainingRawCost)
@@ -530,7 +675,7 @@ internal static class HotPotionPolicy
 
         int remainingFruitJuiceMaxHpGain = 0;
         int remainingHealCap = 0;
-        bool hasUnboundedHeal = hasRemainingEntropic || policy.HasAnyHealOrUnknownGeneration;
+        bool hasUnboundedHeal = hasRemainingEntropic;
         if (hasRootState && rules != null && (hasRemainingHeal || hasRemainingFruitJuice))
         {
             int slotLimit = Math.Min((int)rootState.PotionSlotCount, HotLimits.MaxPotions);
@@ -643,7 +788,8 @@ internal static class HotPotionPolicy
 
         if (hasRemainingFruitJuice || hasRemainingEntropic)
         {
-            int fjGainHp = remainingFruitJuiceMaxHpGain > 0 ? remainingFruitJuiceMaxHpGain : 5;
+            int fjGainHp = remainingFruitJuiceMaxHpGain > 0 ? remainingFruitJuiceMaxHpGain
+                : 5 * System.Numerics.BitOperations.PopCount((uint)(remainingPaidMask & policy.PaidFruitJuiceSlotMask));
             if (hasRemainingEntropic)
                 fjGainHp = Math.Max(fjGainHp, 5 * Math.Max(1, (int)policy.RootPotionSlotCount));
             int maxHpGainBonus = (policy.StrategicBossHpRelief != BossHpRelief.RunEnding && !policy.IgnoreLongTermRewards)
@@ -654,28 +800,6 @@ internal static class HotPotionPolicy
 
         if (policy.HasAnyStrategyTargets && !key.AllStrategyTargetsSatisfied)
         {
-            if (policy.HasPureGrowthTargets && !key.AllGrowthTargetsSatisfied && policy.EffectiveGrowthBudgets.IsEnabled)
-            {
-                if (!policy.HasBoundedGrowthTargets)
-                    return true;
-
-                int[] req = policy.RequiredGrowthCounts;
-                GrowthValues b = policy.EffectiveGrowthBudgets;
-                long maxGrowthCreditHp = (long)req[0] * b.HandOfGreed
-                    + (long)req[1] * b.TheHunt
-                    + (long)req[2] * b.Feed
-                    + (long)req[3] * b.Royalties
-                    + (long)req[4] * b.Alchemize
-                    + (long)req[5] * b.GeneticAlgorithm
-                    + (long)req[6] * b.TheScythe
-                    + (long)req[7] * b.Goopy
-                    + (long)req[8] * b.ForbiddenGrimoire
-                    + (long)req[9] * b.MadScience
-                    + (long)req[10] * b.ShowOff;
-                long unrealizedGrowthHp = Math.Max(0L, maxGrowthCreditHp - key.GrowthHpCredit);
-                maxPossibleGainCenti += unrealizedGrowthHp * HotSearchConstants.HpFixedScale;
-            }
-
             if (policy.HasRelicTargets && !key.AllRelicTargetsSatisfied)
             {
                 HotRelicTargetEntry[] targets = policy.RelicTargets;

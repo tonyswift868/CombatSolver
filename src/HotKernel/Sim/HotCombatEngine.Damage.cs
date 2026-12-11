@@ -16,7 +16,13 @@ internal static partial class HotCombatEngine
     internal static int t_lastAttackUnblockedDamage;
 
     [ThreadStatic]
+    internal static int t_lastAttackTotalDamage;
+
+    [ThreadStatic]
     internal static int t_lastAttackTotalPlusOverkill;
+
+    [ThreadStatic]
+    private static int t_lastHitTotalDamage;
 
     [ThreadStatic]
     private static int t_lastHitTotalPlusOverkill;
@@ -292,6 +298,7 @@ internal static partial class HotCombatEngine
         bool deferKill,
         bool capOnlyModifiers)
     {
+        t_lastHitTotalDamage = 0;
         t_lastHitTotalPlusOverkill = 0;
         if (!CanDealDamage(ref s, dealerSlot))
             return default;
@@ -308,7 +315,8 @@ internal static partial class HotCombatEngine
 
         FinishDamageHit(ref s, ref cold, rules, scratch, in source, results[..count], deferKill);
         HotDamageResult original = results[0];
-        t_lastHitTotalPlusOverkill = original.Blocked + original.Unblocked + original.Overkill;
+        t_lastHitTotalDamage = original.Blocked + original.Unblocked;
+        t_lastHitTotalPlusOverkill = t_lastHitTotalDamage + original.Overkill;
         return original;
     }
 
@@ -836,6 +844,7 @@ internal static partial class HotCombatEngine
         bool powered)
     {
         t_lastAttackUnblockedDamage = 0;
+        t_lastAttackTotalDamage = 0;
         t_lastAttackTotalPlusOverkill = 0;
         if (IsOverOrEnding(in s) || (uint)targetEnemySlot >= (uint)s.EnemyCount)
             return 0;
@@ -882,6 +891,7 @@ internal static partial class HotCombatEngine
             }
             scratch.AttackActive = false;
             t_lastAttackUnblockedDamage = totalUnblocked;
+            t_lastAttackTotalDamage = totalDamage;
             t_lastAttackTotalPlusOverkill = totalPlusOverkill;
             if (!scratch.NeedsChoice)
             {
@@ -894,6 +904,7 @@ internal static partial class HotCombatEngine
             ExitAttackCommand(ref s, rules, scratch, in scope);
         }
         t_lastAttackUnblockedDamage = totalUnblocked;
+        t_lastAttackTotalDamage = totalDamage;
         t_lastAttackTotalPlusOverkill = totalPlusOverkill;
         return totalDamage;
     }

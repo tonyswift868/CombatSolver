@@ -105,9 +105,14 @@ internal sealed record PreEntryDeckCardSnapshot(
 internal sealed record PreEntryCombatBoundary(
     int PreEntryHp,
     int PreEntryMaxHp,
+    int PreEntryGold,
+    int PreEntryUnusedLizardTails,
+    int PreEntryFairyCount,
     int PreEntryPotionSlotCount,
     string?[] PreEntryPotions,
     int OpeningGrossHpLoss,
+    int OpeningDeathSaveUses,
+    int OpeningDeathSaveHpRestored,
     PreEntryDeckCardSnapshot[] PreEntryDeckCards);
 
 /// <summary>
@@ -123,15 +128,26 @@ internal static class RealCombatDriver
 
         public int PreEntryHp { get; private set; }
         public int PreEntryMaxHp { get; private set; }
+        public int PreEntryGold { get; private set; }
+        public int PreEntryUnusedLizardTails { get; private set; }
+        public int PreEntryFairyCount { get; private set; }
         public int PreEntryPotionSlotCount { get; private set; }
         public string?[] PreEntryPotions { get; private set; } = [];
         public PreEntryDeckCardSnapshot[] PreEntryDeckCards { get; private set; } = [];
         public int OpeningGrossHpLoss { get; private set; }
+        public int OpeningDeathSaveUses { get; private set; }
+        public int OpeningDeathSaveHpRestored { get; private set; }
 
         public void CaptureAndAttach(Player player)
         {
             PreEntryHp = player.Creature.CurrentHp;
             PreEntryMaxHp = player.Creature.MaxHp;
+            PreEntryGold = player.Gold;
+            PreEntryUnusedLizardTails = player.Relics
+                .OfType<MegaCrit.Sts2.Core.Models.Relics.LizardTail>()
+                .Count(static t => !t.WasUsed);
+            PreEntryFairyCount = player.PotionSlots
+                .Count(static p => p != null && string.Equals(p.Id.Entry, "FAIRY_IN_A_BOTTLE", StringComparison.Ordinal));
             PreEntryPotionSlotCount = player.PotionSlots.Count;
             PreEntryPotions = player.PotionSlots.Select(static p => p?.Id.Entry).ToArray();
             PreEntryDeckCards = CaptureDeckPersistentSnapshot(player);
@@ -153,15 +169,27 @@ internal static class RealCombatDriver
             => new(
                 PreEntryHp: PreEntryHp,
                 PreEntryMaxHp: PreEntryMaxHp,
+                PreEntryGold: PreEntryGold,
+                PreEntryUnusedLizardTails: PreEntryUnusedLizardTails,
+                PreEntryFairyCount: PreEntryFairyCount,
                 PreEntryPotionSlotCount: PreEntryPotionSlotCount,
                 PreEntryPotions: PreEntryPotions,
                 OpeningGrossHpLoss: OpeningGrossHpLoss,
+                OpeningDeathSaveUses: OpeningDeathSaveUses,
+                OpeningDeathSaveHpRestored: OpeningDeathSaveHpRestored,
                 PreEntryDeckCards: PreEntryDeckCards);
 
         private void OnPlayerHpChanged(int oldHp, int newHp)
         {
             if (newHp < oldHp)
+            {
                 OpeningGrossHpLoss += oldHp - newHp;
+            }
+            else if (oldHp == 0 && newHp > 0 && (CombatManager.Instance.IsInProgress || CombatManager.Instance.IsStarting))
+            {
+                OpeningDeathSaveUses++;
+                OpeningDeathSaveHpRestored += newHp;
+            }
         }
     }
 
@@ -685,7 +713,7 @@ internal static class RealCombatDriver
         if (spec.PlayerGold is { } gold && gold >= 0)
             player.Gold = gold;
 
-        // 紧邻 EnterRoomDebug 前抓取预入场状态，并订阅开局掉血。
+        // 紧邻 EnterRoomDebug 前抓取真实预入场状态，并挂载开局掉血/免死订阅
         openingTracker?.CaptureAndAttach(player);
 
         // 进战斗房：在 Dread 且指定了 Dominion 时避免触发 Boss 房自动卸载 Dominion

@@ -77,7 +77,7 @@ internal readonly record struct PotionRewardOutlook(
         bool procureBlocked = relics.OfType<Sozu>().Any();
         if (player.RunState.GameMode == GameMode.Blitz)
             return CaptureBlitz(player, state, beltFull, procureBlocked, effectiveThresholds);
-        bool forced = relics.OfType<WhiteBeastStatue>().Any();
+        bool forced = Hook.ShouldForcePotionReward(player.RunState, player, room);
         float chance = forced ? 1f : DropChanceFor(player.PlayerOdds.PotionReward.CurrentValue, room);
         PotionRewardOutlook odds = new(chance, beltFull, procureBlocked) { Enabled = true };
 

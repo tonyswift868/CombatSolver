@@ -1,5 +1,6 @@
 using CombatSolver.HotSearch;
 using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Models;
 
 namespace CombatSolver;
 
@@ -30,8 +31,18 @@ internal sealed class SearchProgressDisplayState(long startedAtTick)
         long nowTick,
         out SolverProgress displayProgress)
     {
-        if (progress == null
-            || nowTick - LastRenderAtTick < HotSearchConstants.ProgressUiIntervalMilliseconds)
+        if (progress == null)
+        {
+            displayProgress = null!;
+            return false;
+        }
+        bool isFirstProgress = RenderedProgress == null;
+        bool isFirstCandidate = RenderedProgress?.SpeculativeRoutePreview == null
+            && progress.SpeculativeRoutePreview != null;
+        bool isFirstVictory = RenderedProgress?.SpeculativeRoutePreview?.Won != true
+            && progress.SpeculativeRoutePreview?.Won == true;
+        if (!isFirstProgress && !isFirstCandidate && !isFirstVictory
+            && nowTick - LastRenderAtTick < HotSearchConstants.ProgressUiIntervalMilliseconds)
         {
             displayProgress = null!;
             return false;
@@ -55,6 +66,8 @@ internal sealed class SolverCombatSession
 {
     private readonly Dictionary<string, Dictionary<string, SolverResult>> _hotKernelRoutes = [];
 
+    public SolverCombatSession() => Worldline = new WorldlineAnchorTracker(UploadPolicy);
+
     public SolverResult[] GetHotKernelIncumbents(string rootIdentity)
     {
         lock (_hotKernelRoutes)
@@ -75,6 +88,7 @@ internal sealed class SolverCombatSession
     public SolverResult? LatestResult { get; set; }
     public LiveCombatStamp? LatestStamp { get; set; }
     public SolverResult? ContinuationSource { get; set; }
+    public ReplanDivergenceTracker Divergence { get; } = new();
     public SearchInteractionState? StoppedSearch { get; set; }
     public bool FullAutoEnabled { get; set; }
     public bool RouteFrozen { get; set; }
@@ -97,9 +111,22 @@ internal sealed class SolverCombatSession
     public IReadOnlyList<string> LastContinuationDifferences { get; set; } = [];
     public int? LastSolverDeployedTurn { get; set; }
     public bool ManualControlObserved { get; set; }
+    public bool CombatWonObserved { get; set; }
     public bool ShowcaseMode { get; set; }
     public CombatBugReportIssueLedger BugReportIssues { get; } = new();
     public CombatBugReportUploadPolicy UploadPolicy { get; } = new();
+    public WorldlineAnchorTracker Worldline { get; }
+}
+
+internal sealed record WorldlineSearchInput(
+    CombatRootSnapshot Root, BattleDamageSnapshot Damage, SearchPolicySnapshot Policy,
+    SolverSettingsSnapshot Settings, PotionModel?[] Bottles, bool HasPriorExplicitPotion)
+{
+    public static WorldlineSearchInput Capture(CombatRootSnapshot root, BattleDamageSnapshot damage,
+        SearchPolicySnapshot policy, SolverSettingsSnapshot settings)
+        => new(root, damage, policy, settings, root.PlayerIdentity.PotionSlots.ToArray(),
+            policy.PotionPolicy == SolverPotionPolicy.RequireAtLeastOne
+                && CombatBugReportExporter.HasRecordedExplicitPotionUse());
 }
 
 internal sealed class SolverSearchSession(
@@ -116,6 +143,9 @@ internal sealed class SolverSearchSession(
     public int StartTurnNumber { get; init; }
     public PotionRewardOutlook PotionRewardOutlook { get; set; }
     public ReplanCause ReplanCause { get; init; }
+    public long RootCaptureInputSequence { get; init; }
+    public WorldlineSearchInput? WorldlineInput { get; set; }
+    public bool CompletedCSharpSearch { get; set; }
     public CombatState State { get; } = state;
     public LiveCombatStamp Stamp { get; } = stamp;
     public CancellationTokenSource Cancellation { get; } = new();
@@ -132,7 +162,6 @@ internal sealed class SolverSearchSession(
     public void MarkStoppedByUser() => Interlocked.Exchange(ref _stoppedByUser, 1);
     public void SetRustKernelActive(bool active) => Interlocked.Exchange(ref _rustKernelActive, active ? 1 : 0);
     public bool DeployWhenReady { get; set; } = deployWhenReady;
-    public SolverResult? PreliminaryResult { get; set; }
     public (string RootIdentity, string CachePath)? HotKernelRouteIdentity { get; set; }
     public Action? CommitHotKernelRouteCache { get; set; }
     public bool PlayerInputObserved { get; private set; }

@@ -7,15 +7,20 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECKS = (
+    "BundleSchemaV2Checks",
     "ClientUpdateChecks",
     "DiagnosticLogTests",
     "LoopDisplayChecks",
     "PreCombatRequestChecks",
     "RunStatisticsTests",
     "RuntimeReplanAndChoiceChecks",
+    "SolverSettingsDefaultsChecks",
     "StateFingerprintChecks",
+    "UiLiveProgressChecks",
+    "WorldlineComparisonTests",
 )
 EXCLUDED = {
+    "AnytimeWideningChecks": "Requires a built CombatSolver.dll and widening-plan.json.",
     "DeathSpawnWorkloadChecks": "Requires -p:SolverDll and -p:GameDir (sts2.dll, GodotSharp.dll) at build time.",
     "PerformanceRecordingTests": "Requires an output directory or an existing EventPipe trace and a mode.",
 }

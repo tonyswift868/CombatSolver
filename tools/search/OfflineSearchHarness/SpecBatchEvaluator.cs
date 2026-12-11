@@ -268,7 +268,8 @@ internal static class SpecBatchEvaluator
         [property: JsonPropertyName("relic_states_after")] EvalPostRelicState[] RelicStatesAfter,
         [property: JsonPropertyName("relic_counter_deltas")] Dictionary<string, int> RelicCounterDeltas,
         [property: JsonPropertyName("deck_mutations")] EvalDeckMutation[] DeckMutations,
-        [property: JsonPropertyName("extra_card_rewards")] int ExtraCardRewards);
+        [property: JsonPropertyName("extra_card_rewards")] int ExtraCardRewards,
+        [property: JsonPropertyName("extra_card_removal_rewards")] int ExtraCardRemovalRewards);
 
     private sealed record EvalSpecResultRecord
     {
@@ -890,7 +891,7 @@ internal static class SpecBatchEvaluator
 
             Player player = LocalContext.GetMe(combat)
                 ?? throw new InvalidOperationException($"Spec '{input.SpecId}' 缺少本地玩家。");
-            int startGold = input.Setup?.PlayerGold ?? player.Gold;
+            int startGold = preEntryBoundary?.PreEntryGold ?? input.Setup?.PlayerGold ?? player.Gold;
             int realizedPotionSlotCount = preEntryBoundary?.PreEntryPotionSlotCount ?? player.PotionSlots.Count;
             string?[]? preEntryPotions = preEntryBoundary?.PreEntryPotions;
             string?[] initialPotionSlots = emitPostState
@@ -1080,6 +1081,10 @@ internal static class SpecBatchEvaluator
             {
                 baseline.TryAdd("BYRDPIP.SwoopsPlayed", byrdpip.SwoopsPlayed);
             }
+            else if (relic is MegaCrit.Sts2.Core.Models.Relics.PumpkinCandle pumpkinCandle)
+            {
+                baseline.TryAdd("PUMPKIN_CANDLE.KindleCount", pumpkinCandle.KindleCount);
+            }
         }
         return baseline;
     }
@@ -1198,6 +1203,12 @@ internal static class SpecBatchEvaluator
                 case MegaCrit.Sts2.Core.Models.Relics.LavaLamp r:
                     bools = new(StringComparer.Ordinal) { ["TookDamageThisCombat"] = r.TookDamageThisCombat };
                     break;
+                case MegaCrit.Sts2.Core.Models.Relics.PumpkinCandle r:
+                    ints = new(StringComparer.Ordinal) { ["KindleCount"] = r.KindleCount };
+                    break;
+                case MegaCrit.Sts2.Core.Models.Relics.BathRobes r:
+                    bools = new(StringComparer.Ordinal) { ["WasUsed"] = r.WasUsed };
+                    break;
             }
 
             if (ints != null || bools != null)
@@ -1247,10 +1258,12 @@ internal static class SpecBatchEvaluator
         }
 
         int extraCardRewards = 0;
+        int extraCardRemovalRewards = 0;
         if (combat.RunState.CurrentRoom is MegaCrit.Sts2.Core.Rooms.CombatRoom activeRoom
             && activeRoom.ExtraRewards.TryGetValue(player, out List<MegaCrit.Sts2.Core.Rewards.Reward>? extraRewards))
         {
             extraCardRewards = extraRewards.Count(static r => r is MegaCrit.Sts2.Core.Rewards.CardReward);
+            extraCardRemovalRewards = extraRewards.Count(static r => r is MegaCrit.Sts2.Core.Rewards.CardRemovalReward);
         }
 
         return new EvalPostCombatState(
@@ -1264,7 +1277,8 @@ internal static class SpecBatchEvaluator
             RelicStatesAfter: relicStates.ToArray(),
             RelicCounterDeltas: relicDeltas,
             DeckMutations: deckMutations.ToArray(),
-            ExtraCardRewards: extraCardRewards);
+            ExtraCardRewards: extraCardRewards,
+            ExtraCardRemovalRewards: extraCardRemovalRewards);
     }
 
     private sealed class TurnAccumulator
@@ -1346,10 +1360,10 @@ internal static class SpecBatchEvaluator
         bool hasPreEntryBoundary = preEntryBoundary != null;
         int startHp = preEntryBoundary?.PreEntryHp ?? rootHp;
         int startMaxHp = preEntryBoundary?.PreEntryMaxHp ?? rootMaxHp;
-        int initialUnusedLizardTails = player.Relics
+        int initialUnusedLizardTails = preEntryBoundary?.PreEntryUnusedLizardTails ?? player.Relics
             .OfType<MegaCrit.Sts2.Core.Models.Relics.LizardTail>()
             .Count(static t => !t.WasUsed);
-        int initialFairyCount = player.PotionSlots
+        int initialFairyCount = preEntryBoundary?.PreEntryFairyCount ?? player.PotionSlots
             .Count(static p => p != null && string.Equals(p.Id.Entry, "FAIRY_IN_A_BOTTLE", StringComparison.Ordinal));
         int realizedPotionSlotCount = preEntryBoundary?.PreEntryPotionSlotCount ?? player.PotionSlots.Count;
 
@@ -1365,7 +1379,7 @@ internal static class SpecBatchEvaluator
         int choiceMismatches = 0;
         SolverTheftPolicy? fightTheftPolicy = null;
         string? firstRouteSignature = null;
-        int currentTurn = player.PlayerCombatState!.TurnNumber;
+        int currentTurn = player.PlayerCombatState?.TurnNumber ?? combat.RoundNumber;
 
         turn1WasLosslesslyExhausted = false;
         allSolvesLosslesslyExhausted = true;
@@ -1374,8 +1388,8 @@ internal static class SpecBatchEvaluator
 
         SolverResult? activePlan = null;
         int grossHpLoss = preEntryBoundary?.OpeningGrossHpLoss ?? 0;
-        int observedDeathSaveUses = 0;
-        int observedDeathSaveHpRestored = 0;
+        int observedDeathSaveUses = preEntryBoundary?.OpeningDeathSaveUses ?? 0;
+        int observedDeathSaveHpRestored = preEntryBoundary?.OpeningDeathSaveHpRestored ?? 0;
         void OnPlayerHpChanged(int oldHp, int newHp)
         {
             if (newHp < oldHp)

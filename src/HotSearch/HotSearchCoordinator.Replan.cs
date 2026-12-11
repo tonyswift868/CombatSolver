@@ -58,8 +58,19 @@ internal static partial class HotSearchCoordinator
                 stop = "advance_failed";
                 break;
             }
+            remainingMs = deadlineMs - fightClock.ElapsedMilliseconds;
+            if (remainingMs < 1000)
+            {
+                stop = "budget";
+                break;
+            }
             SolverResult next = SolveRoot(advanced!, displayNames, advancedDamage,
-                policy with { MaxCombatSolveSeconds = remainingMs / 1000d },
+                policy with
+                {
+                    MaxCombatSolveSeconds = remainingMs / 1000d,
+                    BudgetOverrideMilliseconds = policy.BudgetOverrideMilliseconds is { } originalOverride
+                        ? (int)Math.Min(remainingMs, originalOverride) : null,
+                },
                 cancellationToken, progressCallback, null, null);
             searches++;
             nodes += next.TotalExpandedNodes;

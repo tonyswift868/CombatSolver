@@ -4193,6 +4193,15 @@ internal static class HotMonsters
         if (moveNodeId >= 0 && moveNodeId < 64)
             enemy.EverUsedMovesMask |= 1UL << moveNodeId;
 
+        if (HotCombatEngine.t_omitMonsterLogOverflow)
+        {
+            if (enemy.RecentMoveCount < HotLimits.MaxMonsterRecentMoves)
+                enemy.RecentMoves[enemy.RecentMoveCount++] = (byte)moveNodeId;
+            else
+                ShiftRecentMovesAppend(ref enemy, (byte)moveNodeId);
+            return;
+        }
+
         if (cold?.MonsterLogs is { Length: > 0 } existingLogs)
         {
             for (int i = 0; i < existingLogs.Length; i++)
@@ -4262,7 +4271,7 @@ internal static class HotMonsters
         HotColdSidecar? cold,
         out ushort[]? overflowLog)
     {
-        if (cold?.MonsterLogs is { Length: > 0 } logs)
+        if (!HotCombatEngine.t_omitMonsterLogOverflow && cold?.MonsterLogs is { Length: > 0 } logs)
         {
             for (int i = 0; i < logs.Length; i++)
             {
@@ -4417,7 +4426,7 @@ internal static class HotMonsters
             i++;
         }
 
-        if (cold?.MonsterLogs is { Length: > 0 } existingLogs)
+        if (!HotCombatEngine.t_omitMonsterLogOverflow && cold?.MonsterLogs is { Length: > 0 } existingLogs)
         {
             int removeIdx = -1;
             for (int k = 0; k < existingLogs.Length; k++)

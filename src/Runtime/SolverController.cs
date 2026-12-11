@@ -6,12 +6,15 @@ using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
+using MegaCrit.Sts2.Core.Entities.Multiplayer;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.GameActions;
+using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Nodes;
+using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
 using MegaCrit.Sts2.Core.Settings;
@@ -28,16 +31,18 @@ internal enum SearchReason
     PlanExhausted,
 }
 
-internal enum ReplanCause
-{
-    InitialSearch,
-    StateMismatch,
-    ManualDivergence,
-    ContinuationMissing,
-    DeploymentDrift,
-    PlanExhausted,
-    ExplicitRequest,
-}
+internal sealed record CombatExecutionStatsForBugReport(
+    int SearchesStarted,
+    int ContinuationsReused,
+    int RoutesRestored,
+    int SolverDeployCount,
+    int SolverActionCount,
+    int PlayerActionCount,
+    int SystemActionCount,
+    int? LastSolverDeployedTurn,
+    string ControlMode,
+    string? EngineBackend,
+    bool VanillaContentGatePassed);
 
 internal static partial class SolverController
 {
@@ -46,6 +51,15 @@ internal static partial class SolverController
     private static SolverDeploymentSession? _deployment;
     private static Task _acceptedHotKernelCacheWrite = Task.CompletedTask;
     private static CombatBugReportClassificationSnapshot? _lastBugReportClassification;
+    private static CombatExecutionStatsForBugReport? _lastCombatExecutionStats;
+    private static string? _lastReplanAudit;
+    private static int _combatSolverDeploysCompleted;
+    private static int _combatSolverActionCount;
+    private static int _combatPlayerActionCount;
+    private static int _combatSystemActionCount;
+    private static bool _combatSawRustSuccess;
+    private static bool _combatSawRustFallback;
+    private static bool _combatSawCSharpSearch;
     private static int _nextSearchGeneration;
     private static int _combatLifecycleGeneration;
     private static bool _solverDisabled;
@@ -86,6 +100,7 @@ internal static partial class SolverController
     public static bool SolverDisabled => _solverDisabled;
     public static bool CanApplyCurrentTurn
         => _search is { } search
+               && !search.Cancellation.IsCancellationRequested
                && search.Interaction.CurrentTakeoverRequest == null
                && search.Interaction.CanAcceptTakeover
                && Volatile.Read(ref search.Interaction.Progress)?.CurrentTurnPreview != null
@@ -94,12 +109,13 @@ internal static partial class SolverController
         => _search?.Interaction.IsApplyingCurrentTurn == true
            || PlayerTurnSetupCoordinator.IsApplyingCurrentTurn;
     public static bool CanAdoptCurrentRoute
-        => _search is { } search
-               && search.Interaction.CurrentTakeoverRequest == null
-               && search.Interaction.RenderedRouteAdoptionSeed != null
-               && search.Interaction.CanAcceptTakeover
-           || HasCurrentStoppedRoute()
-           || PlayerTurnSetupCoordinator.CanAdoptCurrentRoute;
+        => SearchProgressGuards.CanAdoptCurrentRoute(
+            hasActiveSearch: _search is { Cancellation.IsCancellationRequested: false },
+            hasTakeoverRequest: _search?.Interaction.CurrentTakeoverRequest != null,
+            canAcceptTakeover: _search?.Interaction.CanAcceptTakeover == true,
+            hasRenderedAdoptionSeed: _search?.Interaction.RenderedRouteAdoptionSeed != null,
+            hasCurrentStoppedRoute: HasCurrentStoppedRoute(),
+            canTurnSetupAdopt: PlayerTurnSetupCoordinator.CanAdoptCurrentRoute);
     public static bool IsAdoptingCurrentRoute
         => _search?.Interaction.IsAdoptingRoute == true
            || PlayerTurnSetupCoordinator.IsAdoptingCurrentRoute;
@@ -110,6 +126,22 @@ internal static partial class SolverController
         if (_search != null)
             _search.Interaction.RenderedRouteAdoptionSeed = null;
         PlayerTurnSetupCoordinator.InvalidateRenderedRouteAdoptionSeed();
+    }
+
+    internal static void InvalidateStalePreviewForInteraction(SearchInteractionState? interaction)
+        => interaction?.ResetForSearch();
+
+    private static void InvalidateStaleRouteCandidatesForPolicyChange()
+    {
+        _combat.ContinuationSource = null;
+        _combat.PendingCompleteProjectionBaseline = null;
+        _combat.StoppedSearch = null;
+        if (_search is { } search)
+        {
+            InvalidateStalePreviewForInteraction(search.Interaction);
+            CancelSearch();
+        }
+        PlayerTurnSetupCoordinator.InvalidateStaleSearchPreview(cancelActiveSearch: true);
     }
 
     public static bool CanExecuteCurrentTurn
@@ -173,14 +205,17 @@ internal static partial class SolverController
     public static bool StopFullAutoOnWorseRecalculation => _stopFullAutoOnWorseRecalculation;
     public static SolverTheftPolicy? TheftPolicy => _combat.TheftPolicy;
     internal static long ReviewedWorldlinesTotal => _combat.ReviewedWorldlinesTotal;
+    internal static long CurrentCombatInputSequence => _combat.Divergence.CurrentInputSequence;
     internal static SolverResult? CurrentResultForBugReport => _combat.LatestResult ?? _combat.ContinuationSource;
-    internal static string ReplanAuditForBugReport => DescribeReplanAudit();
+    internal static string ReplanAuditForBugReport
+        => CombatManager.Instance.IsInProgress || string.IsNullOrEmpty(_lastReplanAudit)
+            ? DescribeReplanAudit()
+            : _lastReplanAudit;
     internal static string BuildBugReportDescription(string playerDescription)
         => CombatBugReportDescription.AppendAutomaticClassification(
             playerDescription,
-            CombatManager.Instance.IsInProgress || _lastBugReportClassification == null
-                ? CaptureBugReportClassification()
-                : _lastBugReportClassification);
+            CaptureBugReportClassificationForExport(),
+            CaptureEnvironmentForBugReport());
     internal static int UnexpectedReplanCount
         => _combat.ReplanCounts.GetValueOrDefault(ReplanCause.StateMismatch)
            + _combat.ReplanCounts.GetValueOrDefault(ReplanCause.DeploymentDrift);
@@ -189,10 +224,34 @@ internal static partial class SolverController
             ? "manual_plus_solver"
             : "solver_only";
     internal static int? LastSolverDeployedTurnForBugReport => _combat.LastSolverDeployedTurn;
+    internal static string? EngineBackendForBugReport
+    {
+        get
+        {
+            if (_combatSawRustFallback || InCombatSolverBackendState.LastFallbackCodeForTesting != null)
+                return "rust_fallback";
+            InCombatBackendKind active = InCombatSolverBackendState.ActiveBackendForTesting;
+            InCombatBackendKind last = InCombatSolverBackendState.LastUsedBackendForTesting;
+            if (_combatSawRustSuccess || active == InCombatBackendKind.RustKernel || last == InCombatBackendKind.RustKernel)
+                return "rust";
+            if (_combatSawCSharpSearch || active == InCombatBackendKind.HotKernel || last == InCombatBackendKind.HotKernel || _combat.SearchesStarted > 0)
+                return "csharp";
+            return null;
+        }
+    }
+    internal static CombatExecutionStatsForBugReport CaptureCombatExecutionStatsForExport()
+        => CombatManager.Instance.IsInProgress || _lastCombatExecutionStats == null
+            ? CaptureCombatExecutionStats()
+            : _lastCombatExecutionStats;
+    internal static EnvironmentClassification CaptureEnvironmentForBugReport(bool forceRefresh = false)
+        => CombatBugReportUploadPolicy.CaptureEnvironmentClassification(
+            CaptureCombatExecutionStatsForExport().VanillaContentGatePassed,
+            forceRefresh: forceRefresh);
     internal static SolverResult? LastCompletedResultForTesting { get; private set; }
     internal static bool HasActiveSearchSessionForTesting => _search != null;
     internal static SolverResult? LastTurnSetupResultForTesting { get; private set; }
     internal static Exception? LastSearchFailureForTesting { get; private set; }
+    internal static Action<SearchPolicySnapshot>? BeforeHotKernelSearchForTesting { get; set; }
     internal static bool LastFullAutoStoppedForWorseRecalculationForTesting { get; private set; }
     internal static bool LastFullAutoStoppedAtLiveRiskForTesting { get; private set; }
     internal static bool LastFullAutoPausedForConsecutiveDriftForTesting { get; private set; }
@@ -205,10 +264,9 @@ internal static partial class SolverController
     internal static bool AllowsPlayerUploadGuidance
         => _combat.UploadPolicy.AllowsPlayerUploadGuidance;
     internal static bool BugReportUploadRecommended
-        => AllowsPlayerUploadGuidance && (UnexpectedReplanCount > 0
-           || _combat.ReplanCounts.GetValueOrDefault(ReplanCause.ContinuationMissing) > 0
-           || _combat.ReplanCounts.GetValueOrDefault(ReplanCause.PlanExhausted) > 0
-           || _combat.BugReportIssues.RequiresPlayerUpload);
+        => CombatBugReportDescription.ShouldRecommendAutoUpload(
+            AllowsPlayerUploadGuidance,
+            CaptureBugReportClassification());
     internal static long LastDeployedActionStartedAtMillisecondsForTesting { get; private set; }
     internal static Task LastCombatReferenceReleaseForTesting { get; private set; } = Task.CompletedTask;
     internal static int CombatLifecycleGeneration
@@ -251,6 +309,8 @@ internal static partial class SolverController
         if (state == null || host == null || _combat.StoppedSearch is not { } stopped)
             return false;
         LiveCombatStamp stamp = LiveCombatStamp.Capture(state);
+        long stoppedRootInputSequence = stopped.StoppedRootInputSequence
+            ?? _combat.Divergence.CurrentInputSequence;
         SolverResult? result = stopped.TakeStoppedResult(stamp);
         _combat.StoppedSearch = null;
         if (result == null)
@@ -259,6 +319,7 @@ internal static partial class SolverController
         _combat.LatestResult = result;
         _combat.LatestStamp = stamp;
         _combat.ContinuationSource = result;
+        _combat.Divergence.RecordValidatedRoute(stoppedRootInputSequence);
         BattleDamageTracker.RegisterPlan(state, result);
         SolverOverlaySnapshot snapshot = SolverOverlaySnapshot.CaptureWithReviewedWorldlines(
             result,
@@ -535,7 +596,8 @@ internal static partial class SolverController
         NGame host,
         CombatState state,
         int lifecycleGeneration,
-        SolverResult result)
+        SolverResult result,
+        long? rootCaptureInputSequence = null)
     {
         AssertMainThread();
         Player? player = LocalContext.GetMe(state);
@@ -563,6 +625,8 @@ internal static partial class SolverController
         _combat.ContinuationSource = result.ResultScope == SolverResultScope.CurrentTurnAdoption
             ? null
             : result;
+        _combat.Divergence.RecordValidatedRoute(
+            rootCaptureInputSequence ?? _combat.Divergence.CurrentInputSequence);
         if (!result.WasRestoredFromCache)
         {
             _combat.SearchesStarted++;
@@ -975,6 +1039,7 @@ internal static partial class SolverController
         string setupStage = "hot_root";
         try
         {
+            long rootCaptureInputSequence = _combat.Divergence.CurrentInputSequence;
             CapturedHotRoot capturedHotRoot = CombatRootSnapshot.CaptureHotRoot(state);
             CombatBugReportExporter.RecordCheckpoint(
                 state,
@@ -988,12 +1053,14 @@ internal static partial class SolverController
             BattleDamageSnapshot battleDamage = BattleDamageTracker.Observe(state);
             setupStage = "live_stamp";
             LiveCombatStamp stamp = LiveCombatStamp.FromContinuation(capturedHotRoot.ContinuationStamp);
-            if (replanCause == ReplanCause.ExplicitRequest
-                && _combat.LatestResult != null
-                && _combat.LatestStamp is { } previousStamp
-                && previousStamp != stamp)
+            if (replanCause is ReplanCause.DeploymentDrift or ReplanCause.PlanExhausted)
+                _combat.Worldline.Invalidate(CauseToken(replanCause));
+            _combat.Worldline.ObserveSearchRoot(state, capturedHotRoot);
+            if (replanCause == ReplanCause.ExplicitRequest)
             {
-                replanCause = ReplanCause.ManualDivergence;
+                replanCause = _combat.Divergence.ClassifyExplicitRequest(
+                    hasPreviousResult: _combat.LatestResult != null,
+                    liveStateChanged: _combat.LatestStamp is { } previousStamp && previousStamp != stamp);
             }
             setupStage = "full_auto_drift_guard";
             LastFullAutoPausedForConsecutiveDriftForTesting = false;
@@ -1022,6 +1089,7 @@ internal static partial class SolverController
                 _combat.State = state;
                 _combat.LatestResult = reused;
                 _combat.LatestStamp = stamp;
+                _combat.Divergence.RecordValidatedRoute(rootCaptureInputSequence);
                 _combat.ContinuationsReused++;
                 if (UnattendedTestRunner.IsActive)
                 {
@@ -1061,15 +1129,13 @@ internal static partial class SolverController
                     ? ["field=continuation expected={cached_turn_missing} actual={live_turn_present}"]
                     : expected.ExpectedState.DescribeDifferences(continuationStamp);
                 string difference = _combat.LastContinuationDifferences[0];
-                bool followedBySolver = _combat.LastSolverDeployedTurn == currentTurn - 1;
-                replanCause = !followedBySolver
-                    ? ReplanCause.ManualDivergence
-                    : expected == null
-                        ? ReplanCause.ContinuationMissing
-                        : ReplanCause.StateMismatch;
-                if (followedBySolver
-                    && _combat.ContinuationSource.BoundaryReason == SearchBoundaryReason.None
-                    && _combat.ContinuationSource.CombatEndedTurn.HasValue)
+                replanCause = _combat.Divergence.ClassifyContinuationMiss(
+                    currentTurn,
+                    hasExpectedContinuation: expected != null);
+                if (_combat.Divergence.ShouldEstablishCompleteProjectionBaseline(
+                        replanCause,
+                        _combat.ContinuationSource.BoundaryReason == SearchBoundaryReason.None
+                            && _combat.ContinuationSource.CombatEndedTurn.HasValue))
                 {
                     _combat.PendingCompleteProjectionBaseline = new CompleteProjectionBaseline(
                         _combat.ContinuationSource.StartTurnNumber,
@@ -1105,6 +1171,7 @@ internal static partial class SolverController
                 deployWhenReady)
             {
                 ReplanCause = replanCause,
+                RootCaptureInputSequence = rootCaptureInputSequence,
                 StartTurnNumber = searchTurn!.Value,
             };
             _search = search;
@@ -1140,6 +1207,7 @@ internal static partial class SolverController
                 $"/{rootSnapshot.PotionRewardOutlook.ForecastPotionId ?? "-"}" +
                 $"/credit={rootSnapshot.PotionRewardOutlook.ReplacementHpCredit}");
             search.PotionRewardOutlook = rootSnapshot.PotionRewardOutlook;
+            search.WorldlineInput = WorldlineSearchInput.Capture(rootSnapshot, battleDamage, searchPolicy, settings);
             _combat.State = state;
             _combat.LatestResult = null;
             _combat.LatestStamp = null;
@@ -1156,7 +1224,8 @@ internal static partial class SolverController
                 turn,
                 deployWhenReady,
                 _combat.ReviewedWorldlinesTotal,
-                rootSnapshot.PotionRewardOutlook);
+                rootSnapshot.PotionRewardOutlook,
+                battleDamage);
             Entry.Logger.Info(
                 $"[CombatSolver/Test] SEARCH_REQUEST generation={generation} reason={reason} " +
                 $"cause={CauseToken(replanCause)} previous_boundary={previousBoundary?.ToString() ?? "-"} " +
@@ -1187,12 +1256,6 @@ internal static partial class SolverController
             (SolverCombatSession combat, Task pendingCacheWrite) = CaptureHotKernelRouteSession();
             bool cacheEnabled = !searchPolicy.VerifyIncrementalSearch && !searchPolicy.MeasurePhasePerformance;
             bool allowExactRestore = reason is SearchReason.AutoTurnStart or SearchReason.Deploy or SearchReason.FullAuto;
-            bool allowPreliminaryPreview = !deployWhenReady
-                && !_combat.FullAutoEnabled
-                && reason is not (SearchReason.Deploy or SearchReason.FullAuto);
-            Action<SolverResult>? onPreliminaryResult = allowPreliminaryPreview
-                ? preliminary => SolverDispatcher.Post(() => HandlePreliminarySearchResult(host, search, preliminary))
-                : null;
             Task<SolverResult> solveTask = Task.Run(() =>
             {
                 if (cacheEnabled && allowExactRestore && rustCache?.Read(rootSnapshot.Forecast) is { } cachedRust)
@@ -1222,7 +1285,10 @@ internal static partial class SolverController
                         SolverResult finalizedRust = search.Interaction.FinalizeWorkerResult(rustResult);
                         if (!search.StoppedByUser)
                             token.ThrowIfCancellationRequested();
-                        if (!search.Interaction.StopRequested && !search.StoppedByUser && !finalizedRust.IsPreliminary)
+                        if (cacheEnabled && SearchProgressGuards.ShouldStoreInRouteCache(
+                                finalizedRust.ResultScope == SolverResultScope.SearchCompletion,
+                                search.Interaction.StopRequested || search.StoppedByUser,
+                                finalizedRust.IsPreliminary))
                             rustCache!.StoreFirst(finalizedRust);
                         return finalizedRust;
                     }
@@ -1237,13 +1303,17 @@ internal static partial class SolverController
                         pendingCacheWrite.WaitAsync(token).GetAwaiter().GetResult();
                         if (hotKernelCache.ReadHotKernelRoute(rootSnapshot, displayNames, battleDamage, searchPolicy,
                                 token, allowExactRestore, ref incumbentCandidates) is { } verified)
+                        {
+                            search.CompletedCSharpSearch = true;
                             return verified;
+                        }
                     }
                     InCombatSolverBackendState.BeginActiveHotKernel(generation, searchPolicy.MaxDegreeOfParallelism);
                     SolverDispatcher.Post(static () => SolverOverlay.RefreshControls());
                     SolverResult result;
                     try
                     {
+                        BeforeHotKernelSearchForTesting?.Invoke(searchPolicy);
                         result = HotSearchCoordinator.Solve(
                             rootSnapshot,
                             displayNames,
@@ -1251,8 +1321,7 @@ internal static partial class SolverController
                             searchPolicy,
                             token,
                             progress => PublishSearchProgress(search, progress),
-                            onPreliminaryResult,
-                            incumbentCandidates);
+                            null, incumbentCandidates: incumbentCandidates);
                     }
                     catch
                     {
@@ -1263,8 +1332,14 @@ internal static partial class SolverController
                     SolverDispatcher.Post(static () => SolverOverlay.RefreshControls());
                     SolverResult finalizedResult = search.Interaction.FinalizeWorkerResult(result);
                     token.ThrowIfCancellationRequested();
-                    if (cacheEnabled && !search.Interaction.StopRequested)
+                    search.CompletedCSharpSearch = true;
+                    if (cacheEnabled && SearchProgressGuards.ShouldStoreInRouteCache(
+                            finalizedResult.ResultScope == SolverResultScope.SearchCompletion,
+                            search.Interaction.StopRequested,
+                            finalizedResult.IsPreliminary))
+                    {
                         search.CommitHotKernelRouteCache = hotKernelCache.PrepareVerifiedWrite(finalizedResult);
+                    }
                     return finalizedResult;
                 }
                 finally
@@ -1344,7 +1419,7 @@ internal static partial class SolverController
         if (exception.GetBaseException() is not IncompatibleGameplayModException incompatible)
         {
             return $"{title}\n[color={SolverUiTokens.Palette.DangerHex}]{EscapeRichText(exception.Message)}[/color]" +
-                   (AllowsPlayerUploadGuidance ? $"\n{SolverUiTokens.BugReportUploadInstructionRichText}" : string.Empty);
+                   FormatBugReportGuidanceSuffix();
         }
 
         return FormatIncompatibleModFailure(incompatible);
@@ -1458,7 +1533,8 @@ internal static partial class SolverController
                 player.PlayerCombatState!.TurnNumber,
                 deployWhenReady: true,
                 _combat.ReviewedWorldlinesTotal,
-                search.PotionRewardOutlook);
+                search.PotionRewardOutlook,
+                search.WorldlineInput?.Damage ?? BattleDamageTracker.Observe(state));
             Entry.Logger.Info($"[CombatSolver/Test] DEPLOY_WAIT generation={search.Generation}");
             return;
         }
@@ -1686,14 +1762,7 @@ internal static partial class SolverController
                 stoppingRustForBest = true;
             }
             else
-            {
-                if (_search is { PreliminaryResult: { } preliminary, Stamp: var stamp, Interaction: var interaction })
-                {
-                    interaction.PreserveStoppedResult(preliminary, stamp);
-                    _combat.StoppedSearch = interaction;
-                }
                 CancelSearch();
-            }
         }
         bool stoppedTurnSetupSearch = stoppingSetupAtCandidate
             || (!stoppingAtCandidate && !stoppingRustForBest && PlayerTurnSetupCoordinator.StopSearchByUser());
@@ -1745,6 +1814,8 @@ internal static partial class SolverController
             PlayerTurnSetupCoordinator.AdoptCurrentRoute();
             return;
         }
+        if (search.Cancellation.IsCancellationRequested)
+            return;
         SolverRouteAdoptionSeed? seed = search.Interaction.RenderedRouteAdoptionSeed;
         if (seed == null || !search.Interaction.RequestAdoptRoute(seed))
             return;
@@ -1804,8 +1875,7 @@ internal static partial class SolverController
 
         SolverTheftPolicy? previous = _combat.TheftPolicy;
         _combat.TheftPolicy = policy;
-        _combat.ContinuationSource = null;
-        _combat.PendingCompleteProjectionBaseline = null;
+        InvalidateStaleRouteCandidatesForPolicyChange();
         Entry.Logger.Info(
             $"[CombatSolver/Test] THEFT_POLICY_CHANGED previous={previous?.ToString() ?? "-"} current={policy}");
         SolverOverlay.RefreshControls();
@@ -1856,8 +1926,7 @@ internal static partial class SolverController
         if (_deployment != null || SolverSettings.Current.BrightestFlameMaxHpLossLimit == limit)
             return;
         SolverSettings.Update(SolverSettings.Current with { BrightestFlameMaxHpLossLimit = limit });
-        _combat.ContinuationSource = null;
-        _combat.PendingCompleteProjectionBaseline = null;
+        InvalidateStaleRouteCandidatesForPolicyChange();
         _combat.LatestResult = null;
         _combat.LatestStamp = null;
         RequestSearch(host, state, SearchReason.Manual);
@@ -1873,8 +1942,7 @@ internal static partial class SolverController
         if (current.GrowthBudgets == budgets)
             return;
         SolverSettings.Update(current with { GrowthBudgets = budgets });
-        _combat.ContinuationSource = null;
-        _combat.PendingCompleteProjectionBaseline = null;
+        InvalidateStaleRouteCandidatesForPolicyChange();
         _combat.LatestResult = null;
         _combat.LatestStamp = null;
         SolverOverlay.RefreshControls();
@@ -1890,8 +1958,7 @@ internal static partial class SolverController
         var current = SolverSettings.Current;
         if (current.RelicStrategyEnabled == enabled && current.RelicCounterRules.SequenceEqual(copied)) return;
         SolverSettings.Update(current with { RelicStrategyEnabled = enabled, RelicCounterRules = copied });
-        _combat.ContinuationSource = null;
-        _combat.PendingCompleteProjectionBaseline = null;
+        InvalidateStaleRouteCandidatesForPolicyChange();
         _combat.LatestResult = null;
         _combat.LatestStamp = null;
         SolverOverlay.RefreshControls();
@@ -1908,8 +1975,7 @@ internal static partial class SolverController
         if (current.IgnoreLongTermRewards == ignore)
             return;
         SolverSettings.Update(current with { IgnoreLongTermRewards = ignore });
-        _combat.ContinuationSource = null;
-        _combat.PendingCompleteProjectionBaseline = null;
+        InvalidateStaleRouteCandidatesForPolicyChange();
         _combat.LatestResult = null;
         _combat.LatestStamp = null;
         SolverOverlay.RefreshControls();
@@ -1949,8 +2015,7 @@ internal static partial class SolverController
             slot,
             potionId,
             directive));
-        _combat.ContinuationSource = null;
-        _combat.PendingCompleteProjectionBaseline = null;
+        InvalidateStaleRouteCandidatesForPolicyChange();
         Entry.Logger.Info(
             $"[CombatSolver/Test] POTION_DIRECTIVE_CHANGED slot={slot} potion={potionId} directive={directive}");
         SolverOverlay.RefreshControls();
@@ -1968,12 +2033,16 @@ internal static partial class SolverController
         if (SolverSettings.Current.PredictPotionReward == enabled)
             return;
         SolverSettings.Update(SolverSettings.Current with { PredictPotionReward = enabled });
-        _combat.ContinuationSource = null;
-        _combat.PendingCompleteProjectionBaseline = null;
         if (_deployment != null)
+        {
+            _combat.ContinuationSource = null;
+            _combat.PendingCompleteProjectionBaseline = null;
             return;
+        }
+        InvalidateStaleRouteCandidatesForPolicyChange();
         _combat.LatestResult = null;
         _combat.LatestStamp = null;
+        SolverOverlay.RefreshControls();
         if (_combat.AutomaticSearchPaused || !AutomaticCalculationEnabled)
         {
             SolverOverlay.ShowPotionRewardSettingChanged(host);
@@ -2019,8 +2088,7 @@ internal static partial class SolverController
             return;
 
         SolverSettings.Update(updated);
-        _combat.ContinuationSource = null;
-        _combat.PendingCompleteProjectionBaseline = null;
+        InvalidateStaleRouteCandidatesForPolicyChange();
         Entry.Logger.Info($"[CombatSolver/Test] POTION_PRESET_CHANGED preset={preset} potions={searchable.Count}");
         SolverOverlay.RefreshControls();
         if (_combat.AutomaticSearchPaused || !AutomaticCalculationEnabled)
@@ -2066,8 +2134,7 @@ internal static partial class SolverController
         if (host == null || state == null || CombatManager.Instance?.IsInProgress != true)
             return;
 
-        _combat.ContinuationSource = null;
-        _combat.PendingCompleteProjectionBaseline = null;
+        InvalidateStaleRouteCandidatesForPolicyChange();
         SolverOverlay.RefreshControls();
         if (_combat.AutomaticSearchPaused || !AutomaticCalculationEnabled)
         {
@@ -2099,8 +2166,7 @@ internal static partial class SolverController
         if (host == null || state == null || CombatManager.Instance?.IsInProgress != true)
             return;
 
-        _combat.ContinuationSource = null;
-        _combat.PendingCompleteProjectionBaseline = null;
+        InvalidateStaleRouteCandidatesForPolicyChange();
         SolverOverlay.RefreshControls();
         if (_combat.AutomaticSearchPaused || !AutomaticCalculationEnabled)
         {
@@ -2202,13 +2268,24 @@ internal static partial class SolverController
         if (_combat.SearchesStarted > 0 || _combat.ContinuationsReused > 0)
             Entry.Logger.Info($"[CombatSolver/Test] REPLAN_SUMMARY reason={reason} {DescribeReplanCounts()}");
         _lastBugReportClassification = CaptureBugReportClassification();
+        _lastCombatExecutionStats = CaptureCombatExecutionStats();
+        _lastReplanAudit = DescribeReplanAudit();
         CancelSearch();
         Task searchReferenceRelease = DrainSearchReferenceReleases();
         if (searchCanceled)
             SearchCompletionNotifier.Notify(SearchCompletionNotificationKind.Canceled);
         CancelDeployment();
         Task deploymentReferenceRelease = DrainDeploymentReferenceReleases();
+        bool combatWonObserved = _combat.CombatWonObserved;
+        _combat.Worldline.Dispose();
         _combat = new SolverCombatSession();
+        _combatSolverDeploysCompleted = 0;
+        _combatSolverActionCount = 0;
+        _combatPlayerActionCount = 0;
+        _combatSystemActionCount = 0;
+        _combatSawRustSuccess = false;
+        _combatSawRustFallback = false;
+        _combatSawCSharpSearch = false;
         _liveLastStopReason = null;
         ResetFullAutoDriftReplanState();
         LastFullAutoStoppedForWorseRecalculationForTesting = false;
@@ -2220,6 +2297,20 @@ internal static partial class SolverController
         SolverOverlay.Hide();
         // 战斗重置隐藏界面，并登记下一个可操作边界的初始化请求。
         SolverOverlay.MarkInitializationPending();
+        if (string.Equals(reason, "combat_ended", StringComparison.Ordinal)
+            && CombatBugReportExporter.SelectedWorldline is { } postCombatWorldline
+            && (combatWonObserved || postCombatWorldline.Kind == WorldlineWitnessKind.CombatVictory))
+        {
+            SolverOverlay.PreservePostCombatWorldlineBanner(NGame.Instance, postCombatWorldline, combatWonObserved);
+        }
+        else if (string.Equals(reason, "combat_starting", StringComparison.Ordinal))
+        {
+            SolverOverlay.OnCombatStartingForWorldlineBanner();
+        }
+        else
+        {
+            SolverOverlay.ClearPostCombatWorldlineBanner();
+        }
         Task referenceRelease = Task.WhenAll(
             searchReferenceRelease,
             deploymentReferenceRelease,
@@ -2399,6 +2490,7 @@ internal static partial class SolverController
         {
             _combat.LatestResult = reused;
             _combat.LatestStamp = LiveCombatStamp.Capture(state);
+            _combat.Divergence.RecordValidatedRoute(_combat.Divergence.CurrentInputSequence);
             _combat.ContinuationsReused++;
             BattleDamageTracker.RegisterPlan(state, reused!);
             SolverOverlay.ShowResult(host, SolverOverlaySnapshot.CaptureWithReviewedWorldlines(
@@ -2418,6 +2510,7 @@ internal static partial class SolverController
     {
         AssertMainThread();
         if (_search is not { } search || !SolverOverlay.IsVisible
+            || search.Cancellation.IsCancellationRequested
             || !search.Interaction.TryCreateDisplayProgress(
                 System.Environment.TickCount64,
                 out SolverProgress progress))
@@ -2483,9 +2576,18 @@ internal static partial class SolverController
     {
         string counts = string.Join(' ', Enum.GetValues<ReplanCause>()
             .Select(cause => $"{CauseToken(cause)}={_combat.ReplanCounts.GetValueOrDefault(cause)}"));
-        return $"searches={_combat.SearchesStarted} reused={_combat.ContinuationsReused} restored={_combat.RoutesRestored} {counts} " +
-               $"control_mode={ControlModeForBugReport} " +
-               $"last_solver_deployed_turn={_combat.LastSolverDeployedTurn?.ToString() ?? "-"}";
+        return CombatBugReportDescription.FormatReplanAuditCounts(
+            _combat.SearchesStarted,
+            _combat.ContinuationsReused,
+            _combat.RoutesRestored,
+            _combatSolverDeploysCompleted,
+            _combatSolverActionCount,
+            _combatPlayerActionCount,
+            _combatSystemActionCount,
+            EngineBackendForBugReport,
+            counts,
+            ControlModeForBugReport,
+            _combat.LastSolverDeployedTurn);
     }
 
     private static void MarkManualControlObserved(string reason)
@@ -2496,53 +2598,24 @@ internal static partial class SolverController
         Entry.Logger.Info($"[CombatSolver/Test] CONTROL_MODE_CHANGED mode=manual_plus_solver reason={reason}");
     }
 
-    private static void HandlePreliminarySearchResult(
-        NGame host,
-        SolverSearchSession search,
-        SolverResult preliminary)
-    {
-        AssertMainThread();
-        if (!ReferenceEquals(_search, search)
-            || search.Cancellation.IsCancellationRequested
-            || search.DeployWhenReady
-            || _combat.FullAutoEnabled
-            || search.Interaction.StopRequested
-            || search.Interaction.CurrentTakeoverRequest != null
-            || !preliminary.IsPreliminary)
-        {
-            return;
-        }
-
-        CombatState? currentState = CombatManager.Instance.DebugOnlyGetState();
-        if (!ReferenceEquals(currentState, search.State)
-            || !CanSolve(search.State, out _)
-            || LiveCombatStamp.Capture(search.State) != search.Stamp)
-        {
-            return;
-        }
-
-        search.PreliminaryResult = preliminary;
-        long displayWorldlines = checked(_combat.ReviewedWorldlinesTotal + preliminary.TotalExpandedNodes);
-        SolverOverlaySnapshot snapshot = SolverOverlaySnapshot.CaptureWithReviewedWorldlines(
-            preliminary,
-            UnexpectedReplanCount > 0,
-            displayWorldlines);
-        SolverOverlay.ShowPreliminaryResult(host, snapshot);
-        Entry.Logger.Info(
-            $"[CombatSolver/Test] PRELIMINARY_RESULT_SHOWN generation={search.Generation} " +
-            $"stage={preliminary.EscalationStage} turn={preliminary.StartTurnNumber} " +
-            $"actions={preliminary.BestNode.Actions.Count}");
-    }
-
     internal static void ObserveCombatInput(string origin)
     {
+        if (string.Equals(origin, "solver", StringComparison.Ordinal))
+            _combatSolverActionCount++;
+        else if (string.Equals(origin, "player", StringComparison.Ordinal))
+            _combatPlayerActionCount++;
+        else if (string.Equals(origin, "system", StringComparison.Ordinal))
+            _combatSystemActionCount++;
+        _combat.Divergence.ObserveInput(origin);
+        if (string.Equals(origin, "player", StringComparison.Ordinal))
+            MarkManualControlObserved(_search != null ? "search_player_input" : "player_input");
         if (_search is not { } search)
             return;
         search.ObserveInput(origin);
         if (!search.PlayerInputObserved)
             return;
-        MarkManualControlObserved("search_player_input");
-        if (search.PreliminaryResult != null && !search.DeployWhenReady && !_combat.FullAutoEnabled)
+        if (Volatile.Read(ref search.Interaction.Progress)?.SpeculativeRoutePreview != null
+            && !search.DeployWhenReady && !_combat.FullAutoEnabled)
         {
             int generation = search.Generation;
             CancelSearch();
@@ -2551,6 +2624,41 @@ internal static partial class SolverController
             SolverOverlay.ClearPreliminaryRefiningIndicator();
             SolverOverlay.RefreshControls();
         }
+    }
+
+    internal static void RecordWorldlineAction(CombatReplayRecording recording, GameAction action,
+        INetAction netAction, string origin, long sequence)
+        => _combat.Worldline.RecordAction(recording, action, netAction, origin, sequence);
+
+    internal static void RecordWorldlineChoice(CombatReplayRecording recording,
+        NetPlayerChoiceResult result,
+        RecordedChoiceContext? context, string origin, long sequence, uint? duringActionId)
+        => _combat.Worldline.RecordChoice(recording, result, context, origin, sequence, duringActionId);
+
+    internal static void CaptureWorldlinePreEnd(CombatState state) => _combat.Worldline.CapturePreEnd(state);
+    internal static string? WorldlineAnchorCheckpointIdForTesting => _combat.Worldline.AnchorCheckpointId;
+
+    internal static string? CaptureWorldlineSetupRoot(CombatState state, CombatRootSnapshot root)
+        => !_combat.ShowcaseMode && _combat.Worldline.CanCaptureSetupRoot(state)
+            ? CombatBugReportExporter.RecordCheckpoint(state, "worldline_turn_setup_root", null,
+                DescribeReplanAudit(), root.ContinuationStamp.StateText)
+            : null;
+
+    internal static void ObserveWorldlineSetupSearch(CombatState state, WorldlineSearchInput input,
+        SolverResult result, string? checkpointId)
+        => _combat.Worldline.ObserveSearch(state, input, result, checkpointId);
+
+    internal static void ConfirmWorldlineVictory(CombatRoom room)
+    {
+        _combat.CombatWonObserved = true;
+        if (CombatManager.Instance.DebugOnlyGetState() is { } state && ReferenceEquals(state.RunState.CurrentRoom, room))
+            _combat.Worldline.ConfirmVictory(state);
+    }
+
+    internal static void RecordBetterWorldline()
+    {
+        _combat.BugReportIssues.Record(CombatBugReportIssueKind.BetterWorldline);
+        SolverOverlay.RefreshControls();
     }
 
     internal static void RecordSearchResultStale(SolverSearchSession search)
@@ -2564,7 +2672,7 @@ internal static partial class SolverController
         => $"[b]{SolverText.Get("战斗路线求解器")}[/b]\n" + (playerInputObserved
             ? SolverText.Get("手动操作改变了战斗状态，已丢弃过期结果，请重新计算。")
             : SolverText.Get("战斗状态在计算期间发生变化，已丢弃过期结果。") +
-              (AllowsPlayerUploadGuidance ? "\n" + SolverUiTokens.BugReportUploadInstructionRichText : string.Empty));
+              FormatBugReportGuidanceSuffix());
 
     private static string CauseToken(ReplanCause cause)
         => cause switch
@@ -2604,8 +2712,8 @@ internal static partial class SolverController
         if (!ReferenceEquals(_search, search))
             return;
         _combat.UploadPolicy.Observe(search.State);
+        ObserveBackendTelemetryForBugReport();
         _search = null;
-        search.PreliminaryResult = null;
         Volatile.Write(ref search.Interaction.Progress, null);
         int generation = search.Generation;
         Entry.Logger.Info($"[CombatSolver/Test] SEARCH_CALLBACK generation={generation} thread={System.Environment.CurrentManagedThreadId} main_thread={NGame.IsMainThread()}");
@@ -2690,7 +2798,7 @@ internal static partial class SolverController
         if (stopped)
         {
             result.ResultScope = SolverResultScope.RouteAdoption;
-            search.Interaction.PreserveStoppedResult(result, searchedStamp);
+            search.Interaction.PreserveStoppedResult(result, searchedStamp, search.RootCaptureInputSequence);
             _combat.StoppedSearch = search.Interaction;
             SolverOverlay.ShowResult(
                 host,
@@ -2711,10 +2819,11 @@ internal static partial class SolverController
         _combat.LatestResult = result;
         _combat.LatestStamp = searchedStamp;
         _combat.ContinuationSource = currentTurnAdopted ? null : result;
+        _combat.Divergence.RecordValidatedRoute(search.RootCaptureInputSequence);
         if (UnattendedTestRunner.IsActive)
             LastCompletedResultForTesting = result;
         BattleDamageTracker.RegisterPlan(searchedState, result);
-        CombatBugReportExporter.RecordCheckpoint(
+        string? completedCheckpointId = CombatBugReportExporter.RecordCheckpoint(
             searchedState,
             currentTurnAdopted
                 ? "search_current_turn_adopted"
@@ -2722,7 +2831,45 @@ internal static partial class SolverController
                     ? "search_route_adopted"
                     : "search_completed",
             result,
-            DescribeReplanAudit());
+            DescribeReplanAudit(),
+            precomputedStateText: search.WorldlineInput?.Root.ContinuationStamp.StateText);
+        bool isRouteAdoptionWithExactVictory = result.ResultScope == SolverResultScope.RouteAdoption
+            && result.ExactTerminalRouteKey is { Won: true, HasCentiPrecision: true };
+        if (SearchProgressGuards.ShouldObserveForBetterWorldline(
+                _combat.ShowcaseMode,
+                search.CompletedCSharpSearch,
+                search.PlayerInputObserved,
+                result.ResultScope == SolverResultScope.SearchCompletion,
+                result.IsPreliminary,
+                isRouteAdoptionWithExactVictory))
+        {
+            if (search.WorldlineInput is { } comparison)
+            {
+                _combat.Worldline.ObserveSearch(searchedState, comparison, result, completedCheckpointId);
+            }
+            else
+            {
+                Entry.Logger.Info(
+                    $"[CombatSolver/Worldline] skip stage=controller reason=missing_worldline_input " +
+                    $"turn={result.StartTurnNumber} scope={result.ResultScope}");
+            }
+        }
+        else if (!_combat.ShowcaseMode)
+        {
+            _ = SearchProgressGuards.TryObserveForBetterWorldline(
+                _combat.ShowcaseMode,
+                search.CompletedCSharpSearch,
+                search.PlayerInputObserved,
+                result.ResultScope == SolverResultScope.SearchCompletion,
+                result.IsPreliminary,
+                isRouteAdoptionWithExactVictory,
+                out string? observeSkipReason);
+            Entry.Logger.Info(
+                $"[CombatSolver/Worldline] skip stage=controller reason={observeSkipReason ?? "unknown"} " +
+                $"turn={result.StartTurnNumber} scope={result.ResultScope} " +
+                $"csharp={search.CompletedCSharpSearch} cached={result.WasRestoredFromCache} " +
+                $"player_input={search.PlayerInputObserved} prelim={result.IsPreliminary}");
+        }
         SolverOverlaySnapshot completedSnapshot = currentTurnAdopted
             ? SolverOverlaySnapshot.CaptureCurrentTurn(SolverCurrentTurnPreview.FromResult(result))
             : SolverOverlaySnapshot.CaptureWithReviewedWorldlines(
@@ -2789,7 +2936,7 @@ internal static partial class SolverController
     private static SolverOverlaySnapshot MarkRouteAdopted(SolverOverlaySnapshot snapshot)
         => snapshot with
         {
-            StatusText = "方案就绪 · 已采用当前路线",
+            StatusText = SolverText.Get("方案就绪 · 已采用当前路线"),
             StatusTone = SolverOverlayTone.Success,
         };
 
@@ -2874,7 +3021,7 @@ internal static partial class SolverController
             StatusTone = SolverOverlayTone.Danger,
             SummaryText =
                 $"[color={SolverUiTokens.Palette.DangerHex}]{SolverText.Get("求解器执行后的预测状态与实机不一致。")}[/color]" +
-                (AllowsPlayerUploadGuidance ? $"\n{SolverUiTokens.BugReportUploadInstructionRichText}" : string.Empty),
+                FormatBugReportGuidanceSuffix(),
         };
 
     internal static int SearchesStartedForShowcase => _combat.SearchesStarted;
@@ -2890,6 +3037,7 @@ internal static partial class SolverController
         _combat.LatestResult = result;
         _combat.LatestStamp = LiveCombatStamp.Capture(state);
         _combat.ContinuationSource = result;
+        _combat.Divergence.RecordValidatedRoute(_combat.Divergence.CurrentInputSequence);
         _combat.AutomaticSearchPaused = false;
         _combat.FullAutoEnabled = false;
         BattleDamageTracker.RegisterPlan(state, result);
@@ -3355,6 +3503,8 @@ internal static partial class SolverController
                 }
                 Entry.Logger.Info(deploymentEndMessage);
                 _combat.LastSolverDeployedTurn = turn;
+                _combatSolverDeploysCompleted++;
+                _combat.Divergence.RecordSolverTurnCompleted(turn);
                 ResetFullAutoDriftReplanState();
             }
             else
@@ -3370,6 +3520,8 @@ internal static partial class SolverController
                 }
                 Entry.Logger.Info(deploymentEndMessage);
                 _combat.LastSolverDeployedTurn = turn;
+                _combatSolverDeploysCompleted++;
+                _combat.Divergence.RecordSolverTurnCompleted(turn);
                 ResetFullAutoDriftReplanState();
             }
         }
@@ -3704,7 +3856,8 @@ internal static partial class SolverController
         InCombatSolverBackendState.ClearActive(search?.Generation);
         if (search == null)
             return;
-        search.PreliminaryResult = null;
+        search.Interaction.RenderedRouteAdoptionSeed = null;
+        Volatile.Write(ref search.Interaction.Progress, null);
         search.Cancellation.Cancel();
         if (!search.CallbackScheduled)
             search.CallbackCompletion.TrySetResult();
@@ -3718,14 +3871,14 @@ internal static partial class SolverController
            ? FormatIncompatibleModFailure(incompatible)
            : $"[color={SolverUiTokens.Palette.DangerHex}][b]{SolverText.Get("计算失败")}[/b]\n" +
            $"{EscapeRichText(exception.Message)}[/color]" +
-           (AllowsPlayerUploadGuidance ? "\n" + SolverUiTokens.SearchFailureInstructionRichText(parallelSearchWasEnabled) : string.Empty);
+           FormatBugReportGuidanceSuffix(parallelSearchWasEnabled);
 
     internal static string FormatDeploymentFailure(Exception exception)
         => exception.GetBaseException() is IncompatibleGameplayModException incompatible
            ? FormatIncompatibleModFailure(incompatible)
            : $"[color={SolverUiTokens.Palette.DangerHex}][b]{SolverText.Get("自动执行中止")}[/b]\n" +
            $"{EscapeRichText(exception.Message)}[/color]" +
-           (AllowsPlayerUploadGuidance ? "\n" + SolverUiTokens.BugReportUploadInstructionRichText : string.Empty);
+           FormatBugReportGuidanceSuffix();
 
     internal static string FormatTurnSetupFailure(
         Exception exception,
@@ -3734,7 +3887,44 @@ internal static partial class SolverController
            ? FormatIncompatibleModFailure(incompatible)
            : $"[color={SolverUiTokens.Palette.DangerHex}][b]{SolverText.Get("回合准备选牌失败")}[/b]\n" +
            $"{EscapeRichText(exception.GetBaseException().Message)}[/color]" +
-           (AllowsPlayerUploadGuidance ? "\n" + SolverUiTokens.SearchFailureInstructionRichText(parallelSearchWasEnabled) : string.Empty);
+           FormatBugReportGuidanceSuffix(parallelSearchWasEnabled);
+
+    private static string FormatBugReportGuidanceSuffix(bool parallelSearchWasEnabled = false)
+    {
+        if (AllowsPlayerUploadGuidance)
+        {
+            return "\n" + (parallelSearchWasEnabled
+                ? SolverUiTokens.SearchFailureInstructionRichText(true)
+                : SolverUiTokens.BugReportUploadInstructionRichText);
+        }
+        string envNotice = _combat.UploadPolicy.FormatNonVanillaUploadNoticeRichText();
+        return string.IsNullOrEmpty(envNotice) ? string.Empty : "\n" + envNotice;
+    }
+
+    private static void ObserveBackendTelemetryForBugReport()
+    {
+        if (InCombatSolverBackendState.LastFallbackCodeForTesting != null)
+            _combatSawRustFallback = true;
+        InCombatBackendKind last = InCombatSolverBackendState.LastUsedBackendForTesting;
+        if (last == InCombatBackendKind.RustKernel)
+            _combatSawRustSuccess = true;
+        else if (last == InCombatBackendKind.HotKernel)
+            _combatSawCSharpSearch = true;
+    }
+
+    private static CombatExecutionStatsForBugReport CaptureCombatExecutionStats()
+        => new(
+            _combat.SearchesStarted,
+            _combat.ContinuationsReused,
+            _combat.RoutesRestored,
+            _combatSolverDeploysCompleted,
+            _combatSolverActionCount,
+            _combatPlayerActionCount,
+            _combatSystemActionCount,
+            _combat.LastSolverDeployedTurn,
+            ControlModeForBugReport,
+            EngineBackendForBugReport,
+            _combat.UploadPolicy.VanillaContentGatePassed);
 
     private static void CancelDeployment()
     {
